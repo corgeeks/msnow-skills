@@ -7,7 +7,7 @@ A living design doc. Read it before you change the daemon, CLI, or UI, and updat
 The factory is a local system that runs SDLC loops as DAGs: **Intake → Plan → Split → Build → Verify → Merge → Learn**. A human briefs and approves; a planner (a model) plans; the orchestrator (the daemon, not a model) runs the plan; executors (models) build one step each. Loops nest: a loop can spawn child loops whose output is a decision, a doc, a wireframe, or code.
 
 **v0 does:**
-- Runs one hard-coded loop template, `change`: build → test → review → PR → merge gate → merge → retro.
+- Runs one loop template, `change` (dispatched through a template registry, D-49): build → test → review → PR → merge gate → merge → retro.
 - Stores work items, deps, runs, node runs, gates, events, and retros in one SQLite DB, committed to `main` as `.factory/factory.db`.
 - Imports YAML PRDs (`factory import`) and takes ad-hoc items (`factory add`).
 - Dispatches explicitly started (`factory start`) items as their deps finish, at most `loop.maxParallel` at a time.
@@ -76,7 +76,7 @@ Source: `factory/src/daemon/db.ts` (`MIGRATIONS[0]`) and `factory/src/shared/typ
 | Table | Columns | Notes |
 |-------|---------|-------|
 | `meta` | `key` PK, `value` | `schema_version` row = number of applied migrations. Forward-only; `openDb` migrates to `MIGRATIONS.length`. |
-| `work_items` | `id` INTEGER PK, `parent_id` → work_items, `type` (default `task`), `title`, `body` (default `''`), `spec_path`, `tier` CHECK `heavy\|standard\|light`, `test_cmd`, `priority` INT default 0, `status` (default `draft`), `source_ref` UNIQUE, `created_at`, `updated_at` | Generic tree; `type` is a free label. IDs are plain integers. `source_ref` makes import idempotent. Null `test_cmd` → `config.defaultTestCmd`; null `tier` → `standard`. |
+| `work_items` | `id` INTEGER PK, `parent_id` → work_items, `type` (default `task`), `title`, `body` (default `''`), `spec_path`, `tier` CHECK `heavy\|standard\|light`, `test_cmd`, `priority` INT default 0, `template` default `change` (migration v3), `status` (default `draft`), `source_ref` UNIQUE, `created_at`, `updated_at` | Generic tree; `type` is a free label. IDs are plain integers. `source_ref` makes import idempotent. Null `test_cmd` → `config.defaultTestCmd`; null `tier` → `standard`. `template` has no CHECK: allowed values are `TEMPLATES` in `types.ts`, validated by the HTTP layer and `factory add --template` (unknown → 400 `bad_request`). |
 | `item_deps` | `item_id`, `depends_on_id` (both → work_items, CASCADE) | PK on the pair; CHECK no self-edge; cycles rejected by the store. |
 | `runs` | `id`, `item_id`, `template`, `attempt`, `status` (default `pending`), `branch`, `worktree`, `pr_number`, `pr_url`, `head_sha`, `cost_usd` default 0, `started_at`, `ended_at` | UNIQUE (`item_id`, `attempt`). `cost_usd` = sum of its node runs. |
 | `node_runs` | `id`, `run_id` (CASCADE), `node`, `iteration` default 1, `status` (default `pending`), `model`, `session_file`, `cost_usd`, `output`, `started_at`, `ended_at` | UNIQUE (`run_id`, `node`, `iteration`). `output` is text or JSON (see section 5). |
@@ -153,7 +153,7 @@ Spend and cap are compared rounded to whole micro-dollars (`Math.round(usd × 1e
 
 **Reviewer containment.** The reviewer runs in the same worktree but must not change it. Before the session the daemon records `pre_sha` (on a re-run: the stored `pre_sha`, else the build's `head_sha`, because recovery overwrites the review row's output). After the session, if the tree is dirty or HEAD moved, it runs `git reset --hard <pre_sha>` + clean and adds the finding `reviewer modified the worktree (reverted)`.
 
-**Dispatch** (`engine.ts`): a tick runs on every `item.updated`, `gate.closed`, or `run.updated` event and every 5 s; ticks never overlap (a request during a tick runs exactly one more). Each tick first calls `checkMain` (D-46), which returns the green SHA or nothing; a red main, or a check that throws, dispatches nothing. Eligibility and free slots are read **after** the check: `queued` items whose deps are all `done`, without children, ordered by `priority DESC, id ASC`, up to the free slots. Before the check, eligibility is sampled only to tell `checkMain` whether anything is dispatchable (a green main is not re-fetched when nothing is). Each item transitions `queued → active` (CAS; a conflict skips the item), gets a worktree from the checked SHA (never a moving `origin/main`), then a run created and set `running`. A dispatch error puts the item back to `queued`. At most one `runChange` per run per process. A `ConflictError` abandons the current step and is never retried blindly.
+**Dispatch** (`engine.ts`): a tick runs on every `item.updated`, `gate.closed`, or `run.updated` event and every 5 s; ticks never overlap (a request during a tick runs exactly one more). Each tick first calls `checkMain` (D-46), which returns the green SHA or nothing; a red main, or a check that throws, dispatches nothing. Eligibility and free slots are read **after** the check: `queued` items whose deps are all `done`, without children, ordered by `priority DESC, id ASC`, up to the free slots. Before the check, eligibility is sampled only to tell `checkMain` whether anything is dispatchable (a green main is not re-fetched when nothing is). Each item transitions `queued → active` (CAS; a conflict skips the item), gets a worktree from the checked SHA (never a moving `origin/main`), then a run created with `template: item.template` and set `running`. A dispatch error puts the item back to `queued`. The run launches `RUNNERS[run.template]` (also on restart recovery and after a gate closes); at most one runner per run per process. A `ConflictError` abandons the current step and is never retried blindly.
 
 **Unexpected node errors.** Any other throw (not a `ConflictError`, not a stop; a stop is checked first) fails fast, in one store transaction: the node → `failed` with output `{"error": "<message>"}` (non-Error throws via `String(e)`; if that throws, `unknown error`), a retro whose `notes` is `node <name> errored: <message>`, the item `active → ready` (left alone if no longer `active`), and the run → `failed` last (from `running` or `paused`, e.g. a failed merge rejection also fails its `merge_gate` node), which frees the `maxParallel` slot. Nothing is retried. Steps that write several rows are single transactions: opening a failure gate (item → `blocked`, gate, run → `paused`), opening the merge gate, finalizing a merge (item `done`, run `completed`, retro), and a merge rejection (`merge_gate` → `failed`, run `cancelled`, item `ready`, retro); so an error in the retro write fails the run through the rule above. Destructive cleanup (remote branch, then worktree and local branch) runs only after the outcome is committed, so an error before it keeps the worktree and branch; an error in the cleanup itself leaves the run terminal and is logged (a retro is recorded if missing). `factory start <id>` only queues the item (`ready → queued`); dispatch later creates the new run (attempt n+1) and its worktree from the SHA that passed the main-health check, like any other attempt, and only when main is green and a slot is free. If the engine is stopping, nothing is written and restart recovery handles the run.
 
@@ -187,7 +187,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 
 | File | Owns |
 |------|------|
-| `types.ts` | The domain contract: status enums, row types, API payload types, `Config`. |
+| `types.ts` | The domain contract: status enums, `TEMPLATES`/`Template`, row types, API payload types, `Config`. |
 | `config.ts` | `DEFAULT_CONFIG` and strict config parsing (unknown keys rejected; `roles.reviewer` is an open map); missing file → defaults. |
 
 `factory/src/daemon/`
@@ -210,7 +210,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `prompts/executor.md` | Build prompt (ported from the prd skill's worker prompt, without status bookkeeping). |
 | `prompts/reviewer.md` | Read-only review prompt ending in a JSON verdict block. |
 | `template-change.ts` | The `change` loop: pure `nextStep` plus re-entrant `runChange`. |
-| `engine.ts` | Dispatch scheduler, container roll-up, gate resume, restart recovery, reviewer-mapping validation. |
+| `engine.ts` | Template registry `RUNNERS: Record<Template, Runner>` (`EngineDeps.runners` overrides it in tests), dispatch scheduler, container roll-up, gate resume, restart recovery, reviewer-mapping validation. |
 | `retro.ts` | Pure `computeRetro` from a finished run's rows. |
 
 `factory/src/cli/`
@@ -473,6 +473,11 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 - Context: The default test command was `npm test --prefix factory` only. Worktrees have no `node_modules`, so `tsc` never ran, and a TS2339 test bug reached main (#62, fixed in #70).
 - Decision: `defaultTestCmd` is `npm ci --prefix factory --prefer-offline --no-audit --no-fund && npm test --prefix factory && npm run typecheck --prefix factory`. Each worktree and `.factory/main` installs its own devDeps, so a PR that changes `package.json` is tested against its own deps. `node_modules` is gitignored and survives the state commit's `clean -fd`.
 - Consequences: `npm ci` runs only when the default command actually executes: a test node with no per-item `test_cmd`, or a main-health check of a newly tested SHA. Main-health reuses cached results for already-checked SHAs and state-only changes, so those run no `npm ci`. A per-item `test_cmd` replaces the whole command (no `npm ci`, `npm test`, or typecheck unless it spells them out). The UI build/typecheck is not in the default.
+
+### D-49 Template registry keyed by `work_items.template`
+- Context: The engine hard-coded `runChange`. D-09's template library needs dispatch by template, starting with the item's choice.
+- Decision: `work_items.template` (TEXT NOT NULL DEFAULT `'change'`, no CHECK) names the template. `TEMPLATES` (`['change'] as const`) and `Template` in `types.ts` are the allowed set, validated in app code. The engine creates the run with `template: item.template` and launches `RUNNERS[run.template]`. `factory add --template` and `factory show` expose it.
+- Consequences: Adding a template = extend `TEMPLATES` and `RUNNERS`; no migration. A run whose template has no runner is logged and not launched. `runs.template` stays free text.
 
 ## 9. Open risks and v1 backlog
 
