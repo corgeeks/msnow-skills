@@ -2,11 +2,17 @@ import { ConflictError } from './store.ts';
 import { git } from './git.ts';
 import { runChange as realRunChange, runTest, INTERRUPTED, type ChangeContext } from './template-change.ts';
 import type * as Worktrees from './worktrees.ts';
-import type { Config, FactoryEvent, ItemStatus, MainHealth } from '../shared/types.ts';
+import type { Config, FactoryEvent, ItemStatus, MainHealth, Template } from '../shared/types.ts';
+
+export type Runner = (ctx: ChangeContext) => Promise<void>;
+
+/** One runner per template; the engine launches `RUNNERS[run.template]`. */
+export const RUNNERS: Record<Template, Runner> = { change: realRunChange };
 
 export type EngineDeps = Omit<ChangeContext, 'runId' | 'stopped'> & {
   worktrees: ChangeContext['worktrees'] & Pick<typeof Worktrees, 'createWorktree' | 'pruneWorktrees'>;
-  runChange?: typeof realRunChange;
+  /** Test seam: replaces the template registry. */
+  runners?: Record<Template, Runner>;
   tickMs?: number;
   /** Minimum ms between origin fetches for the main-health check (default 60 s). */
   mainPollMs?: number;
@@ -26,7 +32,7 @@ const log = (msg: string, e?: unknown) => console.error(`engine: ${msg}${e ? `: 
 
 export function createEngine(deps: EngineDeps) {
   const { store, config, paths, forge, worktrees: wt, bus } = deps;
-  const runChange = deps.runChange ?? realRunChange;
+  const runners = deps.runners ?? RUNNERS;
   const inFlight = new Map<number, Promise<void>>();
   let stopped = false;
   let ticking: Promise<void> | undefined;
@@ -35,7 +41,7 @@ export function createEngine(deps: EngineDeps) {
   let timer: NodeJS.Timeout | undefined;
 
   const ctxDeps = { ...deps };
-  delete ctxDeps.runChange;
+  delete ctxDeps.runners;
   delete ctxDeps.tickMs;
   delete ctxDeps.mainPollMs;
   delete ctxDeps.clock;
@@ -94,7 +100,10 @@ export function createEngine(deps: EngineDeps) {
 
   function launch(runId: number) {
     if (stopped || inFlight.has(runId)) return;
-    const p = runChange({ ...ctxDeps, runId, stopped: () => stopped })
+    const { template } = store.getRun(runId);
+    const runner = (runners as Record<string, Runner | undefined>)[template];
+    if (!runner) return log(`run ${runId} has unknown template '${template}'`);
+    const p = runner({ ...ctxDeps, runId, stopped: () => stopped })
       .catch((e) => log(`run ${runId} failed`, e))
       .finally(() => inFlight.delete(runId));
     inFlight.set(runId, p);
@@ -120,7 +129,7 @@ export function createEngine(deps: EngineDeps) {
       try {
         const attempt = Math.max(0, ...store.listRuns({ item_id: item.id }).map((r) => r.attempt)) + 1;
         const w = wt.createWorktree(paths.root, { itemId: item.id, attempt, base }); // the tested SHA, never a moving origin/main
-        const run = store.createRun({ item_id: item.id, template: 'change', attempt });
+        const run = store.createRun({ item_id: item.id, template: item.template, attempt });
         store.updateRun(run.id, { branch: w.branch, worktree: w.path, started_at: now() });
         store.transitionRun(run.id, 'pending', 'running');
         launch(run.id);

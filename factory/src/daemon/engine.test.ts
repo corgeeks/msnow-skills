@@ -42,7 +42,7 @@ function setup(t: TestContext, maxParallel = 2, failFirst = false, mainPollMs = 
   const forge = createForge({ root: repos.root, mainWorktree: repos.mainWorktree, queue });
   const engine = createEngine({
     store, bus, config, paths: { root: repos.root, sessionsDir: join(repos.dir, 'sessions') }, runSession,
-    worktrees, forge, committer: { flush: async () => {} }, runChange, tickMs: 60_000, mainPollMs, clock,
+    worktrees, forge, committer: { flush: async () => {} }, runners: { change: runChange }, tickMs: 60_000, mainPollMs, clock,
   });
   t.after(async () => { await engine.stop(); db.close(); rmSync(repos.dir, { recursive: true, force: true }); });
   const runIds = () => calls.map((c) => c.ctx.runId);
@@ -370,4 +370,13 @@ test('the poll interval counts from the fetch, not from the request that waited 
   store.createItem({ title: 'b', status: 'queued' });
   await engine.tick();
   assert.notEqual(engine.mainHealth()?.sha, first);
+});
+
+test('dispatch creates the run with the item\'s template and launches the registered runner', async (t) => {
+  const { store, engine, calls } = setup(t);
+  const item = store.createItem({ title: 'a', status: 'queued' });
+  assert.equal(item.template, 'change');
+  await engine.start();
+  assert.equal(calls.length, 1);
+  assert.equal(store.getRun(calls[0].ctx.runId).template, item.template);
 });

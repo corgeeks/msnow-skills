@@ -181,3 +181,15 @@ test('static: SPA fallback, missing asset 404, traversal guard, not-built note',
   const bare = await setup(t, false);
   assert.match(await (await fetch(`${bare.base}/`)).text(), /UI not built/);
 });
+
+test('an unknown template is a 400 on POST, batch and PATCH; a known one is stored', async (t) => {
+  const { call } = await setup(t);
+  const bad = await call('POST', '/api/items', { title: 'x', template: 'nope' });
+  assert.deepEqual([bad.status, bad.json.error.code], [400, 'bad_request']);
+  assert.equal((await call('POST', '/api/items/batch', { items: [{ ref: 'a', title: 'x', template: 'nope' }] })).status, 400);
+  const a = await call('POST', '/api/items', { title: 'x' });
+  assert.equal(a.json.template, 'change');
+  const p = await call('PATCH', `/api/items/${a.json.id}`, { template: 'nope' });
+  assert.deepEqual([p.status, p.json.error.code], [400, 'bad_request']);
+  assert.equal((await call('PATCH', `/api/items/${a.json.id}`, { template: 'change' })).json.template, 'change');
+});
