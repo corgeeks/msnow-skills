@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import type { Config } from './types.ts';
+import { TIERS, type Config } from './types.ts';
 
 export const DEFAULT_CONFIG: Config = {
   port: 7317,
@@ -8,7 +8,7 @@ export const DEFAULT_CONFIG: Config = {
     executor: { heavy: 'anthropic/claude-opus-5-5', standard: 'anthropic/claude-sonnet-5-5', light: 'anthropic/claude-haiku-5-5' },
     reviewer: { anthropic: 'openai-codex/gpt-6.2-sol', 'openai-codex': 'anthropic/claude-opus-5-5' },
   },
-  caps: { sessionMinutes: 30, sessionCostUsd: 5, itemCostUsd: 2 },
+  caps: { sessionMinutes: 30, sessionCostUsd: 5, itemCostUsd: { heavy: 8, standard: 3, light: 1 } },
   loop: { maxBuildAttempts: 3, maxReviewRounds: 2, maxParallel: 2 },
   git: { stateCommitPrefix: 'factory: state', stateCommitDebounceSec: 60 },
   defaultTestCmd: 'npm ci --prefix factory --prefer-offline --no-audit --no-fund && npm test --prefix factory && npm run typecheck --prefix factory',
@@ -44,7 +44,10 @@ function merge(def: unknown, raw: unknown, path: string): unknown {
 
 export function parseConfig(raw: unknown): Config {
   const c = merge(DEFAULT_CONFIG, raw, '') as Config;
-  if (!(Number.isFinite(c.caps.itemCostUsd) && c.caps.itemCostUsd > 0)) throw new Error('config: caps.itemCostUsd must be a finite number greater than 0');
+  for (const t of TIERS) {
+    const v = c.caps.itemCostUsd[t];
+    if (!(Number.isFinite(v) && v > 0)) throw new Error(`config: caps.itemCostUsd.${t} must be a finite number greater than 0`);
+  }
   return c;
 }
 

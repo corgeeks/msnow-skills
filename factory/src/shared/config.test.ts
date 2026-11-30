@@ -28,13 +28,15 @@ test('wrong type throws with path', () => {
 });
 
 test('caps.itemCostUsd accepts sub-micro-dollar and non-whole-micro-dollar caps; rounding happens at comparison', () => {
-  for (const v of [0.0000001, 0.0150001, 16384.000003]) assert.equal(parseConfig({ caps: { itemCostUsd: v } }).caps.itemCostUsd, v);
+  for (const v of [0.0000001, 0.0150001, 16384.000003]) assert.equal(parseConfig({ caps: { itemCostUsd: { light: v } } }).caps.itemCostUsd.light, v);
 });
 
-test('caps.itemCostUsd defaults to 2 and must be positive', () => {
-  assert.equal(parseConfig({}).caps.itemCostUsd, 2);
-  assert.equal(parseConfig({ caps: { itemCostUsd: 0.015 } }).caps.itemCostUsd, 0.015);
-  for (const v of [0, -1, 1e309]) assert.throws(() => parseConfig({ caps: { itemCostUsd: v } }), /caps\.itemCostUsd/);
+test('caps.itemCostUsd is a per-tier map: defaults, partial override, each tier positive and finite, no unknown tier, no number form', () => {
+  assert.deepEqual(parseConfig({}).caps.itemCostUsd, { heavy: 8, standard: 3, light: 1 });
+  assert.deepEqual(parseConfig({ caps: { itemCostUsd: { heavy: 0.015 } } }).caps.itemCostUsd, { heavy: 0.015, standard: 3, light: 1 });
+  for (const v of [0, -1, 1e309]) assert.throws(() => parseConfig({ caps: { itemCostUsd: { standard: v } } }), /caps\.itemCostUsd\.standard/);
+  assert.throws(() => parseConfig({ caps: { itemCostUsd: { huge: 1 } } }), /caps\.itemCostUsd\.huge/);
+  assert.throws(() => parseConfig({ caps: { itemCostUsd: 2 } }), /caps\.itemCostUsd/);
 });
 
 test('committed .factory/config.json equals DEFAULT_CONFIG', () => {

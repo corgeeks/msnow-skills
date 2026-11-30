@@ -2,7 +2,7 @@ import { git } from './git.ts';
 import { computeRetro } from './retro.ts';
 import { ConflictError, type NodeRunPatch, type Store } from './store.ts';
 import type { ChangeContext } from './template-change.ts';
-import type { Config, Gate, ItemStatus, NodeRun, Run, RunStatus } from '../shared/types.ts';
+import type { Config, Gate, ItemStatus, NodeRun, Run, RunStatus, Tier } from '../shared/types.ts';
 
 // Shared by every template runner: cost cap, gate history helpers, the per-run kit, and the re-entrant driver with fail-fast (D-41).
 
@@ -33,12 +33,22 @@ export const isCostGate = (g: Gate, itemId: number) => g.kind === 'failure' && g
 const micros = (usd: number) => Math.round(usd * 1e6);
 const spent = (usd: number) => String(micros(usd) / 1e6); // the exact value enforced, e.g. 0.0200000001 → 0.02
 
-/** itemCost: spend across all of the item's runs; costApprovals: approved cost gates across them (each raises the item's cap by one `caps.itemCostUsd`). */
-export interface StepInput { run: Run; nodeRuns: NodeRun[]; gates: Gate[]; retro: boolean; config: Config; itemCost: number; costApprovals: number }
+/**
+ * itemCost: spend across all of the item's runs; tier: the item's tier (null → standard);
+ * approvedSpend: the highest spend recorded in an approved cost gate's question across the item's runs (0 if none) — the cap then becomes that spend + the tier cap (D-53).
+ */
+export interface StepInput { run: Run; nodeRuns: NodeRun[]; gates: Gate[]; retro: boolean; config: Config; itemCost: number; tier: Tier | null; approvedSpend: number }
+
+/** Spend a cost gate was opened at, read back from its question (`… has spent $<x> (cap …`), so no schema change is needed. */
+export function costGateSpend(g: Gate): number {
+  const x = Number(/ has spent \$(\S+) \(cap /.exec(g.question)?.[1]);
+  if (!Number.isFinite(x)) throw new Error(`cost gate ${g.id}: unreadable spend in "${g.question}"`);
+  return x;
+}
 
 /** The cost-gate step that replaces a session at `node` once the item's spend reaches its cap; undefined below it. */
 export function costGate<N extends string>(i: StepInput, node: N): { kind: 'open_cost_gate'; node: N; spent: number; cap: number } | undefined {
-  const cap = i.config.caps.itemCostUsd * (1 + i.costApprovals);
+  const cap = i.approvedSpend + i.config.caps.itemCostUsd[i.tier ?? 'standard'];
   return micros(i.itemCost) >= micros(cap) ? { kind: 'open_cost_gate', node, spent: i.itemCost, cap } : undefined;
 }
 
@@ -143,7 +153,8 @@ export async function drive<S extends { kind: string }>(ctx: ChangeContext, k: R
         run: r, nodeRuns: rows, gates, retro: store.getRetro(runId) !== undefined, config,
         // Node costs are the source of truth; run.cost_usd is a derived total that may lag.
         itemCost: itemRuns.flatMap((x) => store.listNodeRuns(x.id)).reduce((sum, n) => sum + n.cost_usd, 0),
-        costApprovals: itemRuns.flatMap((x) => store.listRunGates(x.id)).filter((g) => g.decision === 'approve' && isCostGate(g, r.item_id)).length,
+        tier: store.getItem(r.item_id).tier,
+        approvedSpend: Math.max(0, ...itemRuns.flatMap((x) => store.listRunGates(x.id)).filter((g) => g.decision === 'approve' && isCostGate(g, r.item_id)).map(costGateSpend)),
       });
       if (step.kind === 'done') return;
       await o.exec(step, r, rows, gates);
