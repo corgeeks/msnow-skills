@@ -262,9 +262,9 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `lib/utils.ts` | shadcn `cn` re-export. |
 | `routes/__root.tsx` | App shell: sidebar layout, tooltip provider. |
 | `routes/index.tsx` | Work-item tree with URL-held filters. |
-| `routes/items.$id.tsx` | Item detail: fields, deps, dependents, children, runs. |
+| `routes/items.$id.tsx` | Item detail: fields, template badge, deps, dependents, children, runs. |
 | `routes/runs.$id.tsx` | Run detail: header, node timeline, gates, live activity. |
-| `routes/gates.tsx` | Open and recently closed gates with selectable approve/reject commands. |
+| `routes/gates.tsx` | Open and recently closed gates with selectable approve/reject commands. A `plan` gate's recommendation renders as scrollable markdown. |
 
 ## 8. Decision log
 

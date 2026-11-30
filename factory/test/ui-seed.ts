@@ -7,7 +7,8 @@ import { openDb } from '../src/daemon/db.ts';
 import { createBus } from '../src/daemon/bus.ts';
 import { createStore } from '../src/daemon/store.ts';
 import { createApiServer } from '../src/daemon/http.ts';
-import type { BatchItem, BatchResult, NodeStatus, RunStatus } from '../src/shared/types.ts';
+import { planMarkdown } from '../src/daemon/template-plan.ts';
+import type { BatchItem, BatchResult, NodeStatus, RunStatus, Template } from '../src/shared/types.ts';
 
 const { values } = parseArgs({ options: { port: { type: 'string', default: '7317' }, 'activity-ms': { type: 'string', default: '250' } } });
 const port = Number(values.port), activityMs = Number(values['activity-ms']);
@@ -28,6 +29,7 @@ const items: BatchItem[] = [
   { ref: 't3', parent_ref: 'grp', type: 'task', title: 'Runs view', status: 'queued', depends_on_refs: ['t2'] },
   { ref: 't4', parent_ref: 'grp', type: 'task', title: 'Flaky test', status: 'blocked', depends_on_refs: ['t1'] },
   { ref: 't5', parent_ref: 'grp', type: 'task', title: 'Docs', status: 'active', depends_on_refs: ['t1'] },
+  { ref: 'tp', parent_ref: 'prd', type: 'feature', title: 'Offline sync', status: 'blocked', template: 'plan' },
   { ref: 'b1', type: 'bug', title: 'Sidebar flickers on resize', status: 'draft',
     body: 'Steps:\n\n    1. open the UI\n    2. resize the window\n\nExpected: no flicker.\n\n  Actual: the sidebar redraws twice.' },
 ];
@@ -40,8 +42,8 @@ const { ids } = (await res.json()) as BatchResult;
 const now = () => new Date().toISOString();
 const pr = (n: number) => ({ pr_number: n, pr_url: `https://github.com/corgeeks/msnow-skills/pull/${n}` });
 
-function run(itemId: number, status: RunStatus, patch: Parameters<typeof store.updateRun>[1] = {}) {
-  const r = store.createRun({ item_id: itemId, template: 'task' });
+function run(itemId: number, status: RunStatus, patch: Parameters<typeof store.updateRun>[1] = {}, template: Template = 'task') {
+  const r = store.createRun({ item_id: itemId, template });
   store.transitionRun(r.id, 'pending', 'running');
   if (status !== 'running') {
     store.transitionRun(r.id, 'running', status);
@@ -82,7 +84,28 @@ const R4 = run(ids.t5, 'running', { ...pr(14), branch: `factory/${ids.t5}-1` });
 for (const n of ['build', 'test', 'review', 'pr']) node(R4, n, 'completed');
 const g4 = store.openGate({ run_id: R4, node: 'merge', kind: 'merge', question: 'Merge PR #14?', recommendation: 'Approve: docs only.' }).id;
 
-console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, g1, g3, g4 }));
+const R5 = run(ids.tp, 'paused', {}, 'plan');
+node(R5, 'plan', 'completed', 1, { model: 'anthropic/claude-opus-5-5', cost_usd: 0.42 });
+node(R5, 'plan_gate', 'running');
+const g5 = store.openGate({
+  run_id: R5, node: 'plan_gate', kind: 'plan',
+  question: `Approve plan for #${ids.tp} Offline sync (4 children)?`,
+  recommendation: planMarkdown({
+    summary: 'Expose per-item spend. Four PRs: the store query first, then the HTTP route, then the CLI command and the UI row, which both read the route. Nothing here changes caps or gates.',
+    children: [
+      { title: 'Sum run cost per item in the store', tier: 'light', template: 'change', depends_on: [],
+        body: 'Do:\n\n- add `itemCostUsd(itemId)` to `store.ts`: sum of `runs.cost_usd` over the item\'s runs, in micro-dollars like the cap check\n- unit test: two runs, one failed, sum includes both\n\nOut of scope: caps, gate logic, UI.\n\nDone when: `npm test --prefix factory` passes with the new test.' },
+      { title: 'Expose item spend over HTTP', tier: 'light', template: 'change', depends_on: [0],
+        body: 'Do:\n\n- `GET /api/items/:id/cost` returns `{ cost_usd, cap_usd }` using `itemCostUsd` and `config.caps.itemCostUsd`\n- 404 for an unknown item, same shape as `GET /api/items/:id`\n\nOut of scope: writing the cap over HTTP.\n\nDone when: an http test asserts the body and the 404.' },
+      { title: 'Add `factory cost <id>` to the CLI', tier: 'light', template: 'change', depends_on: [1],
+        body: 'Do:\n\n- new subcommand in `src/cli/main.ts` that calls the route and prints `spent / cap` in dollars\n- exit 1 with the server error message on a non-2xx response\n\nOut of scope: JSON output, sorting.\n\nDone when: the cli test covers the printed line and the exit code.' },
+      { title: 'Show spend on the item detail page', tier: 'standard', template: 'change', depends_on: [1],
+        body: 'Do:\n\n- add a `Spend` row to the item header `dl` in `items.$id.tsx`, fetched with `useResource`\n- show `—` while loading or on error, `$x.xx of $y.yy` otherwise\n- refetch on `run.updated`, like the runs table\n\nOut of scope: a spend chart or per-run breakdown.\n\nDone when: `npm run build:ui --prefix factory` passes and the row renders for an item with runs.' },
+    ],
+  }),
+}).id;
+
+console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, g1, g3, g4, g5 }));
 
 let n = 0;
 const timer = setInterval(() => {
