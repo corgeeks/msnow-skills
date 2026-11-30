@@ -1,6 +1,6 @@
 import { git } from './git.ts';
 import { computeRetro } from './retro.ts';
-import { ConflictError, type NodeRunPatch } from './store.ts';
+import { ConflictError, type NodeRunPatch, type Store } from './store.ts';
 import type { ChangeContext } from './template-change.ts';
 import type { Config, Gate, ItemStatus, NodeRun, Run, RunStatus } from '../shared/types.ts';
 
@@ -8,6 +8,13 @@ import type { Config, Gate, ItemStatus, NodeRun, Run, RunStatus } from '../share
 
 export const now = () => new Date().toISOString();
 export const STOP = Symbol('stopped');
+
+/** D-41: a failing run hands its item back as `ready` if it is `active`, or `blocked` with no open gate on the run (its gate was already decided). */
+export function releaseItem(store: Store, runId: number): void {
+  const { item_id } = store.getRun(runId);
+  const { status } = store.getItem(item_id);
+  if (status === 'active' || (status === 'blocked' && store.listGates({ run_id: runId, open: true }).length === 0)) store.transitionItem(item_id, status, 'ready');
+}
 
 /** Message for a thrown value; String() itself can throw (e.g. `Object.create(null)`). */
 export function errorMessage(e: unknown): string {
@@ -166,8 +173,7 @@ export async function drive<S extends { kind: string }>(ctx: ChangeContext, k: R
         retro.notes = `node ${node} errored: ${message}`;
         store.recordRetro(retro);
         if (!live) return; // e.g. cleanup after a committed outcome: the retro still records the error
-        const i = k.item();
-        if (i.status === 'active') store.transitionItem(i.id, 'active', 'ready');
+        releaseItem(store, runId);
         k.setRun(from, 'failed'); // last: the dispatch slot is counted by 'running'
       });
     } catch (e2) {

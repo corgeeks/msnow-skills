@@ -398,6 +398,15 @@ test('recovery fails runs whose template has no own registry entry (D-41: item r
     store.transitionRun(r.id, 'pending', 'running');
     return r;
   });
+  // Paused at a gate that is already decided: the item is blocked, but no open gate holds it, so it goes back to ready too.
+  const blocked = store.createItem({ title: 'paused', status: 'queued' });
+  store.transitionItem(blocked.id, 'queued', 'active');
+  store.transitionItem(blocked.id, 'active', 'blocked');
+  const paused = store.createRun({ item_id: blocked.id, template: 'gone' });
+  store.transitionRun(paused.id, 'pending', 'running');
+  store.transitionRun(paused.id, 'running', 'paused');
+  store.decideGate(store.openGate({ run_id: paused.id, node: 'x', kind: 'failure', question: 'q', recommendation: '' }).id, 'approve');
+  bad.push(store.getRun(paused.id));
   const next = store.createItem({ title: 'next', status: 'queued' });
   await engine.start();
   for (const r of bad) {

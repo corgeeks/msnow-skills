@@ -73,6 +73,20 @@ test('removeWorktree locked+dirty, with and without branch delete', () => {
   assert.notEqual(sh(root, 'branch', '--list', b.branch), '');
 });
 
+test('removeWorktree is idempotent: dir already deleted, or only the branch left', () => {
+  const root = fixture();
+  const a = createWorktree(root, { itemId: 8, attempt: 1, base: 'origin/main' });
+  rmSync(a.path, { recursive: true, force: true }); // still registered and locked
+  removeWorktree(root, a.path, { deleteBranch: a.branch });
+  assert.deepEqual(listWorktrees(root), []);
+  assert.equal(sh(root, 'branch', '--list', a.branch), '');
+  const b = createWorktree(root, { itemId: 8, attempt: 2, base: 'origin/main' });
+  removeWorktree(root, b.path, { deleteBranch: null });
+  removeWorktree(root, b.path, { deleteBranch: b.branch }); // worktree gone, branch remains
+  assert.equal(sh(root, 'branch', '--list', b.branch), '');
+  removeWorktree(root, b.path, { deleteBranch: b.branch }); // nothing left
+});
+
 test('pruneWorktrees', () => {
   const root = fixture();
   const locked = createWorktree(root, { itemId: 1, attempt: 1, base: 'origin/main' });

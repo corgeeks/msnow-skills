@@ -44,6 +44,8 @@ test('parsePlan: rejects cycles, bad indexes, unknown template or tier, empty fi
   assert.throws(() => parsePlan(plan([child({ title: ' ' })])), /title/);
   assert.throws(() => parsePlan(plan([child({ body: '' })])), /body/);
   assert.throws(() => parsePlan(plan([])), /non-empty/);
+  assert.throws(() => parsePlan(plan([child({ depends_on: undefined })])), /depends_on must be an array/); // missing
+  assert.throws(() => parsePlan(plan([child({ depends_on: null })])), /depends_on must be an array/);
   assert.throws(() => parsePlan('no plan here'), /no parseable JSON/);
 });
 
@@ -109,7 +111,7 @@ function setup(t: TestContext, vars: (n: number) => string[]) {
   };
   const decide = (runId: number, decision: 'approve' | 'reject', note?: string) =>
     store.decideGate(store.listGates({ run_id: runId, open: true })[0].id, decision, note);
-  return { repos, store, item, root, start, decide, prompts, forgeCalls };
+  return { repos, db, store, item, root, start, decide, prompts, forgeCalls };
 }
 
 test('approve creates the children with mapped deps; item ready, run completed, no PR; planner edits are reverted', async (t) => {
@@ -173,17 +175,62 @@ test('reject cancels the run; the next attempt\'s planner prompt carries the not
   assert.equal(f.store.listGates({ run_id: b.runId, open: true }).length, 1);
 });
 
-test('a malformed plan fails the run (D-41) and leaves the item ready', async (t) => {
-  const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${plan([child({ depends_on: [5] })])}`]);
+test('a malformed plan fails the run (D-41) without opening a gate and leaves the item ready', async (t) => {
+  const malformed = [plan([child({ depends_on: [5] })]), plan([child({ depends_on: undefined })]), plan([child({ depends_on: null })])]; // undefined: key dropped by JSON
+  const f = setup(t, (n) => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${malformed[n - 1]}`]);
+  for (const [n, error] of [/out of range/, /depends_on must be an array/, /depends_on must be an array/].entries()) {
+    if (n > 0) f.store.transitionItem(f.item.id, 'ready', 'active'); // as dispatch would after `factory start`
+    const a = f.start(n + 1);
+    await a.run();
+    const run = f.store.getRun(a.runId);
+    assert.equal(run.status, 'failed');
+    assert.equal(f.store.getItem(f.item.id).status, 'ready');
+    const row = f.store.listNodeRuns(a.runId).find((x) => x.node === 'plan')!;
+    assert.equal(row.status, 'failed');
+    assert.match(JSON.parse(row.output!).error, error);
+    assert.match(f.store.getRetro(a.runId)!.notes, /^node plan errored: plan: /);
+    assert.equal(f.store.listGates({ run_id: a.runId }).length, 0);
+    assert.ok(run.cost_usd > 0);
+  }
+});
+
+test('an approve that rolls back fails the run and readies the item: its gate is closed, nothing else would unblock it', async (t) => {
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
   const a = f.start(1);
   await a.run();
-  const run = f.store.getRun(a.runId);
-  assert.equal(run.status, 'failed');
+  f.store.createItemsBatch = () => { throw new Error('boom'); };
+  f.decide(a.runId, 'approve');
+  await a.run();
+  assert.equal(f.store.getRun(a.runId).status, 'failed');
   assert.equal(f.store.getItem(f.item.id).status, 'ready');
-  const row = f.store.listNodeRuns(a.runId).find((n) => n.node === 'plan')!;
-  assert.equal(row.status, 'failed');
-  assert.match(JSON.parse(row.output!).error, /out of range/);
-  assert.match(f.store.getRetro(a.runId)!.notes, /^node plan errored: plan: /);
+  assert.equal(f.store.getChildren(f.item.id).length, 0);
+  assert.equal(f.store.listNodeRuns(a.runId).find((n) => n.node === 'plan_gate')!.status, 'failed');
+  assert.equal(f.store.getRetro(a.runId)!.notes, 'node plan_gate errored: boom');
+});
+
+test('an ancestor cycle fails the run (D-41) before the planner session', async (t) => {
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
+  f.db.prepare('UPDATE work_items SET parent_id = ? WHERE id = ?').run(f.item.id, f.root.id);
+  const a = f.start(1);
+  await a.run();
+  assert.equal(f.prompts.length, 0);
+  assert.equal(f.store.getRun(a.runId).status, 'failed');
+  assert.equal(f.store.getItem(f.item.id).status, 'ready');
+  assert.match(f.store.getRetro(a.runId)!.notes, /^node plan errored: ancestor cycle at item #/);
   assert.equal(f.store.listGates({ run_id: a.runId }).length, 0);
-  assert.ok(run.cost_usd > 0);
+});
+
+test('cleanup is resumable: a crash after the worktree went, before the branch and the commit, finishes on relaunch with one set of children', async (t) => {
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
+  const a = f.start(1);
+  await a.run();
+  f.decide(a.runId, 'approve');
+  worktrees.removeWorktree(f.repos.root, a.wt.path, { deleteBranch: null }); // the crashed attempt's partial cleanup
+  assert.equal(f.store.getRun(a.runId).status, 'paused'); // as restart recovery finds it: relaunched, its gate is closed
+  await a.run();
+  assert.equal(f.store.getRun(a.runId).status, 'completed');
+  assert.equal(f.store.getItem(f.item.id).status, 'ready');
+  assert.throws(() => git(f.repos.root, ['rev-parse', '--verify', `refs/heads/${a.wt.branch}`]));
+  await a.run(); // terminal: nothing left to do
+  assert.equal(f.store.getChildren(f.item.id).length, 3);
 });

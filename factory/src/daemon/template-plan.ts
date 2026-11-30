@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { buildPlannerPrompt } from './prompts.ts';
 import { costGate, drive, humanNotes, isCostGate, latest, runKit, type StepInput } from './run-kit.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
@@ -33,7 +32,7 @@ export function parsePlan(text: string): Plan {
     if (!(TIERS as readonly unknown[]).includes(c.tier)) bad(`${at}: unknown tier ${JSON.stringify(c.tier)}`);
     if (!(TEMPLATES as readonly unknown[]).includes(c.template)) bad(`${at}: unknown template ${JSON.stringify(c.template)}`);
     if (c.test_cmd !== undefined && (typeof c.test_cmd !== 'string' || !c.test_cmd.trim())) bad(`${at}: test_cmd must be a non-empty string`);
-    const deps = c.depends_on ?? [];
+    const deps = c.depends_on;
     if (!Array.isArray(deps)) bad(`${at}: depends_on must be an array`);
     for (const d of deps as unknown[]) {
       if (!Number.isInteger(d) || (d as number) < 0 || (d as number) >= n) bad(`${at}: depends_on index ${JSON.stringify(d)} out of range`);
@@ -99,9 +98,11 @@ const planOf = (rows: NodeRun[]): Plan & { reverted?: boolean } => JSON.parse(ro
 export async function runPlan(ctx: ChangeContext): Promise<void> {
   const { store, config, paths, worktrees: wt, runId } = ctx;
   const k = runKit(ctx);
+  // Runs BEFORE the terminal transaction, and is idempotent: a crash or stop in between leaves the run paused
+  // with its gate decided, so recovery relaunches it and finishes; children are only created by that transaction.
   const cleanup = (r: Run) => {
     k.halt();
-    if (existsSync(r.worktree!)) wt.removeWorktree(paths.root, r.worktree!, { deleteBranch: r.branch });
+    wt.removeWorktree(paths.root, r.worktree!, { deleteBranch: r.branch });
   };
 
   async function exec(s: Step, r: Run, rows: NodeRun[]): Promise<void> {
@@ -118,7 +119,10 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
         store.updateNodeRun(k.cur!.id, { output: JSON.stringify({ pre_sha: pre }) });
         let reverted = s.row ? k.contain(w, pre) : false;
         const ancestors: string[] = [];
+        const seen = new Set([i.id]);
         for (let id = i.parent_id; id !== null;) {
+          if (seen.has(id)) throw new Error(`ancestor cycle at item #${id}`);
+          seen.add(id);
           const a = store.getItem(id);
           ancestors.unshift(`### #${a.id} ${a.title}\n\n${a.body}`);
           id = a.parent_id;
@@ -164,6 +168,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
         const plan = planOf(rows);
         const pg = rows.findLast((n) => n.node === 'plan_gate');
         if (pg?.status === 'running') k.cur = pg; // an unexpected error below fails this node too
+        cleanup(r); // no push, no PR: the worktree only held the planner's read-only session
         k.atomic(() => {
           if (pg?.status === 'running') k.end('completed');
           store.createItemsBatch(plan.children.map((c, n) => ({
@@ -174,19 +179,18 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
           k.setRun('paused', 'completed');
           k.writeRetro(1, []);
         });
-        cleanup(r); // no push, no PR: the worktree only held the planner's read-only session
         return;
       }
       case 'reject': {
         const pg = rows.findLast((n) => n.node === 'plan_gate');
         if (pg?.status === 'running') k.cur = pg;
+        cleanup(r);
         k.atomic(() => {
           if (pg?.status === 'running') k.end('failed');
           k.setRun('paused', 'cancelled');
           k.setItem('blocked', 'ready');
           k.writeRetro(1, []);
         });
-        cleanup(r);
         return;
       }
       case 'failure_reject':

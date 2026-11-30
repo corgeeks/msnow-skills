@@ -27,7 +27,7 @@ This item is part of a larger plan. Each ancestor's body is context; plan only t
    - **Out of scope:** what this child must not do.
    - **Done when:** observable acceptance criteria, including the tests that must pass.
 5. Pick a `tier` per child: `heavy` for cross-cutting or subtle work, `standard` for ordinary changes, `light` for mechanical ones.
-6. `depends_on` lists 0-based indexes of children in your list that must be done first. No cycles, no self-references.
+6. `depends_on` (required on every child; `[]` for none) lists 0-based indexes of children in your list that must be done first. No cycles, no self-references.
 7. Set `test_cmd` only if the child needs a test command other than the repository default.
 
 ## Output

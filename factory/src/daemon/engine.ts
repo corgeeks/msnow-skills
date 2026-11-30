@@ -3,6 +3,7 @@ import { git } from './git.ts';
 import { computeRetro } from './retro.ts';
 import { runChange as realRunChange, runTest, INTERRUPTED, type ChangeContext } from './template-change.ts';
 import { runPlan } from './template-plan.ts';
+import { releaseItem } from './run-kit.ts';
 import type * as Worktrees from './worktrees.ts';
 import type { Config, FactoryEvent, ItemStatus, MainHealth, Template } from '../shared/types.ts';
 
@@ -102,14 +103,14 @@ export function createEngine(deps: EngineDeps) {
 
   function launch(runId: number) {
     if (stopped || inFlight.has(runId)) return;
-    const { template, status, item_id } = store.getRun(runId);
+    const { template, status } = store.getRun(runId);
     const runner = Object.hasOwn(runners, template) ? runners[template] : undefined;
     if (!runner) {
-      // Unsupported (e.g. persisted by a newer build): fail the run so it frees its slot (D-41; no gate is open, so the item goes back to ready).
+      // Unsupported (e.g. persisted by a newer build): fail the run so it frees its slot (D-41: the item goes back to ready unless an open gate of the run still blocks it).
       log(`run ${runId} has unsupported template '${template}'; failing it`);
       try {
         store.atomic(() => {
-          if (store.getItem(item_id).status === 'active') store.transitionItem(item_id, 'active', 'ready');
+          releaseItem(store, runId);
           store.updateRun(runId, { ended_at: now() });
           if (!store.getRetro(runId)) {
             const retro = computeRetro(store.getRun(runId), store.listNodeRuns(runId), []);
