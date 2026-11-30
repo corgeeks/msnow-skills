@@ -1,0 +1,208 @@
+import { buildPlannerPrompt } from './prompts.ts';
+import { costGate, drive, humanNotes, isCostGate, latest, runKit, type StepInput } from './run-kit.ts';
+import { INTERRUPTED, type ChangeContext } from './template-change.ts';
+import { TEMPLATES, TIERS, type NodeRun, type Run, type Template, type Tier } from '../shared/types.ts';
+
+export interface PlanChild { title: string; body: string; tier: Tier; template: Template; test_cmd?: string; depends_on: number[] }
+export interface Plan { summary: string; children: PlanChild[] }
+
+export type Step =
+  | { kind: 'plan'; row?: NodeRun }
+  | { kind: 'open_plan_gate'; row?: NodeRun }
+  | { kind: 'open_cost_gate'; node: 'plan'; spent: number; cap: number }
+  | { kind: 'revive'; row: NodeRun } // interrupted plan_gate row: back to running, then re-derive
+  | { kind: 'wait' | 'approve' | 'reject' | 'failure_reject' | 'retro' | 'done' };
+
+/** Pure: validates the planner's final text. It must hold one JSON plan (the last fenced `json` block, else the outermost braces). Throws on anything invalid. */
+export function parsePlan(text: string): Plan {
+  const fenced = [...text.matchAll(/^```json[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gim)].at(-1)?.[1];
+  let j: unknown;
+  try { j = JSON.parse(fenced ?? text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { throw new Error('plan: no parseable JSON object'); }
+  const bad = (msg: string): never => { throw new Error(`plan: ${msg}`); };
+  const o = (typeof j === 'object' && j !== null && !Array.isArray(j) ? j : bad('not a JSON object')) as Record<string, unknown>;
+  if (typeof o.summary !== 'string') bad('summary must be a string');
+  if (!Array.isArray(o.children) || o.children.length === 0) bad('children must be a non-empty array');
+  const raw = o.children as Record<string, unknown>[];
+  const n = raw.length;
+  const children = raw.map((c, i): PlanChild => {
+    const at = `child ${i}`;
+    if (typeof c !== 'object' || c === null) bad(`${at} is not an object`);
+    if (typeof c.title !== 'string' || !c.title.trim()) bad(`${at}: title must be a non-empty string`);
+    if (typeof c.body !== 'string' || !c.body.trim()) bad(`${at}: body must be a non-empty string`);
+    if (!(TIERS as readonly unknown[]).includes(c.tier)) bad(`${at}: unknown tier ${JSON.stringify(c.tier)}`);
+    if (!(TEMPLATES as readonly unknown[]).includes(c.template)) bad(`${at}: unknown template ${JSON.stringify(c.template)}`);
+    if (c.test_cmd !== undefined && (typeof c.test_cmd !== 'string' || !c.test_cmd.trim())) bad(`${at}: test_cmd must be a non-empty string`);
+    const deps = c.depends_on;
+    if (!Array.isArray(deps)) bad(`${at}: depends_on must be an array`);
+    for (const d of deps as unknown[]) {
+      if (!Number.isInteger(d) || (d as number) < 0 || (d as number) >= n) bad(`${at}: depends_on index ${JSON.stringify(d)} out of range`);
+      if (d === i) bad(`${at} depends on itself`);
+    }
+    return {
+      title: (c.title as string).trim(), body: c.body as string, tier: c.tier as Tier, template: c.template as Template,
+      ...(c.test_cmd !== undefined && { test_cmd: c.test_cmd as string }), depends_on: [...new Set(deps as number[])],
+    };
+  });
+  // Cycle check: depth-first, 1 = on the current path, 2 = finished.
+  const state: number[] = new Array(n).fill(0);
+  const visit = (i: number): void => {
+    if (state[i] === 2) return;
+    if (state[i] === 1) bad(`dependency cycle through child ${i}`);
+    state[i] = 1;
+    for (const d of children[i].depends_on) visit(d);
+    state[i] = 2;
+  };
+  for (let i = 0; i < n; i++) visit(i);
+  return { summary: o.summary as string, children };
+}
+
+/** Markdown for the plan gate: the summary, then each child with tier, template, deps (1-based, as listed), and full body. */
+export function planMarkdown(p: Plan): string {
+  const indent = (s: string) => s.split('\n').map((l) => (l ? `   ${l}` : l)).join('\n');
+  return [p.summary, ...p.children.map((c, i) => {
+    const deps = c.depends_on.length ? c.depends_on.map((d) => d + 1).join(', ') : 'none';
+    const test = c.test_cmd ? `, test: \`${c.test_cmd}\`` : '';
+    return `${i + 1}. **${c.title}** (tier: ${c.tier}, template: ${c.template}, depends on: ${deps}${test})\n\n${indent(c.body)}`;
+  })].join('\n\n');
+}
+
+/** Pure: the next step for a plan run, derived only from persisted rows. The plan session is replaced by a cost gate once the item's spend reaches its cap. */
+export function nextStep(i: StepInput): Step {
+  const s = derive(i);
+  return s.kind === 'plan' ? costGate(i, 'plan') ?? s : s;
+}
+
+function derive({ run, nodeRuns, gates, retro }: StepInput): Step {
+  const terminal = run.status === 'completed' || run.status === 'cancelled' || run.status === 'failed';
+  const last = latest(gates);
+  if (last && isCostGate(last, run.item_id) && last.decision === 'reject') return terminal ? { kind: retro ? 'done' : 'retro' } : { kind: 'failure_reject' };
+  const interrupted = nodeRuns.find((n) => n.status === 'failed' && n.output === INTERRUPTED);
+  if (interrupted) return interrupted.node === 'plan_gate' ? { kind: 'revive', row: interrupted } : { kind: 'plan', row: interrupted };
+  if (terminal) return { kind: retro ? 'done' : 'retro' };
+  if (last && last.closed_at === null) return { kind: 'wait' };
+  const pg = nodeRuns.findLast((n) => n.node === 'plan_gate');
+  if (pg) {
+    const g = latest(gates.filter((x) => x.node === 'plan_gate'));
+    if (!g) return { kind: 'open_plan_gate', row: pg.status === 'running' ? pg : undefined };
+    return { kind: g.decision === 'approve' ? 'approve' : 'reject' };
+  }
+  const plan = nodeRuns.findLast((n) => n.node === 'plan');
+  if (!plan) return { kind: 'plan' };
+  if (plan.status === 'completed') return { kind: 'open_plan_gate' };
+  throw new Error(`no next step (plan ${plan.status})`);
+}
+
+const planOf = (rows: NodeRun[]): Plan & { reverted?: boolean } => JSON.parse(rows.findLast((n) => n.node === 'plan' && n.status === 'completed')!.output!);
+
+/** Drives one `plan` run: planner session → plan gate → children on approve. Re-entrant: state lives in the store. */
+export async function runPlan(ctx: ChangeContext): Promise<void> {
+  const { store, config, paths, worktrees: wt, runId } = ctx;
+  const k = runKit(ctx);
+  // Runs BEFORE the terminal transaction, and is idempotent: a crash or stop in between leaves the run paused
+  // with its gate decided, so recovery relaunches it and finishes; children are only created by that transaction.
+  const cleanup = (r: Run) => {
+    k.halt();
+    wt.removeWorktree(paths.root, r.worktree!, { deleteBranch: r.branch });
+  };
+
+  async function exec(s: Step, r: Run, rows: NodeRun[]): Promise<void> {
+    const w = r.worktree!;
+    switch (s.kind) {
+      case 'plan': {
+        k.resume(); // a cost gate may have left the item blocked and the run paused
+        const i = k.item();
+        const model = config.roles.executor.heavy;
+        k.begin('plan', 1, s.row, model);
+        // Kept on the run as well: restart recovery overwrites an interrupted row's output.
+        const pre = r.head_sha ?? wt.headSha(w);
+        if (r.head_sha === null) store.updateRun(runId, { head_sha: pre });
+        store.updateNodeRun(k.cur!.id, { output: JSON.stringify({ pre_sha: pre }) });
+        let reverted = s.row ? k.contain(w, pre) : false;
+        const ancestors: string[] = [];
+        const seen = new Set([i.id]);
+        for (let id = i.parent_id; id !== null;) {
+          if (seen.has(id)) throw new Error(`ancestor cycle at item #${id}`);
+          seen.add(id);
+          const a = store.getItem(id);
+          ancestors.unshift(`### #${a.id} ${a.title}\n\n${a.body}`);
+          id = a.parent_id;
+        }
+        const prompt = buildPlannerPrompt({
+          item_id: i.id, title: i.title, body: i.body, ancestors: ancestors.join('\n\n'), human_notes: humanNotes(store.listItemGates(i.id)),
+        });
+        const o = await k.session('plan', prompt, model, w);
+        if (k.contain(w, pre)) reverted = true;
+        if (o.status !== 'completed') throw new Error(`planner session ${o.status}${o.error ? `: ${o.error}` : ''}`);
+        const plan = parsePlan(o.finalText);
+        k.end('completed', { output: JSON.stringify(reverted ? { ...plan, reverted } : plan) });
+        return;
+      }
+      case 'open_plan_gate': {
+        const i = k.item();
+        const plan = planOf(rows);
+        k.cur = s.row ?? k.begin('plan_gate', 1);
+        k.atomic(() => {
+          k.setItem('active', 'blocked');
+          store.openGate({
+            run_id: runId, node: 'plan_gate', kind: 'plan',
+            question: `Approve plan for #${i.id} ${i.title} (${plan.children.length} children)?`,
+            recommendation: planMarkdown(plan) + (plan.reverted ? '\n\nNote: the planner modified the worktree; its changes were reverted.' : ''),
+          });
+          k.setRun('running', 'paused');
+        });
+        k.cur = undefined; // stays running until the gate is decided
+        return;
+      }
+      case 'open_cost_gate':
+        k.openCostGate(s, `no plan yet — inspect worktree ${w}`);
+        return;
+      case 'wait':
+        k.setItem('active', 'blocked'); // plan and cost gates both block the item
+        k.setRun('running', 'paused');
+        return;
+      case 'revive':
+        store.transitionNodeRun(s.row.id, 'failed', 'running');
+        return;
+      case 'approve': {
+        const i = k.item();
+        const plan = planOf(rows);
+        const pg = rows.findLast((n) => n.node === 'plan_gate');
+        if (pg?.status === 'running') k.cur = pg; // an unexpected error below fails this node too
+        cleanup(r); // no push, no PR: the worktree only held the planner's read-only session
+        k.atomic(() => {
+          if (pg?.status === 'running') k.end('completed');
+          store.createItemsBatch(plan.children.map((c, n) => ({
+            ref: String(n), title: c.title, body: c.body, tier: c.tier, template: c.template, test_cmd: c.test_cmd ?? null,
+            depends_on_refs: c.depends_on.map(String), status: 'ready',
+          })), i.id);
+          k.setItem('blocked', 'ready'); // now a container: roll-up takes over
+          k.setRun('paused', 'completed');
+          k.writeRetro(1, []);
+        });
+        return;
+      }
+      case 'reject': {
+        const pg = rows.findLast((n) => n.node === 'plan_gate');
+        if (pg?.status === 'running') k.cur = pg;
+        cleanup(r);
+        k.atomic(() => {
+          if (pg?.status === 'running') k.end('failed');
+          k.setRun('paused', 'cancelled');
+          k.setItem('blocked', 'ready');
+          k.writeRetro(1, []);
+        });
+        return;
+      }
+      case 'failure_reject':
+        k.failureReject();
+        return;
+      case 'retro':
+        k.atomic(() => k.writeRetro(1, []));
+        return;
+      case 'done':
+        return;
+    }
+  }
+
+  await drive(ctx, k, { next: nextStep, exec, findings: () => [] });
+}

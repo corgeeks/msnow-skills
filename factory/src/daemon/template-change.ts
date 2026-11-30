@@ -3,13 +3,14 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { git, gitSigningOffEnv } from './git.ts';
 import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, type Finding, type Verdict } from './prompts.ts';
-import { computeRetro, testText } from './retro.ts';
-import { ConflictError, type NodeRunPatch, type Store } from './store.ts';
+import { testText } from './retro.ts';
+import { costGate, drive, humanNotes, isCostGate, latest, runKit, type StepInput } from './run-kit.ts';
+import type { Store } from './store.ts';
 import type { Bus } from './bus.ts';
 import type { Forge } from './forge.ts';
 import type { runSession } from './omp.ts';
 import type * as Worktrees from './worktrees.ts';
-import type { Config, Gate, ItemStatus, NodeRun, Run, RunStatus, WorkItem } from '../shared/types.ts';
+import type { Config, Gate, NodeRun, Run, WorkItem } from '../shared/types.ts';
 
 export interface ChangeContext {
   runId: number; stopped: () => boolean;
@@ -24,8 +25,6 @@ export const REVERTED = 'reviewer modified the worktree (reverted)';
 export const RESTART_HINT = 'daemon code changed on main — restart the daemon to pick it up';
 const TEST_TIMEOUT_MS = 10 * 60_000;
 
-/** itemCost: spend across all of the item's runs; costApprovals: approved cost gates across them (each raises the item's cap by one `caps.itemCostUsd`). */
-export interface StepInput { run: Run; nodeRuns: NodeRun[]; gates: Gate[]; retro: boolean; config: Config; itemCost: number; costApprovals: number }
 export type Step =
   | { kind: 'build'; iteration: number; row?: NodeRun; resume?: boolean }
   | { kind: 'pr'; iteration: number; row?: NodeRun; override?: { sha: string; gate: Gate } } // override: failure gate overridden at this tested SHA
@@ -38,26 +37,15 @@ export type Step =
 type Out = { pre_sha?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean };
 const parse = (s: string | null | undefined): Out => { try { return JSON.parse(s ?? '') ?? {}; } catch { return {}; } };
 const findingsOf = (s: string | null | undefined): Finding[] => (parse(s).findings ?? []).map(asFinding);
-// Cost gates are failure gates told apart by this question prefix; they must not raise the build/review attempt budgets.
-export const costGatePrefix = (itemId: number) => `Item #${itemId} has spent $`;
-export const isCostGate = (g: Gate, itemId: number) => g.kind === 'failure' && g.question.startsWith(costGatePrefix(itemId));
-// Spend and cap are compared in whole micro-dollars: float sums (ten $0.01 → 0.0999…) must not miss the cap, fractional-cent caps must survive.
-const micros = (usd: number) => Math.round(usd * 1e6);
-const spent = (usd: number) => String(micros(usd) / 1e6); // the exact value enforced, e.g. 0.0200000001 → 0.02
-// Closed gates' notes in order with their decision; identical text goes to executor and reviewer.
-const humanNotes = (gates: Gate[]) => gates.filter((g) => g.decision && g.note)
-  .sort((a, b) => a.id - b.id).map((g) => `- (${g.kind} gate, ${g.decision}) ${g.note}`).join('\n');
 /** SHA a failure gate may be overridden to: set only if the run's latest test node passed and recorded a head_sha. */
 export function testedSha(rows: NodeRun[]): string | undefined {
   const t = lastRow(rows, 'test');
   const sha = t?.status === 'completed' ? parse(t.output).head_sha : undefined;
   return typeof sha === 'string' && sha ? sha : undefined;
 }
-const latest = (gates: Gate[]) => gates.reduce<Gate | undefined>((m, g) => (!m || g.id > m.id ? g : m), undefined);
 const lastRow = (rows: NodeRun[], node: string, iteration?: number) =>
   rows.findLast((n) => n.node === node && (iteration === undefined || n.iteration === iteration));
 const buildIteration = (rows: NodeRun[]) => Math.max(0, ...rows.filter((n) => n.node === 'build').map((n) => n.iteration));
-const now = () => new Date().toISOString();
 
 /** Override context while the latest gate is an overridden failure gate; the tested SHA must still be recorded. */
 function overrideOf(rows: NodeRun[], gates: Gate[]): { sha: string; gate: Gate } | undefined {
@@ -71,9 +59,7 @@ function overrideOf(rows: NodeRun[], gates: Gate[]): { sha: string; gate: Gate }
 /** Pure: the next step for a run, derived only from persisted rows. A build or review session is replaced by a cost gate once the item's spend reaches its cap. */
 export function nextStep(i: StepInput): Step {
   const s = derive(i);
-  if (s.kind !== 'build' && s.kind !== 'review') return s;
-  const cap = i.config.caps.itemCostUsd * (1 + i.costApprovals);
-  return micros(i.itemCost) >= micros(cap) ? { kind: 'open_cost_gate', node: s.kind, spent: i.itemCost, cap } : s;
+  return s.kind === 'build' || s.kind === 'review' ? costGate(i, s.kind) ?? s : s;
 }
 
 function derive({ run, nodeRuns, gates, retro, config }: StepInput): Step {
@@ -173,76 +159,23 @@ const overrideMarkdown = (g: Gate, review: NodeRun | undefined, earlier: Finding
     ...(findings.length ? findings : ['- no findings'])].join('\n');
 };
 
-const STOP = Symbol('stopped');
-
-/** Message for a thrown value; String() itself can throw (e.g. `Object.create(null)`). */
-function errorMessage(e: unknown): string {
-  try { return String(e instanceof Error ? e.message : e); } catch { return 'unknown error'; }
-}
-
 /** Drives one `change` run until it is terminal or waiting on an open gate. Re-entrant: state lives in the store. */
 export async function runChange(ctx: ChangeContext): Promise<void> {
-  const { store, bus, config, paths, forge, worktrees: wt, runId } = ctx;
-  let cur: NodeRun | undefined; // node run to mark failed if a step throws
-  let step: Step | undefined;
-  const halt = () => { if (ctx.stopped()) throw STOP; };
-  const run = () => store.getRun(runId);
-  const item = () => store.getItem(run().item_id);
-
-  const setItem = (from: ItemStatus, to: ItemStatus) => { const i = item(); if (i.status !== to) store.transitionItem(i.id, from, to); };
-  const setRun = (from: RunStatus, to: RunStatus) => {
-    if (run().status !== to) store.transitionRun(runId, from, to);
-    if (to !== 'paused' && to !== 'running' && !run().ended_at) store.updateRun(runId, { ended_at: now() });
-  };
-  const resume = () => { setItem('blocked', 'active'); setRun('paused', 'running'); }; // only called where item is active/blocked
-  const close = (row: NodeRun, status: 'completed' | 'failed', p: NodeRunPatch = {}) => {
-    store.updateNodeRun(row.id, { ...p, ended_at: now() });
-    store.transitionNodeRun(row.id, 'running', status);
-  };
-  const begin = (node: string, iteration: number, row?: NodeRun, model?: string): NodeRun =>
-    (cur = row ? store.transitionNodeRun(row.id, 'failed', 'running')
-      : store.transitionNodeRun(store.createNodeRun({ run_id: runId, node, iteration, model }).id, 'pending', 'running'));
-  const end = (status: 'completed' | 'failed', p: NodeRunPatch = {}) => { close(cur!, status, p); cur = undefined; };
-  /** One store transaction; `cur` is restored on rollback so the failing node stays identifiable. */
-  const atomic = <T>(fn: () => T): T => {
-    const saved = cur;
-    try { return store.atomic(fn); } catch (e) { cur = saved; throw e; }
-  };
-  // Retro is part of terminalization: callers run it in the same transaction that makes the run terminal.
+  const { store, config, paths, forge, worktrees: wt, runId } = ctx;
+  const k = runKit(ctx);
+  const { halt, run, item, setItem, setRun, resume, close, begin, end, atomic, session } = k;
   const reviewFindings = (rows: NodeRun[]) => rows.filter((n) => n.node === 'review').flatMap((n) => findingsOf(n.output).map((f) => `[${f.severity}] ${f.text}`));
   const writeRetro = () => {
     const rows = store.listNodeRuns(runId);
-    const findings = reviewFindings(rows);
     const touches = parse(lastRow(rows, 'merge')?.output).touches_factory === true;
-    begin('retro', Math.max(1, buildIteration(rows)));
-    const retro = computeRetro(run(), rows, findings);
-    if (touches) {
-      retro.notes = RESTART_HINT;
-      console.log(RESTART_HINT);
-    }
-    store.recordRetro(retro);
-    end('completed');
-  };
-  const addCost = () => store.updateRun(runId, { cost_usd: store.listNodeRuns(runId).reduce((s, n) => s + n.cost_usd, 0) });
-
-  const session = async (node: 'build' | 'review', prompt: string, model: string, cwd: string) => {
-    const o = await ctx.runSession(prompt, {
-      cwd, model, sessionDir: paths.sessionsDir,
-      timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
-      onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
-    });
-    // Persisted before any fallible post-session work: reported spend must survive a later throw or stop.
-    store.updateNodeRun(cur!.id, { cost_usd: cur!.cost_usd + o.costUsd, session_file: o.sessionFile });
-    addCost();
-    halt();
-    return o;
+    if (touches) console.log(RESTART_HINT);
+    k.writeRetro(Math.max(1, buildIteration(rows)), reviewFindings(rows), touches ? RESTART_HINT : '');
   };
   const common = (i: WorkItem, cwd: string) => ({
     item_id: i.id, title: i.title, body: i.body,
     spec: i.spec_path ? readFileSync(join(cwd, i.spec_path), 'utf8') : '',
     spec_path: i.spec_path ?? '', test_cmd: i.test_cmd ?? config.defaultTestCmd,
   });
-
   async function exec(s: Step, r: Run, rows: NodeRun[], gates: Gate[]): Promise<void> {
     const w = r.worktree!;
     const it = buildIteration(rows);
@@ -294,21 +227,14 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         if (!model) throw new Error(`no reviewer mapped for model family '${family}'`);
         // The engine overwrites an interrupted row's output, so a re-run falls back to the build's recorded head.
         const pre = s.row ? parse(s.row.output).pre_sha ?? parse(build.output).head_sha ?? wt.headSha(w) : wt.headSha(w);
-        store.updateNodeRun(cur!.id, { output: JSON.stringify({ pre_sha: pre }) });
-        let reverted = false;
-        const contain = () => {
-          if (wt.isClean(w) && wt.headSha(w) === pre) return;
-          git(w, ['reset', '--hard', pre]);
-          wt.resetHard(w);
-          reverted = true;
-        };
-        if (s.row) contain();
+        store.updateNodeRun(k.cur!.id, { output: JSON.stringify({ pre_sha: pre }) });
+        let reverted = s.row ? k.contain(w, pre) : false;
         const prompt = buildReviewerPrompt({
           ...common(i, w), diff: git(w, ['diff', 'origin/main...HEAD']), test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(gates),
         });
         const o = await session('review', prompt, model, w);
         const v: Verdict = o.status === 'completed' ? parseVerdict(o.finalText) : { verdict: 'changes', findings: [{ severity: 'blocking', text: `reviewer session ${o.status}` }] };
-        contain();
+        if (k.contain(w, pre)) reverted = true;
         if (reverted) v.findings.push({ severity: 'advisory', text: REVERTED });
         end('completed', { output: JSON.stringify({ pre_sha: pre, ...v }) });
         return;
@@ -348,7 +274,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
       }
       case 'open_merge_gate': {
         const i = item();
-        cur = s.row ?? begin('merge_gate', s.iteration);
+        k.cur = s.row ?? begin('merge_gate', s.iteration);
         atomic(() => {
           store.openGate({
             run_id: runId, node: 'merge_gate', kind: 'merge',
@@ -359,23 +285,14 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
           });
           setRun('running', 'paused');
         });
-        cur = undefined; // stays running until the gate is decided
+        k.cur = undefined; // stays running until the gate is decided
         return;
       }
       case 'open_cost_gate': {
-        const i = item();
         // An interrupted/failed review row has no verdict; the last completed one holds the findings.
         const latestReview = rows.findLast((n) => n.node === 'review' && n.status === 'completed');
         const findings = reviewFindings(rows.filter((n) => n === latestReview));
-        atomic(() => {
-          setItem('active', 'blocked');
-          store.openGate({
-            run_id: runId, node: s.node, kind: 'failure',
-            question: `${costGatePrefix(i.id)}${spent(s.spent)} (cap $${spent(s.cap)}). Continue?`,
-            recommendation: findings.length ? findings.join('\n') : `no review findings — inspect worktree ${w}`,
-          });
-          setRun('running', 'paused');
-        });
+        k.openCostGate(s, findings.length ? findings.join('\n') : `no review findings — inspect worktree ${w}`);
         return;
       }
       case 'open_failure_gate': {
@@ -435,7 +352,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         const g = latest(gates.filter((x) => x.node === 'merge_gate'))!;
         const n = r.pr_number!;
         const mg = lastRow(rows, 'merge_gate');
-        if (mg?.status === 'running') cur = mg; // an unexpected error below fails this node too
+        if (mg?.status === 'running') k.cur = mg; // an unexpected error below fails this node too
         if ((await forge.prState(n)).state === 'OPEN') {
           halt();
           await forge.closePr(n, g.note ?? undefined);
@@ -455,8 +372,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         return;
       }
       case 'failure_reject':
-        setItem('blocked', 'cancelled');
-        setRun('paused', 'failed');
+        k.failureReject();
         return;
       case 'retro':
         atomic(writeRetro);
@@ -466,52 +382,5 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
     }
   }
 
-  try {
-    for (;;) {
-      halt();
-      const r = run();
-      const rows = store.listNodeRuns(runId);
-      const gates = store.listRunGates(runId);
-      const itemRuns = store.listRuns({ item_id: r.item_id });
-      step = nextStep({
-        run: r, nodeRuns: rows, gates, retro: store.getRetro(runId) !== undefined, config,
-        // Node costs are the source of truth; run.cost_usd is a derived total that may lag.
-        itemCost: itemRuns.flatMap((x) => store.listNodeRuns(x.id)).reduce((sum, n) => sum + n.cost_usd, 0),
-        costApprovals: itemRuns.flatMap((x) => store.listRunGates(x.id)).filter((g) => g.decision === 'approve' && isCostGate(g, r.item_id)).length,
-      });
-      if (step.kind === 'done') return;
-      await exec(step, r, rows, gates);
-      if (step.kind === 'wait' || step.kind === 'open_merge_gate' || step.kind === 'open_failure_gate' || step.kind === 'open_cost_gate') return;
-    }
-  } catch (e) {
-    if (e === STOP || ctx.stopped()) return; // restart recovery handles a stop
-    const message = errorMessage(e);
-    let conflict = false;
-    try { conflict = e instanceof ConflictError; } catch { /* exotic throwable: not a conflict */ }
-    if (conflict) {
-      console.error(`factory: run ${runId} ${step?.kind}: ${message}`);
-      return;
-    }
-    console.error(`factory: run ${runId} ${step?.kind} failed: ${message}`);
-    // Fail fast: recovery is a new attempt (`factory start`), never an in-place retry.
-    try {
-      store.atomic(() => {
-        const node = cur?.node ?? step?.kind ?? 'unknown';
-        if (cur) close(cur, 'failed', { output: JSON.stringify({ error: message }) });
-        const from = run().status;
-        const live = from === 'running' || from === 'paused';
-        if (!live && store.getRetro(runId)) return; // terminal and retro recorded: nothing to fail
-        const rows = store.listNodeRuns(runId);
-        const retro = computeRetro(run(), rows, reviewFindings(rows));
-        retro.notes = `node ${node} errored: ${message}`;
-        store.recordRetro(retro);
-        if (!live) return; // e.g. cleanup after a committed outcome: the retro still records the error
-        const i = item();
-        if (i.status === 'active') store.transitionItem(i.id, 'active', 'ready');
-        setRun(from, 'failed'); // last: the dispatch slot is counted by 'running'
-      });
-    } catch (e2) {
-      console.error(`factory: run ${runId}: could not fail run: ${errorMessage(e2)}`);
-    }
-  }
+  await drive(ctx, k, { next: nextStep, exec, findings: reviewFindings });
 }

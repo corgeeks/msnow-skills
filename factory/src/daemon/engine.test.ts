@@ -389,7 +389,7 @@ test('dispatch persists the item\'s template and launches that template\'s runne
   assert.equal(store.getRun(other[0].runId).template, 'other');
 });
 
-test('recovery fails runs whose template has no own registry entry, freeing their slot', async (t) => {
+test('recovery fails runs whose template has no own registry entry (D-41: item ready, retro), freeing their slot', async (t) => {
   const { store, engine, calls } = setup(t, 1);
   const bad = ['toString', 'gone'].map((template) => {
     const item = store.createItem({ title: template, status: 'queued' });
@@ -398,11 +398,23 @@ test('recovery fails runs whose template has no own registry entry, freeing thei
     store.transitionRun(r.id, 'pending', 'running');
     return r;
   });
+  // Paused at a gate that is already decided: the item is blocked, but no open gate holds it, so it goes back to ready too.
+  const blocked = store.createItem({ title: 'paused', status: 'queued' });
+  store.transitionItem(blocked.id, 'queued', 'active');
+  store.transitionItem(blocked.id, 'active', 'blocked');
+  const paused = store.createRun({ item_id: blocked.id, template: 'gone' });
+  store.transitionRun(paused.id, 'pending', 'running');
+  store.transitionRun(paused.id, 'running', 'paused');
+  store.decideGate(store.openGate({ run_id: paused.id, node: 'x', kind: 'failure', question: 'q', recommendation: '' }).id, 'approve');
+  bad.push(store.getRun(paused.id));
   const next = store.createItem({ title: 'next', status: 'queued' });
   await engine.start();
   for (const r of bad) {
-    assert.equal(store.getRun(r.id).status, 'failed');
-    assert.equal(store.getItem(r.item_id).status, 'blocked');
+    const run = store.getRun(r.id);
+    assert.equal(run.status, 'failed');
+    assert.ok(run.ended_at);
+    assert.equal(store.getItem(r.item_id).status, 'ready');
+    assert.equal(store.getRetro(r.id)?.notes, `unsupported template '${run.template}'`);
   }
   assert.equal(calls.length, 1); // maxParallel 1: the queued item got the freed slot
   assert.equal(store.getRun(calls[0].ctx.runId).item_id, next.id);

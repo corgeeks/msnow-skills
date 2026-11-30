@@ -136,8 +136,8 @@ export function createStore(db: DatabaseSync, bus: Bus) {
       });
     },
 
-    /** One transaction; refs resolve within the batch; existing `source_ref`s are skipped. */
-    createItemsBatch(items: BatchItem[]): BatchResult {
+    /** One transaction; refs resolve within the batch; existing `source_ref`s are skipped. Items without `parent_ref` go under `parentId`. */
+    createItemsBatch(items: BatchItem[], parentId: number | null = null): BatchResult {
       return mutate(() => {
         const res: BatchResult = { ids: {}, created: [], skipped: [] };
         for (const b of items) {
@@ -145,7 +145,7 @@ export function createStore(db: DatabaseSync, bus: Bus) {
           const existing = b.source_ref != null
             ? one<{ id: number }>(`SELECT id FROM work_items WHERE source_ref = ?`, b.source_ref) : undefined;
           if (existing) { res.ids[b.ref] = existing.id; res.skipped.push(b.ref); continue; }
-          res.ids[b.ref] = insertItem(b);
+          res.ids[b.ref] = insertItem({ ...b, parent_id: parentId });
           res.created.push(b.ref);
         }
         const resolve = (ref: string) => must(res.ids[ref], `batch ref '${ref}'`);
@@ -323,6 +323,8 @@ export function createStore(db: DatabaseSync, bus: Bus) {
 
     /** Every gate of a run, oldest first; uncapped (unlike listGates) so engine decisions and prompts see the full history. */
     listRunGates: (runId: number) => all<Gate>(`SELECT * FROM gates WHERE run_id = ? ORDER BY id`, runId),
+    /** Every gate on every run of an item, oldest first. */
+    listItemGates: (itemId: number) => all<Gate>(`SELECT g.* FROM gates g JOIN runs r ON r.id = g.run_id WHERE r.item_id = ? ORDER BY g.id`, itemId),
 
     // ── retros ──
     recordRetro(r: Retro): void {

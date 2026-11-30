@@ -15,14 +15,18 @@ export function createWorktree(root: string, o: { itemId: number; attempt: numbe
   return { path, branch };
 }
 
+/** Idempotent: a crash may have left either half behind (a registered worktree whose dir is gone, or only the branch). */
 export function removeWorktree(root: string, path: string, o: { deleteBranch: string | null }): void {
+  let registered = true;
   try {
     git(root, ['worktree', 'unlock', path]);
   } catch (e) {
-    if (!/not locked/.test((e as Error).message)) throw e;
+    const msg = (e as Error).message;
+    if (/is not a working tree/.test(msg)) registered = false;
+    else if (!/not locked/.test(msg)) throw e;
   }
-  git(root, ['worktree', 'remove', '--force', path]);
-  if (o.deleteBranch !== null) git(root, ['branch', '-D', o.deleteBranch]);
+  if (registered) git(root, ['worktree', 'remove', '--force', path]);
+  if (o.deleteBranch !== null && git(root, ['branch', '--list', o.deleteBranch]) !== '') git(root, ['branch', '-D', o.deleteBranch]);
 }
 
 export function pruneWorktrees(root: string): void {
