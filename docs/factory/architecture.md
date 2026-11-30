@@ -171,10 +171,10 @@ Spend and cap are compared rounded to whole micro-dollars (`Math.round(usd × 1e
 flowchart LR
   plan[plan<br/>planner @ executor.heavy] --> gate{{plan gate<br/>factory approve}}
   plan -- invalid plan / session error --> failed[run failed, item ready]
-  gate -- approve --> cleanA[remove worktree + local branch]
-  gate -- reject --> cleanR[remove worktree + local branch]
-  cleanA --> kids[children created, item ready<br/>run completed + retro]
-  cleanR --> cancel[run cancelled, item ready<br/>+ retro]
+  gate -- approve --> kids[children created, item ready<br/>run completed + retro]
+  gate -- reject --> cancel[run cancelled, item ready<br/>+ retro]
+  kids --> clean[best-effort: remove worktree + local branch]
+  cancel --> clean
 ```
 
 `runPlan` (`template-plan.ts`) has the same shape as `runChange`: pure `nextStep`, re-entrant, all state in the store, driven by `drive()`. A `plan` item proposes **one level** of children (D-51); a child may itself be `plan`, so nesting is free.
@@ -187,7 +187,7 @@ flowchart LR
 
 **Plan output.** The planner's final text must hold one JSON object (the last fenced `json` block, else the outermost braces): `{summary: string, children: [{title, body, tier: heavy|standard|light, template: change|plan, test_cmd?: string, depends_on: number[]}]}`, `depends_on` being 0-based indexes into `children`. `parsePlan` (pure) requires ≥ 1 child, non-empty title and body, a known tier and template, a non-empty `test_cmd` if present, an explicit `depends_on` array on every child (missing or `null` is rejected, never read as "no deps"), integer indexes in range and not self, and no cycles; duplicates are dropped and unknown fields ignored.
 
-**Plan gate.** Approve → first the worktree and local branch are removed (nothing is pushed and no PR is opened), then one transaction: the `plan_gate` node completes, the children are created under the item via `createItemsBatch(items, parentId)` (status `ready`, refs `"0".."n-1"`, deps mapped from indexes to the new ids), item `blocked → ready` (a container now; roll-up takes over), run `paused → completed`, retro. Reject → the same cleanup, then one transaction: `plan_gate` node `failed`, run `cancelled`, item `ready`, retro. Cleanup precedes the outcome and is idempotent (D-52), so a crash or stop between them leaves the run `paused` with its gate closed; recovery relaunches it and finishes, and children are only ever created by the one transaction. If that transaction fails, the run fails (D-41) and the item, `blocked` behind a closed gate, goes back to `ready`. Re-planning is a new attempt (`factory start`); its prompt carries the rejected gate's note. `override` is a 400 (not a `failure` gate). Children are not queued automatically.
+**Plan gate.** Approve → one transaction (the outcome commits first): the `plan_gate` node completes, the children are created under the item via `createItemsBatch(items, parentId)` (status `ready`, refs `"0".."n-1"`, deps mapped from indexes to the new ids), item `blocked → ready` (a container now; roll-up takes over), run `paused → completed`, retro. Reject → one transaction: `plan_gate` node `failed`, run `cancelled`, item `ready`, retro. Only then are the worktree and local branch removed, best-effort (nothing is pushed and no PR is opened; D-50, D-52): a cleanup failure is logged and ignored, and a crash before cleanup finishes may leave a worktree or branch, but the committed run is terminal and is not relaunched. A stop before the commit leaves the run `paused` behind its closed gate, so recovery finishes it; children are only ever created by the one transaction. If that transaction fails, the run fails (D-41) and the item, `blocked` behind a closed gate, goes back to `ready`. Re-planning is a new attempt (`factory start`); its prompt carries the rejected gate's note. `override` is a 400 (not a `failure` gate). Children are not queued automatically.
 
 **Data flow.** Item (+ ancestors, + all gate notes) → planner prompt → final text → `parsePlan` → `node_runs.output` (plan JSON) → gate recommendation (markdown) → on approve, `work_items` + `item_deps` rows under the item.
 
