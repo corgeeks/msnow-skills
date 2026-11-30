@@ -48,8 +48,9 @@ export function costGateSpend(g: Gate): number {
 
 /** The cost-gate step that replaces a session at `node` once the item's spend reaches its cap; undefined below it. */
 export function costGate<N extends string>(i: StepInput, node: N): { kind: 'open_cost_gate'; node: N; spent: number; cap: number } | undefined {
-  const cap = i.approvedSpend + i.config.caps.itemCostUsd[i.tier ?? 'standard'];
-  return micros(i.itemCost) >= micros(cap) ? { kind: 'open_cost_gate', node, spent: i.itemCost, cap } : undefined;
+  // At least one micro-dollar of headroom: a sub-micro tier cap would otherwise round to the spend it was approved at and gate again at once.
+  const cap = micros(i.approvedSpend) + Math.max(1, micros(i.config.caps.itemCostUsd[i.tier ?? 'standard']));
+  return micros(i.itemCost) >= cap ? { kind: 'open_cost_gate', node, spent: i.itemCost, cap: cap / 1e6 } : undefined;
 }
 
 export type RunKit = ReturnType<typeof runKit>;

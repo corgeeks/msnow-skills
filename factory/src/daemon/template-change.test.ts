@@ -122,6 +122,15 @@ test('nextStep: approving a cost gate lets exactly the next session run, even wh
   assert.deepEqual(step(ok(1), [atGate], { ...o, itemCost: 6.0009 }), { kind: 'open_cost_gate', node: 'review', spent: 6.0009, cap: 6.0009 }); // the next session was paid for
 });
 
+test('nextStep: an accepted sub-micro-dollar cap still lets the next session run after approval', () => {
+  const cfg = { ...config, caps: { ...config.caps, itemCostUsd: { ...config.caps.itemCostUsd, heavy: 1e-7 } } };
+  const atGate = { ...gate('build', 'failure', 'approve'), question: 'Item #1 has spent $4.0009 (cap $0.000001). Continue?' };
+  const o = { config: cfg, tier: 'heavy' as const, itemCost: 4.0009 };
+  assert.equal(step(ok(1), [], o).kind, 'open_cost_gate');
+  assert.equal(step(ok(1), [atGate], { ...o, approvedSpend: costGateSpend(atGate) }).kind, 'review');
+  assert.equal(step(ok(1), [atGate], { ...o, itemCost: 4.000901, approvedSpend: costGateSpend(atGate) }).kind, 'open_cost_gate');
+});
+
 test('nextStep: an overridden failure gate goes to pr at the latest test\'s SHA', () => {
   const sha = 'a'.repeat(40);
   const passed = nr('test', 2, 'completed', JSON.stringify({ exit: 0, head_sha: sha, tail: '' }));
