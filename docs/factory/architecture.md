@@ -512,7 +512,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 
 ### D-50 Plan gate
 - Context: sf8 needs a human checkpoint between a planner's proposal and the work items it creates; a bad split is cheap to reject before children exist and expensive after.
-- Decision: A `plan` run ends at a `plan` gate whose recommendation is the full proposal as markdown. Approve creates every child (`ready`, deps mapped) under the item, item → `ready`, run → `completed`, and retro in one transaction; reject cancels the run and readies the item. Both first remove the worktree and local branch (D-52); nothing is pushed. `override` does not apply. Re-planning is a new attempt whose prompt carries all earlier gate notes on the item (`listItemGates`). Shared run plumbing moved into `run-kit.ts` so both templates use one driver and one fail-fast path.
+- Decision: A `plan` run ends at a `plan` gate whose recommendation is the full proposal as markdown. Approve creates every child (`ready`, deps mapped) under the item, item → `ready`, run → `completed`, and retro in one transaction; reject cancels the run and readies the item. Both then remove the worktree and local branch best-effort (a failure is logged, never fails the run; a leaked worktree/branch on failure or crash is accepted as cosmetic); nothing is pushed. `override` does not apply. Re-planning is a new attempt whose prompt carries all earlier gate notes on the item (`listItemGates`). Shared run plumbing moved into `run-kit.ts` so both templates use one driver and one fail-fast path.
 - Consequences: Proposals cannot be edited in the gate; the human rejects with a note and re-plans. Children are not queued automatically. A malformed plan fails the run (D-41) rather than opening a gate.
 
 ### D-51 One-level planning
@@ -520,10 +520,10 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 - Decision: A planner proposes only the item's direct children. A child that is itself too broad for one PR gets template `plan`, and is planned when it is started, with its ancestors' titles and bodies as context.
 - Consequences: Each level gets its own plan gate and fresh code context. Deep trees cost one planner session per `plan` node.
 
-### D-52 Plan cleanup before the outcome
-- Context: Restart recovery relaunches only `running` and `paused` runs. A plan run that committed its terminal outcome and then crashed during worktree removal would leave a locked worktree or branch with nothing to resume it.
-- Decision: On a plan gate decision, the worktree and local branch are removed first, then the outcome (children, item, run, retro) commits in one transaction. `removeWorktree` is idempotent: it tolerates an unknown path, removes a registered worktree whose dir is gone, and skips an absent branch.
-- Consequences: A crash or stop between the two leaves the run `paused` behind a closed gate, so recovery finishes it; the transaction alone creates children, so they are never duplicated. A failed outcome transaction loses the worktree, which only held the planner's read-only session. The `change` template keeps cleanup after its merge/reject commit (its worktree holds the work until merged).
+### D-52 Plan cleanup after the outcome (amended by #73)
+- Context: A removal that throws (e.g. permission denied) before the outcome transaction failed the run (D-41) and lost the human's decision: no children, run not cancelled, gate closed and not retryable.
+- Decision: On a plan gate decision the outcome (children, item, run, retro) commits in one transaction first; then the worktree and local branch are removed best-effort. `removeWorktree` is idempotent: it tolerates an unknown path, removes a registered worktree whose dir is gone, and skips an absent branch.
+- Consequences: A cleanup failure or a crash after the commit leaks the worktree/branch (cosmetic; no retry mechanism). A stop before the commit leaves the run `paused` behind its closed gate, so recovery finishes it; the transaction alone creates children, so they are never duplicated. The `change` template likewise cleans up after its merge/reject commit.
 
 ## 9. Open risks and v1 backlog
 

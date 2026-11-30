@@ -93,14 +93,14 @@ function setup(t: TestContext, vars: (n: number) => string[]) {
   const forgeCalls: string[] = [];
   const forge = new Proxy({}, { get: (_, name) => async () => { forgeCalls.push(String(name)); } }) as Forge;
   const prompts: string[] = [];
-  const start = (attempt: number) => {
+  const start = (attempt: number, wt_api: typeof worktrees = worktrees) => {
     const wt = worktrees.createWorktree(repos.root, { itemId: item.id, attempt, base: 'origin/main' });
     const run = store.createRun({ item_id: item.id, template: 'plan', attempt });
     store.updateRun(run.id, { branch: wt.branch, worktree: wt.path });
     store.transitionRun(run.id, 'pending', 'running');
     const ctx: ChangeContext = {
       runId: run.id, stopped: () => false, store, bus: createBus(), config, paths: { root: repos.root, sessionsDir: join(repos.dir, 'sessions') },
-      worktrees, forge, committer: { flush: async () => {} },
+      worktrees: wt_api, forge, committer: { flush: async () => {} },
       runSession: (prompt: string, opts: SessionOptions) => {
         assert.equal(opts.model, config.roles.executor.heavy);
         prompts.push(prompt);
@@ -220,17 +220,18 @@ test('an ancestor cycle fails the run (D-41) before the planner session', async 
   assert.equal(f.store.listGates({ run_id: a.runId }).length, 0);
 });
 
-test('cleanup is resumable: a crash after the worktree went, before the branch and the commit, finishes on relaunch with one set of children', async (t) => {
-  const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
-  const a = f.start(1);
-  await a.run();
-  f.decide(a.runId, 'approve');
-  worktrees.removeWorktree(f.repos.root, a.wt.path, { deleteBranch: null }); // the crashed attempt's partial cleanup
-  assert.equal(f.store.getRun(a.runId).status, 'paused'); // as restart recovery finds it: relaunched, its gate is closed
-  await a.run();
-  assert.equal(f.store.getRun(a.runId).status, 'completed');
-  assert.equal(f.store.getItem(f.item.id).status, 'ready');
-  assert.throws(() => git(f.repos.root, ['rev-parse', '--verify', `refs/heads/${a.wt.branch}`]));
-  await a.run(); // terminal: nothing left to do
-  assert.equal(f.store.getChildren(f.item.id).length, 3);
-});
+for (const decision of ['approve', 'reject'] as const) {
+  test(`${decision}: a cleanup that throws is logged and does not lose the decision`, async (t) => {
+    const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
+    const errors = t.mock.method(console, 'error', () => {});
+    const a = f.start(1, { ...worktrees, removeWorktree: () => { throw new Error('permission denied'); } });
+    await a.run();
+    f.decide(a.runId, decision);
+    await a.run();
+    assert.equal(f.store.getRun(a.runId).status, decision === 'approve' ? 'completed' : 'cancelled');
+    assert.equal(f.store.getItem(f.item.id).status, 'ready');
+    assert.equal(f.store.getChildren(f.item.id).length, decision === 'approve' ? 3 : 0);
+    assert.ok(f.store.getRetro(a.runId));
+    assert.ok(errors.mock.calls.some((c) => /plan cleanup failed: permission denied/.test(String(c.arguments[0]))));
+  });
+}

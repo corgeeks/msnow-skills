@@ -1,5 +1,5 @@
 import { buildPlannerPrompt } from './prompts.ts';
-import { costGate, drive, humanNotes, isCostGate, latest, runKit, type StepInput } from './run-kit.ts';
+import { costGate, drive, errorMessage, humanNotes, isCostGate, latest, runKit, type StepInput } from './run-kit.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
 import { TEMPLATES, TIERS, type NodeRun, type Run, type Template, type Tier } from '../shared/types.ts';
 
@@ -98,11 +98,11 @@ const planOf = (rows: NodeRun[]): Plan & { reverted?: boolean } => JSON.parse(ro
 export async function runPlan(ctx: ChangeContext): Promise<void> {
   const { store, config, paths, worktrees: wt, runId } = ctx;
   const k = runKit(ctx);
-  // Runs BEFORE the terminal transaction, and is idempotent: a crash or stop in between leaves the run paused
-  // with its gate decided, so recovery relaunches it and finishes; children are only created by that transaction.
+  // Runs AFTER the terminal transaction, best-effort: the human's decision is already recorded, so a failing
+  // removal is logged and the worktree/branch leak (cosmetic) rather than failing the run and losing the decision.
   const cleanup = (r: Run) => {
-    k.halt();
-    wt.removeWorktree(paths.root, r.worktree!, { deleteBranch: r.branch });
+    try { wt.removeWorktree(paths.root, r.worktree!, { deleteBranch: r.branch }); }
+    catch (e) { console.error(`factory: run ${runId}: plan cleanup failed: ${errorMessage(e)}`); }
   };
 
   async function exec(s: Step, r: Run, rows: NodeRun[]): Promise<void> {
@@ -168,7 +168,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
         const plan = planOf(rows);
         const pg = rows.findLast((n) => n.node === 'plan_gate');
         if (pg?.status === 'running') k.cur = pg; // an unexpected error below fails this node too
-        cleanup(r); // no push, no PR: the worktree only held the planner's read-only session
+        k.halt(); // a stop before the outcome commits leaves the run paused behind its closed gate, so recovery relaunches it
         k.atomic(() => {
           if (pg?.status === 'running') k.end('completed');
           store.createItemsBatch(plan.children.map((c, n) => ({
@@ -179,18 +179,20 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
           k.setRun('paused', 'completed');
           k.writeRetro(1, []);
         });
+        cleanup(r); // no push, no PR: the worktree only held the planner's read-only session
         return;
       }
       case 'reject': {
         const pg = rows.findLast((n) => n.node === 'plan_gate');
         if (pg?.status === 'running') k.cur = pg;
-        cleanup(r);
+        k.halt();
         k.atomic(() => {
           if (pg?.status === 'running') k.end('failed');
           k.setRun('paused', 'cancelled');
           k.setItem('blocked', 'ready');
           k.writeRetro(1, []);
         });
+        cleanup(r);
         return;
       }
       case 'failure_reject':
