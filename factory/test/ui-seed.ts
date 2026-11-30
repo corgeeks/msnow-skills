@@ -42,7 +42,7 @@ const { ids } = (await res.json()) as BatchResult;
 const now = () => new Date().toISOString();
 const pr = (n: number) => ({ pr_number: n, pr_url: `https://github.com/corgeeks/msnow-skills/pull/${n}` });
 
-function run(itemId: number, status: RunStatus, patch: Parameters<typeof store.updateRun>[1] = {}, template: Template = 'task') {
+function run(itemId: number, status: RunStatus, patch: Parameters<typeof store.updateRun>[1] = {}, template: Template = 'change') {
   const r = store.createRun({ item_id: itemId, template });
   store.transitionRun(r.id, 'pending', 'running');
   if (status !== 'running') {
