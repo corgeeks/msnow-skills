@@ -477,7 +477,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 ### D-49 Template registry keyed by `work_items.template`
 - Context: The engine hard-coded `runChange`. D-09's template library needs dispatch by template, starting with the item's choice.
 - Decision: `work_items.template` (TEXT NOT NULL DEFAULT `'change'`, no CHECK) names the template. `TEMPLATES` (`['change'] as const`) and `Template` in `types.ts` are the allowed set, validated in app code. The engine creates the run with `template: item.template` and launches `RUNNERS[run.template]`. `factory add --template` and `factory show` expose it.
-- Consequences: Adding a template = extend `TEMPLATES` and `RUNNERS`; no migration. A run whose template has no runner is logged and not launched. `runs.template` stays free text.
+- Consequences: Adding a template = extend `TEMPLATES` and `RUNNERS`; no migration. A run whose template has no own `RUNNERS` entry (inherited keys such as `toString` do not count) is logged and failed on launch or recovery, and its item is blocked, so it frees its slot instead of staying `running`. `runs.template` stays free text.
 
 ## 9. Open risks and v1 backlog
 

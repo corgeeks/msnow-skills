@@ -12,7 +12,7 @@ export const RUNNERS: Record<Template, Runner> = { change: realRunChange };
 export type EngineDeps = Omit<ChangeContext, 'runId' | 'stopped'> & {
   worktrees: ChangeContext['worktrees'] & Pick<typeof Worktrees, 'createWorktree' | 'pruneWorktrees'>;
   /** Test seam: replaces the template registry. */
-  runners?: Record<Template, Runner>;
+  runners?: Record<string, Runner>;
   tickMs?: number;
   /** Minimum ms between origin fetches for the main-health check (default 60 s). */
   mainPollMs?: number;
@@ -32,7 +32,7 @@ const log = (msg: string, e?: unknown) => console.error(`engine: ${msg}${e ? `: 
 
 export function createEngine(deps: EngineDeps) {
   const { store, config, paths, forge, worktrees: wt, bus } = deps;
-  const runners = deps.runners ?? RUNNERS;
+  const runners: Record<string, Runner> = deps.runners ?? RUNNERS;
   const inFlight = new Map<number, Promise<void>>();
   let stopped = false;
   let ticking: Promise<void> | undefined;
@@ -100,9 +100,19 @@ export function createEngine(deps: EngineDeps) {
 
   function launch(runId: number) {
     if (stopped || inFlight.has(runId)) return;
-    const { template } = store.getRun(runId);
-    const runner = (runners as Record<string, Runner | undefined>)[template];
-    if (!runner) return log(`run ${runId} has unknown template '${template}'`);
+    const { template, status, item_id } = store.getRun(runId);
+    const runner = Object.hasOwn(runners, template) ? runners[template] : undefined;
+    if (!runner) {
+      // Unsupported (e.g. persisted by a newer build): fail the run so it frees its slot, and block the item for a human.
+      log(`run ${runId} has unsupported template '${template}'; failing it`);
+      try {
+        store.transitionRun(runId, status, 'failed');
+        store.updateRun(runId, { ended_at: now() });
+        const item = store.getItem(item_id);
+        if (item.status === 'active') store.transitionItem(item_id, 'active', 'blocked');
+      } catch (e) { log(`failing run ${runId} failed`, e); }
+      return;
+    }
     const p = runner({ ...ctxDeps, runId, stopped: () => stopped })
       .catch((e) => log(`run ${runId} failed`, e))
       .finally(() => inFlight.delete(runId));
