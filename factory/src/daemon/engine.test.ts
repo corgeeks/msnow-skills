@@ -9,7 +9,7 @@ import { createStore } from './store.ts';
 import { runSession } from './omp.ts';
 import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
-import { createEngine, validateReviewerMapping } from './engine.ts';
+import { createEngine, validateReviewerMapping, type Runner } from './engine.ts';
 import { INTERRUPTED, runChange as realRunChange, type ChangeContext } from './template-change.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
 import { createForge } from './forge.ts';
@@ -19,7 +19,7 @@ async function until(cond: () => boolean, ms = 3000) {
   for (const end = Date.now() + ms; !cond(); await sleep(10)) if (Date.now() > end) throw new Error('timed out');
 }
 
-function setup(t: TestContext, maxParallel = 2, failFirst = false, mainPollMs = 0, clock?: () => number) {
+function setup(t: TestContext, maxParallel = 2, failFirst = false, mainPollMs = 0, clock?: () => number, extraRunners: Record<string, Runner> = {}) {
   const repos = makeRepos();
   const db = openDb(join(repos.dir, 'f.db'));
   const bus = createBus();
@@ -42,7 +42,7 @@ function setup(t: TestContext, maxParallel = 2, failFirst = false, mainPollMs = 
   const forge = createForge({ root: repos.root, mainWorktree: repos.mainWorktree, queue });
   const engine = createEngine({
     store, bus, config, paths: { root: repos.root, sessionsDir: join(repos.dir, 'sessions') }, runSession,
-    worktrees, forge, committer: { flush: async () => {} }, runChange, tickMs: 60_000, mainPollMs, clock,
+    worktrees, forge, committer: { flush: async () => {} }, runners: { change: runChange, ...extraRunners }, tickMs: 60_000, mainPollMs, clock,
   });
   t.after(async () => { await engine.stop(); db.close(); rmSync(repos.dir, { recursive: true, force: true }); });
   const runIds = () => calls.map((c) => c.ctx.runId);
@@ -64,7 +64,7 @@ function setup(t: TestContext, maxParallel = 2, failFirst = false, mainPollMs = 
     return git(repos.root, ['rev-parse', 'HEAD']);
   };
   const mainEvents = () => store.listEvents().filter((e) => e.type.startsWith('main.'));
-  return { repos, config, store, engine, calls, runIds, pausedRun, testRuns, pushMain, mainEvents, queue };
+  return { db, repos, config, store, engine, calls, runIds, pausedRun, testRuns, pushMain, mainEvents, queue };
 }
 
 test('dispatches up to maxParallel, then more as runs finish', async (t) => {
@@ -370,4 +370,40 @@ test('the poll interval counts from the fetch, not from the request that waited 
   store.createItem({ title: 'b', status: 'queued' });
   await engine.tick();
   assert.notEqual(engine.mainHealth()?.sha, first);
+});
+
+test('dispatch persists the item\'s template and launches that template\'s runner', async (t) => {
+  const other: ChangeContext[] = [];
+  const { db, store, engine, calls } = setup(t, 2, false, 0, undefined, { other: async (ctx) => { other.push(ctx); } });
+  const def = store.createItem({ title: 'default', status: 'queued' });
+  assert.equal(def.template, 'change');
+  const item = store.createItem({ title: 'other', status: 'queued' });
+  db.prepare('UPDATE work_items SET template = ? WHERE id = ?').run('other', item.id);
+  await engine.start();
+  await engine.tick();
+  assert.equal(calls.length, 1);
+  assert.equal(store.getRun(calls[0].ctx.runId).item_id, def.id);
+  assert.equal(store.getRun(calls[0].ctx.runId).template, 'change');
+  assert.equal(other.length, 1);
+  assert.equal(store.getRun(other[0].runId).item_id, item.id);
+  assert.equal(store.getRun(other[0].runId).template, 'other');
+});
+
+test('recovery fails runs whose template has no own registry entry, freeing their slot', async (t) => {
+  const { store, engine, calls } = setup(t, 1);
+  const bad = ['toString', 'gone'].map((template) => {
+    const item = store.createItem({ title: template, status: 'queued' });
+    store.transitionItem(item.id, 'queued', 'active');
+    const r = store.createRun({ item_id: item.id, template });
+    store.transitionRun(r.id, 'pending', 'running');
+    return r;
+  });
+  const next = store.createItem({ title: 'next', status: 'queued' });
+  await engine.start();
+  for (const r of bad) {
+    assert.equal(store.getRun(r.id).status, 'failed');
+    assert.equal(store.getItem(r.item_id).status, 'blocked');
+  }
+  assert.equal(calls.length, 1); // maxParallel 1: the queued item got the freed slot
+  assert.equal(store.getRun(calls[0].ctx.runId).item_id, next.id);
 });

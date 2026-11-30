@@ -6,7 +6,7 @@ import { git } from './git.ts';
 import { isCostGate, testedSha } from './template-change.ts';
 import { ConflictError, CycleError, NotFoundError, type Store } from './store.ts';
 import type { Bus } from './bus.ts';
-import { ITEM_STATUSES, TIERS, type FactoryEvent, type MainHealth } from '../shared/types.ts';
+import { ITEM_STATUSES, TEMPLATES, TIERS, type FactoryEvent, type MainHealth } from '../shared/types.ts';
 
 class BadRequest extends Error {}
 class TooLarge extends Error {}
@@ -42,6 +42,7 @@ function itemFields(b: Body): void {
   opt(b, 'tier', isIn(TIERS), TIERS.join('|'), true);
   opt(b, 'test_cmd', isStr, 'a string', true);
   opt(b, 'priority', isInt, 'an integer');
+  opt(b, 'template', isIn(TEMPLATES), TEMPLATES.join('|'));
   opt(b, 'status', isIn(ITEM_STATUSES), ITEM_STATUSES.join('|'));
   opt(b, 'source_ref', isStr, 'a string', true);
 }
@@ -134,7 +135,8 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         opt(rest, 'tier', isIn(TIERS), TIERS.join('|'), true);
         opt(rest, 'test_cmd', isStr, 'a string', true);
         opt(rest, 'priority', isInt, 'an integer');
-        const unknown = Object.keys(rest).filter((k) => !['title', 'body', 'tier', 'test_cmd', 'priority'].includes(k));
+        opt(rest, 'template', isIn(TEMPLATES), TEMPLATES.join('|'));
+        const unknown = Object.keys(rest).filter((k) => !['title', 'body', 'tier', 'test_cmd', 'priority', 'template'].includes(k));
         if (unknown.length) bad(`unknown fields: ${unknown.join(', ')}`);
         if (status !== undefined) {
           if (!isIn(ITEM_STATUSES)(status)) bad(`unknown status ${String(status)}`);

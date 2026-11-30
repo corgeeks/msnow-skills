@@ -6,6 +6,9 @@ export const NODE_STATUSES = ['pending', 'running', 'completed', 'failed', 'skip
 export type NodeStatus = (typeof NODE_STATUSES)[number];
 export const TIERS = ['heavy', 'standard', 'light'] as const;
 export type Tier = (typeof TIERS)[number];
+/** Run templates. Validated in app code, not by a DB CHECK, so adding one needs no migration. */
+export const TEMPLATES = ['change'] as const;
+export type Template = (typeof TEMPLATES)[number];
 export type GateDecision = 'approve' | 'reject' | 'override';
 export type EventType =
   | 'item.created' | 'item.updated' | 'run.created' | 'run.updated'
@@ -14,7 +17,7 @@ export type EventType =
 export interface WorkItem {
   id: number; parent_id: number | null; type: string; title: string; body: string;
   spec_path: string | null; tier: Tier | null; test_cmd: string | null; priority: number;
-  status: ItemStatus; source_ref: string | null; created_at: string; updated_at: string;
+  template: Template; status: ItemStatus; source_ref: string | null; created_at: string; updated_at: string;
 }
 export interface Run {
   id: number; item_id: number; template: string; attempt: number; status: RunStatus;
@@ -43,7 +46,7 @@ export interface Activity { run_id: number; node: string; text: string; at: stri
 export interface BatchItem {          // POST /api/items/batch input (import + CLI)
   ref: string; parent_ref?: string; depends_on_refs?: string[];
   type?: string; title: string; body?: string; spec_path?: string | null; tier?: Tier | null;
-  test_cmd?: string | null; priority?: number; status?: ItemStatus; source_ref?: string | null;
+  test_cmd?: string | null; priority?: number; template?: Template; status?: ItemStatus; source_ref?: string | null;
 }
 export interface BatchResult { ids: Record<string, number>; created: string[]; skipped: string[] }
 export interface ItemSummary extends WorkItem { open_deps: number }   // GET /api/items

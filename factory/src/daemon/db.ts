@@ -86,6 +86,8 @@ INSERT INTO gates_new (id, run_id, node, kind, question, recommendation, opened_
 DROP TABLE gates;
 ALTER TABLE gates_new RENAME TO gates;
 CREATE INDEX gates_open ON gates(run_id) WHERE closed_at IS NULL;`,
+  // v3: work_items.template. No CHECK: allowed values live in TEMPLATES (app code), so a new template needs no migration.
+  `ALTER TABLE work_items ADD COLUMN template TEXT NOT NULL DEFAULT 'change';`,
 ];
 
 export function schemaVersion(db: DatabaseSync): number {

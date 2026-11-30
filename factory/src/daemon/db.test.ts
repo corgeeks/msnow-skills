@@ -64,3 +64,15 @@ test('snapshot produces a standalone copy and overwrites', () => {
   ro.close();
   for (const s of ['-wal', '-shm', '.tmp']) assert.equal(existsSync(dest + s), false, s);
 });
+
+test('v3 migration defaults existing work items to the change template', () => {
+  const path = join(tmp(), 'f.db');
+  const old = new DatabaseSync(path);
+  old.exec(MIGRATIONS[0]);
+  old.exec(MIGRATIONS[1]);
+  old.exec(`INSERT INTO meta VALUES ('schema_version', '2'); INSERT INTO work_items (id, title) VALUES (1, 't')`);
+  old.close();
+  const db = openDb(path);
+  assert.equal((db.prepare('SELECT template FROM work_items WHERE id = 1').get() as { template: string }).template, 'change');
+  db.close();
+});

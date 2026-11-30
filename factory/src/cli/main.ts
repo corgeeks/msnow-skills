@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { loadConfig } from '../shared/config.ts';
 import { resolvePaths } from '../daemon/paths.ts';
-import { TIERS, type BatchItem, type BatchResult, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type RunDetail } from '../shared/types.ts';
+import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type RunDetail } from '../shared/types.ts';
 import { ApiError, createClient, DaemonUnreachableError, type Client } from './client.ts';
 import { buildImportBatch } from './import.ts';
 
@@ -15,7 +15,7 @@ commands:
   status [--json]                         counts, active items, open gates, waiting items
   show <id> [--json]                      item detail with runs and gates
   add --title T [--type task] [--parent id] [--body B] [--spec path]
-      [--tier heavy|standard|light] [--test-cmd c] [--depends-on 1,2] [--ready]
+      [--tier heavy|standard|light] [--template change] [--test-cmd c] [--depends-on 1,2] [--ready]
   undep <id> <depends-on-id>              remove a dependency
   import <prd-dir> [--dry-run]            import a PRD directory
   start <id...> | --all                   queue ready leaves (ready -> queued)
@@ -38,7 +38,7 @@ const COMMANDS: Record<string, Opts> = {
   show: { json: { type: 'boolean' } },
   add: {
     title: { type: 'string' }, type: { type: 'string' }, parent: { type: 'string' }, body: { type: 'string' },
-    spec: { type: 'string' }, tier: { type: 'string' }, 'test-cmd': { type: 'string' },
+    spec: { type: 'string' }, tier: { type: 'string' }, template: { type: 'string' }, 'test-cmd': { type: 'string' },
     'depends-on': { type: 'string' }, ready: { type: 'boolean' },
   },
   undep: {},
@@ -83,7 +83,7 @@ export async function main(argv: string[]): Promise<number> {
         if (v.json) { out(JSON.stringify({ ...d, runs })); return 0; }
         const it = d.item;
         out(`#${it.id} ${it.type} ${it.title} [${it.status}]`);
-        out(`  parent: ${it.parent_id ?? '-'}  tier: ${it.tier ?? '-'}  priority: ${it.priority}  source: ${it.source_ref ?? '-'}`);
+        out(`  parent: ${it.parent_id ?? '-'}  tier: ${it.tier ?? '-'}  template: ${it.template}  priority: ${it.priority}  source: ${it.source_ref ?? '-'}`);
         out(`  spent: $${runs.flatMap((r) => r.node_runs).reduce((sum, n) => sum + n.cost_usd, 0).toFixed(2)}`);
         if (it.spec_path) out(`  spec: ${it.spec_path}`);
         if (it.test_cmd) out(`  test: ${it.test_cmd}`);
@@ -105,9 +105,10 @@ export async function main(argv: string[]): Promise<number> {
         if (pos.length) throw new UsageError('add takes no positional arguments');
         if (typeof v.title !== 'string' || !v.title) throw new UsageError('add requires --title');
         if (v.tier !== undefined && !(TIERS as readonly unknown[]).includes(v.tier)) throw new UsageError(`--tier must be ${TIERS.join('|')}`);
+        if (v.template !== undefined && !(TEMPLATES as readonly unknown[]).includes(v.template)) throw new UsageError(`--template must be ${TEMPLATES.join('|')}`);
         const deps = typeof v['depends-on'] === 'string' ? v['depends-on'].split(',').map((s) => int(s.trim(), '--depends-on')) : undefined;
         const item = await api.post('/api/items', {
-          title: v.title, type: v.type, body: v.body, spec_path: v.spec, tier: v.tier, test_cmd: v['test-cmd'],
+          title: v.title, type: v.type, body: v.body, spec_path: v.spec, tier: v.tier, template: v.template, test_cmd: v['test-cmd'],
           parent_id: v.parent === undefined ? undefined : int(v.parent as string, '--parent'),
           depends_on: deps, status: v.ready ? 'ready' : 'draft',
         });
