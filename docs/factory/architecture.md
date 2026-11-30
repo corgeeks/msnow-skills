@@ -7,13 +7,13 @@ A living design doc. Read it before you change the daemon, CLI, or UI, and updat
 The factory is a local system that runs SDLC loops as DAGs: **Intake → Plan → Split → Build → Verify → Merge → Learn**. A human briefs and approves; a planner (a model) plans; the orchestrator (the daemon, not a model) runs the plan; executors (models) build one step each. Loops nest: a loop can spawn child loops whose output is a decision, a doc, a wireframe, or code.
 
 **v0 does:**
-- Runs one loop template, `change` (dispatched through a template registry, D-49): build → test → review → PR → merge gate → merge → retro.
+- Runs two loop templates (dispatched through a template registry, D-49): `change` (build → test → review → PR → merge gate → merge → retro) and `plan` (planner session → plan gate → child items, section 5a).
 - Stores work items, deps, runs, node runs, gates, events, and retros in one SQLite DB, committed to `main` as `.factory/factory.db`.
 - Imports YAML PRDs (`factory import`) and takes ad-hoc items (`factory add`).
 - Dispatches explicitly started (`factory start`) items as their deps finish, at most `loop.maxParallel` at a time.
 - Serves a read-only React UI with live updates over SSE.
 
-**v0 does not:** plan (no planner, no plan gate), nest loops, produce non-code artifacts, apply retro learnings, approve from the UI, configure gates per node, restart itself after a self-merge, or use any harness other than omp. One user, one workstation, localhost only, GitHub only. Those are the v1 backlog (section 9).
+**v0 does not:** review plans across model families, edit proposals inside the plan gate, produce non-code artifacts, apply retro learnings, approve from the UI, configure gates per node, restart itself after a self-merge, or use any harness other than omp. One user, one workstation, localhost only, GitHub only. Those are the v1 backlog (section 9).
 
 ## 2. Process model
 
@@ -42,7 +42,7 @@ flowchart LR
 | `factory daemon` | One Node process per repo (`npm run daemon --prefix factory` or `factory daemon`). Binding `127.0.0.1:<port>` (default 7317) **is** the single-instance lock; there is no pidfile. Serves `/api/*` JSON, `/events` SSE, and `factory/ui/dist` with SPA fallback. The only process that opens the live DB. |
 | `factory` CLI | Thin HTTP client: `daemon`, `status`, `show`, `add`, `import`, `start`, `approve`, `reject`. Never touches the DB or git. Exit codes: 1 API or import error, 2 daemon unreachable, 64 usage. |
 | UI | Vite + React SPA in `factory/ui`. Reads REST snapshots, then follows one shared `EventSource('/events')`. Read-only: no mutating requests. |
-| omp sessions | `omp --mode rpc` children of the daemon, one per build or review node, in the item's worktree. Spawned `detached` so a process-group kill reaches grandchildren. |
+| omp sessions | `omp --mode rpc` children of the daemon, one per build, review, or plan node, in the item's worktree. Spawned `detached` so a process-group kill reaches grandchildren. |
 
 **Startup order** (`main.ts`): resolve paths → load config → seed `live/factory.db` from the committed DB if missing → open DB, bus, store, HTTP server → **acquire the instance lock** → validate the reviewer mapping → `forge.ensureMainWorktree()` → create the state committer → register shutdown hooks → create the engine → `engine.start()`. The lock comes before `ensureMainWorktree` so that a losing second daemon never resets `.factory/main`.
 
@@ -78,9 +78,9 @@ Source: `factory/src/daemon/db.ts` (`MIGRATIONS[0]`) and `factory/src/shared/typ
 | `meta` | `key` PK, `value` | `schema_version` row = number of applied migrations. Forward-only; `openDb` migrates to `MIGRATIONS.length`. |
 | `work_items` | `id` INTEGER PK, `parent_id` → work_items, `type` (default `task`), `title`, `body` (default `''`), `spec_path`, `tier` CHECK `heavy\|standard\|light`, `test_cmd`, `priority` INT default 0, `template` default `change` (migration v3), `status` (default `draft`), `source_ref` UNIQUE, `created_at`, `updated_at` | Generic tree; `type` is a free label. IDs are plain integers. `source_ref` makes import idempotent. Null `test_cmd` → `config.defaultTestCmd`; null `tier` → `standard`. `template` has no CHECK: allowed values are `TEMPLATES` in `types.ts`, validated by the HTTP layer and `factory add --template` (unknown → 400 `bad_request`). |
 | `item_deps` | `item_id`, `depends_on_id` (both → work_items, CASCADE) | PK on the pair; CHECK no self-edge; cycles rejected by the store. |
-| `runs` | `id`, `item_id`, `template`, `attempt`, `status` (default `pending`), `branch`, `worktree`, `pr_number`, `pr_url`, `head_sha`, `cost_usd` default 0, `started_at`, `ended_at` | UNIQUE (`item_id`, `attempt`). `cost_usd` = sum of its node runs. |
+| `runs` | `id`, `item_id`, `template`, `attempt`, `status` (default `pending`), `branch`, `worktree`, `pr_number`, `pr_url`, `head_sha`, `cost_usd` default 0, `started_at`, `ended_at` | UNIQUE (`item_id`, `attempt`). `cost_usd` = sum of its node runs. `head_sha`: the PR head for `change`; the SHA the planner read for `plan` (its containment target). |
 | `node_runs` | `id`, `run_id` (CASCADE), `node`, `iteration` default 1, `status` (default `pending`), `model`, `session_file`, `cost_usd`, `output`, `started_at`, `ended_at` | UNIQUE (`run_id`, `node`, `iteration`). `output` is text or JSON (see section 5). |
-| `gates` | `id`, `run_id` (CASCADE), `node`, `kind`, `question`, `recommendation`, `opened_at`, `closed_at`, `decision` CHECK `approve\|reject\|override`, `note` | `kind` is free text; v0 uses `merge` and `failure`. Partial index `gates_open` on open gates. |
+| `gates` | `id`, `run_id` (CASCADE), `node`, `kind`, `question`, `recommendation`, `opened_at`, `closed_at`, `decision` CHECK `approve\|reject\|override`, `note` | `kind` is free text; v0 uses `merge`, `failure`, and `plan`. Partial index `gates_open` on open gates. |
 | `events` | `seq` INTEGER PK AUTOINCREMENT, `item_id`, `run_id`, `node`, `type`, `data` JSON (default `{}`), `at` | SSE source. One event per mutation, published after the outermost commit. |
 | `retros` | `run_id` PK (CASCADE), `failures` JSON array, `findings` JSON array, `rework_count`, `cost_usd`, `duration_s`, `notes` | `notes` carries the restart hint. |
 
@@ -93,7 +93,7 @@ Source: `factory/src/daemon/db.ts` (`MIGRATIONS[0]`) and `factory/src/shared/typ
 | `GateDecision` | `approve`, `reject`, `override` (failure gates only) |
 | `EventType` | `item.created`, `item.updated`, `run.created`, `run.updated`, `node.updated`, `gate.opened`, `gate.closed`, `retro.recorded`, `main.red`, `main.green` (item/run-less; data `{sha, exit_code, output}` / `{sha}`) (there is no `node.created`; `addDep` emits `item.updated` with `{depends_on}`) |
 
-**Item lifecycle:** `draft → ready` (import/add) → `queued` (`factory start`) → `active` (dispatched) → `done` on merge, `ready` on merge-gate reject (try again later), `blocked` while a failure gate is open, `cancelled` on failure-gate reject. Containers (items with children) are never dispatched; the engine rolls them up: all children `done|cancelled` → `done`; any child `active|queued|blocked` → `active`.
+**Item lifecycle:** `draft → ready` (import/add) → `queued` (`factory start`) → `active` (dispatched) → `done` on merge, `ready` on merge-gate reject (try again later), `blocked` while a failure or plan gate is open, `cancelled` on failure-gate reject. A `plan` item goes back to `ready` on plan-gate approve (now a container with `ready` children) or reject. Containers (items with children) are never dispatched; the engine rolls them up: all children `done|cancelled` → `done`; any child `active|queued|blocked` → `active`.
 
 **Drift from the original sketch, resolved in favour of the code:** `meta` is a key/value table, not `meta(schema_version)`; `node_runs` and `gates` have surrogate `id` keys; `work_items` gained `priority` and `runs` gained `pr_url`; the `queued` item status was added for explicit start; `events.seq` is `AUTOINCREMENT`.
 
@@ -145,7 +145,7 @@ flowchart LR
 
 **Cost gate.** `nextStep` wraps its result: when it would start a `build` or `review` and the item's spend (`SUM(node_runs.cost_usd)` over all its runs — the single source of truth; `runs.cost_usd` is a derived total and is not read for the cap) is ≥ `caps.itemCostUsd × (1 + approved cost gates)`, it returns `open_cost_gate` instead. That opens a `failure` gate on the node about to run, question `Item #<id> has spent $<x> (cap $<cap>). Continue?`, recommendation the findings of the run's latest completed review (else "inspect worktree"); item → `blocked`, run → `paused`. There is no schema change: a cost gate is a `failure` gate whose question starts with `Item #<id> has spent $`, and the approved ones, counted over every run of the item, raise the cap by one more `itemCostUsd`. They do not count toward the `maxBuildAttempts`/`maxReviewRounds` budgets. Approve resumes the build or review; reject takes the normal failure-gate reject path (item `cancelled`, run `failed`). `factory show` prints the item's total spend.
 
-Spend and cap are compared rounded to whole micro-dollars (`Math.round(usd × 1e6)`), at comparison time only, so float drift cannot miss the cap; `caps.itemCostUsd` itself accepts any finite value > 0. Each session's reported cost is written to its node row and `runs.cost_usd` right after the session returns, before any fallible Git work, so a later failure cannot lose it. A rejected cost gate wins over an interrupted node left by restart recovery (run `failed`, item `cancelled`, retro). `override` is a 400 on a cost gate and on any gate whose node is `build` (build-budget): only review/test-budget gates are eligible.
+Spend and cap are compared rounded to whole micro-dollars (`Math.round(usd × 1e6)`), at comparison time only, so float drift cannot miss the cap; `caps.itemCostUsd` itself accepts any finite value > 0. Each session's reported cost is written to its node row and `runs.cost_usd` right after the session returns, before any fallible Git work, so a later failure cannot lose it. A rejected cost gate wins over an interrupted node left by restart recovery (run `failed`, item `cancelled`, retro). `override` is a 400 on a cost gate, on a plan gate, and on any gate whose node is `build` (build-budget): only review/test-budget gates are eligible.
 
 **Failure-gate override.** A third decision for a `failure` gate that opened only on judgment-call review findings: skip the retry and judge the PR at the merge gate. Eligibility is one rule: the run's **latest** `test` node is `completed` and its recorded `head_sha` equals `refs/heads/<run.branch>`; older builds and tests are never searched. `POST /api/gates/:id/decision` checks it before closing the gate, returning 400 for a non-`failure` gate, a cost gate, a build-budget gate (`gate.node` must be `review` or `test`), a latest test that failed or has no `head_sha`, or a moved branch (all before the closed-gate 409). On `override` the state machine continues at `pr` for exactly that SHA: item `blocked → active`, run `paused → running`, push `<head_sha>:refs/heads/<branch>`, `gh pr create`, then `prState.headRefOid` must equal `head_sha`; a mismatch throws (the stop check runs right after `prState` returns, so nothing is posted after a stop), so the `pr` node fails through the normal node-error path (run `failed`, retro, item `ready`). The PR body and comment record that the human overrode the gate, the note, and every finding (blocking and advisory) of the latest review, plus advisories from earlier review rounds (as on the normal path); the merge gate's recommendation says the review gate was overridden. An override does not count as an approval toward the retry budgets. Out of scope: test commands that mutate git state, adversarial stdout, and remote-branch races beyond the `headRefOid` check (the worktree is daemon-owned and trusted).
 
@@ -162,6 +162,34 @@ Spend and cap are compared rounded to whole micro-dollars (`Math.round(usd × 1e
 **Main-health install.** The check's `npm ci` writes only `.factory/main/factory/node_modules`, which is gitignored. With the current manifest and lockfile the install leaves tracked files unchanged, and the state commit's `clean -fd` (no `-x`) keeps the ignored `node_modules`. `npm ci` runs only when the default command executes for a newly tested SHA; cached results (same SHA, `factory.db`-only changes) run no `npm ci`.
 
 **Self-modification.** If a merged diff touches `factory/`, the merge output records `touches_factory: true`, and the retro writes the hint `daemon code changed on main — restart the daemon to pick it up` to `notes` and the log. The daemon does not restart itself; restart it by hand after pulling.
+
+**Shared run kit** (`run-kit.ts`): both templates use `runKit(ctx)` (node-run begin/end with the failing node tracked as `cur`, CAS status setters, one-transaction `atomic`, the session runner that persists spend first, reviewer-style `contain`, the cost gate, retro writing) and `drive()`, the re-entrant loop (read rows → pure `nextStep` → execute; returns on `wait`/`open_*`) with the fail-fast handler above.
+
+## 5a. The `plan` loop
+
+```mermaid
+flowchart LR
+  plan[plan<br/>planner @ executor.heavy] --> gate{{plan gate<br/>factory approve}}
+  plan -- invalid plan / session error --> failed[run failed, item ready]
+  gate -- approve --> kids[children created, item ready<br/>run completed + retro]
+  gate -- reject --> cancel[run cancelled, item ready<br/>+ retro]
+  kids --> cleanup[remove worktree + local branch]
+  cancel --> cleanup
+```
+
+`runPlan` (`template-plan.ts`) has the same shape as `runChange`: pure `nextStep`, re-entrant, all state in the store, driven by `drive()`. A `plan` item proposes **one level** of children (D-51); a child may itself be `plan`, so nesting is free.
+
+| Node | Rule | `output` |
+|------|------|----------|
+| `plan` | Cost gate first (same rule as `build`/`review`, gate on node `plan`). omp session at `roles.executor.heavy` in the item's worktree (on the checked `origin/main` SHA); prompt from `prompts/planner.md` with the item title/body, its ancestors' titles/bodies (root first), the human notes (with decision) of every closed gate on **all** of the item's runs, oldest first (`store.listItemGates`), and the instruction to read this doc and the code. Containment exactly like the reviewer: `pre_sha` is recorded on the node and as `runs.head_sha` (restart recovery overwrites the node's output); after the session, a dirty tree or moved HEAD is reset `--hard` to it + clean. A session that is not `completed`, or text `parsePlan` rejects, throws → node `failed`, run `failed`, item `ready` (D-41). | the parsed plan `{summary, children}` (+ `reverted: true` if containment fired) |
+| `plan_gate` | Opens a `plan` gate, question `Approve plan for #<id> <title> (<n> children)?`, recommendation the plan as markdown (summary, then a numbered list: title, tier, template, deps as list numbers, full body). One transaction: item → `blocked`, gate, run → `paused`. The node stays `running` until decided; an interrupted one is revived. | |
+| `retro` | `computeRetro` over the node runs, no findings | |
+
+**Plan output.** The planner's final text must hold one JSON object (the last fenced `json` block, else the outermost braces): `{summary: string, children: [{title, body, tier: heavy|standard|light, template: change|plan, test_cmd?: string, depends_on: number[]}]}`, `depends_on` being 0-based indexes into `children`. `parsePlan` (pure) requires ≥ 1 child, non-empty title and body, a known tier and template, a non-empty `test_cmd` if present, integer indexes in range and not self, and no cycles; duplicates are dropped and unknown fields ignored.
+
+**Plan gate.** Approve → one transaction: the `plan_gate` node completes, the children are created under the item via `createItemsBatch(items, parentId)` (status `ready`, refs `"0".."n-1"`, deps mapped from indexes to the new ids), item `blocked → ready` (a container now; roll-up takes over), run `paused → completed`, retro. Then the worktree and local branch are removed; nothing is pushed and no PR is opened. Reject → one transaction: `plan_gate` node `failed`, run `cancelled`, item `ready`, retro; then the same cleanup. Re-planning is a new attempt (`factory start`); its prompt carries the rejected gate's note. `override` is a 400 (not a `failure` gate). Children are not queued automatically.
+
+**Data flow.** Item (+ ancestors, + all gate notes) → planner prompt → final text → `parsePlan` → `node_runs.output` (plan JSON) → gate recommendation (markdown) → on approve, `work_items` + `item_deps` rows under the item.
 
 ## 6. Execution facts
 
@@ -206,10 +234,13 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `forge.ts` | `.factory/main` upkeep, fetch/sync, `withMain` (sync, then run a function against `.factory/main` inside the queue), branch push/delete, and all `gh` PR operations. |
 | `state-commit.ts` | Debounced milestone snapshots of the DB committed and pushed to `main`. |
 | `omp.ts` | omp RPC session runner, timeouts, live-pid registry, `killAllSessions`. |
-| `prompts.ts` | Renders `prompts/executor.md` and `prompts/reviewer.md` (`{{var}}`, `{{#var}}` sections); parses the reviewer verdict. |
+| `prompts.ts` | Renders `prompts/executor.md`, `prompts/reviewer.md`, and `prompts/planner.md` (`{{var}}`, `{{#var}}` sections); parses the reviewer verdict. |
 | `prompts/executor.md` | Build prompt (ported from the prd skill's worker prompt, without status bookkeeping). |
 | `prompts/reviewer.md` | Read-only review prompt ending in a JSON verdict block. |
+| `prompts/planner.md` | Read-only planner prompt: one level of PR-sized children with Do / Out of scope / Done when bodies, ending in a JSON plan block. |
+| `run-kit.ts` | Shared by every template: `runKit` (per-run node/status/transaction/session/containment/cost-gate/retro helpers), `drive` (re-entrant loop + fail-fast, D-41), cost-cap math, `isCostGate`, `humanNotes`. |
 | `template-change.ts` | The `change` loop: pure `nextStep` plus re-entrant `runChange`. |
+| `template-plan.ts` | The `plan` loop: pure `parsePlan`, `planMarkdown`, `nextStep`, plus re-entrant `runPlan`. |
 | `engine.ts` | Template registry `RUNNERS: Record<Template, Runner>` (`EngineDeps.runners` overrides it in tests), dispatch scheduler, container roll-up, gate resume, restart recovery, reviewer-mapping validation. |
 | `retro.ts` | Pure `computeRetro` from a finished run's rows. |
 
@@ -476,8 +507,18 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 
 ### D-49 Template registry keyed by `work_items.template`
 - Context: The engine hard-coded `runChange`. D-09's template library needs dispatch by template, starting with the item's choice.
-- Decision: `work_items.template` (TEXT NOT NULL DEFAULT `'change'`, no CHECK) names the template. `TEMPLATES` (`['change'] as const`) and `Template` in `types.ts` are the allowed set, validated in app code. The engine creates the run with `template: item.template` and launches `RUNNERS[run.template]`. `factory add --template` and `factory show` expose it.
-- Consequences: Adding a template = extend `TEMPLATES` and `RUNNERS`; no migration. A run whose template has no own `RUNNERS` entry (inherited keys such as `toString` do not count) is logged and failed on launch or recovery, and its item is blocked, so it frees its slot instead of staying `running`. `runs.template` stays free text.
+- Decision: `work_items.template` (TEXT NOT NULL DEFAULT `'change'`, no CHECK) names the template. `TEMPLATES` (`['change', 'plan'] as const` since D-50) and `Template` in `types.ts` are the allowed set, validated in app code. The engine creates the run with `template: item.template` and launches `RUNNERS[run.template]`. `factory add --template` and `factory show` expose it.
+- Consequences: Adding a template = extend `TEMPLATES` and `RUNNERS`; no migration. A run whose template has no own `RUNNERS` entry (inherited keys such as `toString` do not count) is logged and failed on launch or recovery in one transaction, following D-41: item `active → ready` (no gate is open, so not `blocked`), `ended_at` set, a retro whose `notes` is `unsupported template '<t>'`, then run → `failed` last, so it frees its slot instead of staying `running`. `runs.template` stays free text.
+
+### D-50 Plan gate
+- Context: sf8 needs a human checkpoint between a planner's proposal and the work items it creates; a bad split is cheap to reject before children exist and expensive after.
+- Decision: A `plan` run ends at a `plan` gate whose recommendation is the full proposal as markdown. Approve creates every child (`ready`, deps mapped) under the item, item → `ready`, run → `completed`, and retro in one transaction; reject cancels the run and readies the item. Both then remove the worktree and local branch; nothing is pushed. `override` does not apply. Re-planning is a new attempt whose prompt carries all earlier gate notes on the item (`listItemGates`). Shared run plumbing moved into `run-kit.ts` so both templates use one driver and one fail-fast path.
+- Consequences: Proposals cannot be edited in the gate; the human rejects with a note and re-plans. Children are not queued automatically. A malformed plan fails the run (D-41) rather than opening a gate.
+
+### D-51 One-level planning
+- Context: A planner that emits a whole tree at once produces deep, speculative leaves that go stale before they run.
+- Decision: A planner proposes only the item's direct children. A child that is itself too broad for one PR gets template `plan`, and is planned when it is started, with its ancestors' titles and bodies as context.
+- Consequences: Each level gets its own plan gate and fresh code context. Deep trees cost one planner session per `plan` node.
 
 ## 9. Open risks and v1 backlog
 
@@ -498,7 +539,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | Item | Scope |
 |------|-------|
 | sf7 Review UI and inbox | DAG view, diffs, approve/reject from the UI, an inbox of items needing the human. |
-| sf8 Templates and planner | Template library (dependency-update, feature, research, decision, design); the planner composes and nests them; the skill writes items straight to the daemon; plan gate. |
+| sf8 Templates and planner | Template library (dependency-update, feature, research, decision, design); the planner composes and nests them; the skill writes items straight to the daemon. Done: the `plan` template and plan gate (section 5a). |
 | sf9 Nested loops and artifacts | Loops spawn child loops whose outputs (ADRs, docs, wireframes) are first-class and feed the parent. |
 | sf10 Learn gate | Retro proposes edits to committed knowledge behind an approval gate; the planner reads it. |
 | sf11 Code intelligence | graphify and codebase-memory-mcp in planner context and reviewer impact analysis. |

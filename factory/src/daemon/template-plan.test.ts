@@ -1,0 +1,189 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { openDb } from './db.ts';
+import { createBus } from './bus.ts';
+import { createStore } from './store.ts';
+import { runSession, type SessionOptions } from './omp.ts';
+import * as worktrees from './worktrees.ts';
+import { DEFAULT_CONFIG } from '../shared/config.ts';
+import { git } from './git.ts';
+import { makeRepos } from '../../test/fixtures/git-repos.ts';
+import { nextStep, parsePlan } from './template-plan.ts';
+import { INTERRUPTED, type ChangeContext } from './template-change.ts';
+import { RUNNERS } from './engine.ts';
+import type { Forge } from './forge.ts';
+import type { Gate, NodeRun, Run } from '../shared/types.ts';
+
+// ── parsePlan ──
+
+const child = (o: object = {}) => ({ title: 't', body: 'b', tier: 'standard', template: 'change', depends_on: [], ...o });
+const plan = (children: object[], summary = 's') => '```json\n' + JSON.stringify({ summary, children }) + '\n```';
+
+test('parsePlan: valid plan is normalized from the last fenced block', () => {
+  const p = parsePlan(`thinking\n\`\`\`json\n{}\n\`\`\`\n${plan([child({ title: ' a ' }), child({ tier: 'heavy', template: 'plan', depends_on: [0, 0], test_cmd: 'true', extra: 1 })])}`);
+  assert.deepEqual(p, {
+    summary: 's',
+    children: [
+      { title: 'a', body: 'b', tier: 'standard', template: 'change', depends_on: [] },
+      { title: 't', body: 'b', tier: 'heavy', template: 'plan', test_cmd: 'true', depends_on: [0] },
+    ],
+  });
+  assert.equal(parsePlan(`here: ${JSON.stringify({ summary: '', children: [child()] })}`).children.length, 1); // unfenced object
+});
+
+test('parsePlan: rejects cycles, bad indexes, unknown template or tier, empty fields', () => {
+  assert.throws(() => parsePlan(plan([child({ depends_on: [1] }), child({ depends_on: [2] }), child({ depends_on: [0] })])), /cycle/);
+  assert.throws(() => parsePlan(plan([child({ depends_on: [1] })])), /out of range/);
+  assert.throws(() => parsePlan(plan([child({ depends_on: [-1] })])), /out of range/);
+  assert.throws(() => parsePlan(plan([child({ depends_on: [0.5] })])), /out of range/);
+  assert.throws(() => parsePlan(plan([child({ depends_on: [0] })])), /itself/);
+  assert.throws(() => parsePlan(plan([child({ template: 'research' })])), /unknown template/);
+  assert.throws(() => parsePlan(plan([child({ tier: 'huge' })])), /unknown tier/);
+  assert.throws(() => parsePlan(plan([child({ title: ' ' })])), /title/);
+  assert.throws(() => parsePlan(plan([child({ body: '' })])), /body/);
+  assert.throws(() => parsePlan(plan([])), /non-empty/);
+  assert.throws(() => parsePlan('no plan here'), /no parseable JSON/);
+});
+
+test('nextStep: plan → gate → decision; cost cap; interrupted rows', () => {
+  const cfg = structuredClone(DEFAULT_CONFIG);
+  const run = { id: 1, item_id: 1, status: 'running' } as Run;
+  const nr = (id: number, node: string, status: NodeRun['status'], output: string | null = null) => ({ id, node, status, output, iteration: 1 }) as NodeRun;
+  const gate = (id: number, node: string, kind: string, decision: Gate['decision'] = null, question = 'q') =>
+    ({ id, node, kind, question, decision, closed_at: decision ? 'x' : null }) as Gate;
+  const step = (nodeRuns: NodeRun[], gates: Gate[] = [], itemCost = 0) =>
+    nextStep({ run, nodeRuns, gates, retro: false, config: cfg, itemCost, costApprovals: 0 });
+  const done = nr(1, 'plan', 'completed', '{}');
+  assert.deepEqual(step([]), { kind: 'plan' });
+  assert.deepEqual(step([], [], cfg.caps.itemCostUsd), { kind: 'open_cost_gate', node: 'plan', spent: cfg.caps.itemCostUsd, cap: cfg.caps.itemCostUsd });
+  assert.deepEqual(step([done]), { kind: 'open_plan_gate' });
+  const pg = nr(2, 'plan_gate', 'running');
+  assert.deepEqual(step([done, pg]), { kind: 'open_plan_gate', row: pg });
+  assert.deepEqual(step([done, pg], [gate(3, 'plan_gate', 'plan')]), { kind: 'wait' });
+  assert.deepEqual(step([done, pg], [gate(3, 'plan_gate', 'plan', 'approve')]), { kind: 'approve' });
+  assert.deepEqual(step([done, pg], [gate(3, 'plan_gate', 'plan', 'reject')]), { kind: 'reject' });
+  const ip = nr(1, 'plan', 'failed', INTERRUPTED);
+  assert.deepEqual(step([ip]), { kind: 'plan', row: ip });
+  const ig = nr(2, 'plan_gate', 'failed', INTERRUPTED);
+  assert.deepEqual(step([done, ig]), { kind: 'revive', row: ig });
+  assert.deepEqual(step([ip], [gate(3, 'plan', 'failure', 'reject', 'Item #1 has spent $2 (cap $2). Continue?')]), { kind: 'failure_reject' });
+});
+
+// ── runPlan against a real store, worktree and fake-omp ──
+
+const fakeOmp = join(import.meta.dirname, '../../test/fakes/fake-omp.ts');
+const config = { ...structuredClone(DEFAULT_CONFIG), defaultTestCmd: 'true' };
+const goodPlan = plan([
+  child({ title: 'first', body: '**Do:** a\n\n**Out of scope:** b\n\n**Done when:** c', tier: 'light' }),
+  child({ title: 'second', template: 'plan', depends_on: [0] }),
+  child({ title: 'third', depends_on: [0, 1], test_cmd: 'npm test' }),
+], 'split in three');
+
+function setup(t: TestContext, vars: (n: number) => string[]) {
+  const repos = makeRepos();
+  const db = openDb(join(repos.dir, 'f.db'));
+  const store = createStore(db, createBus());
+  t.after(() => { db.close(); rmSync(repos.dir, { recursive: true, force: true }); });
+  const root = store.createItem({ title: 'root', body: 'ROOT BODY' });
+  const item = store.createItem({ title: 'big', body: 'BIG BODY', parent_id: root.id, template: 'plan', status: 'active' });
+  const forgeCalls: string[] = [];
+  const forge = new Proxy({}, { get: (_, name) => async () => { forgeCalls.push(String(name)); } }) as Forge;
+  const prompts: string[] = [];
+  const start = (attempt: number) => {
+    const wt = worktrees.createWorktree(repos.root, { itemId: item.id, attempt, base: 'origin/main' });
+    const run = store.createRun({ item_id: item.id, template: 'plan', attempt });
+    store.updateRun(run.id, { branch: wt.branch, worktree: wt.path });
+    store.transitionRun(run.id, 'pending', 'running');
+    const ctx: ChangeContext = {
+      runId: run.id, stopped: () => false, store, bus: createBus(), config, paths: { root: repos.root, sessionsDir: join(repos.dir, 'sessions') },
+      worktrees, forge, committer: { flush: async () => {} },
+      runSession: (prompt: string, opts: SessionOptions) => {
+        assert.equal(opts.model, config.roles.executor.heavy);
+        prompts.push(prompt);
+        return runSession(prompt, { ...opts, command: ['env', ...vars(prompts.length), process.execPath, fakeOmp], graceMs: { ready: 2000, exit: 500, abort: 500 } });
+      },
+    };
+    return { wt, runId: run.id, run: () => RUNNERS.plan(ctx) };
+  };
+  const decide = (runId: number, decision: 'approve' | 'reject', note?: string) =>
+    store.decideGate(store.listGates({ run_id: runId, open: true })[0].id, decision, note);
+  return { repos, store, item, root, start, decide, prompts, forgeCalls };
+}
+
+test('approve creates the children with mapped deps; item ready, run completed, no PR; planner edits are reverted', async (t) => {
+  // The planner commits and leaves dirt; containment must undo both before the gate opens.
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=edit', 'FAKE_OMP_EDIT=echo x > junk.txt && git add -A && git -c user.name=p -c user.email=p@p -c commit.gpgsign=false commit -qm junk && echo y > dirt.txt', `FAKE_OMP_TEXT=${goodPlan}`]);
+  const a = f.start(1);
+  const base = worktrees.headSha(a.wt.path);
+  await a.run();
+
+  assert.match(f.prompts[0], /BIG BODY/);
+  assert.match(f.prompts[0], /### #\d+ root\n\nROOT BODY/);
+  assert.match(f.prompts[0], /docs\/factory\/architecture\.md/);
+  assert.equal(worktrees.headSha(a.wt.path), base);
+  assert.ok(worktrees.isClean(a.wt.path));
+  assert.equal(f.store.getRun(a.runId).status, 'paused');
+  assert.equal(f.store.getItem(f.item.id).status, 'blocked');
+  const [g] = f.store.listGates({ run_id: a.runId, open: true });
+  assert.equal(g.kind, 'plan');
+  assert.equal(g.question, `Approve plan for #${f.item.id} big (3 children)?`);
+  assert.match(g.recommendation!, /^split in three\n\n1\. \*\*first\*\* \(tier: light, template: change, depends on: none\)\n\n {3}\*\*Do:\*\* a/);
+  assert.match(g.recommendation!, /3\. \*\*third\*\* \(tier: standard, template: change, depends on: 1, 2, test: `npm test`\)/);
+  assert.match(g.recommendation!, /changes were reverted/);
+  const planRow = f.store.listNodeRuns(a.runId).find((n) => n.node === 'plan')!;
+  assert.equal(JSON.parse(planRow.output!).children.length, 3);
+
+  f.decide(a.runId, 'approve');
+  await a.run();
+  const kids = f.store.getChildren(f.item.id);
+  assert.deepEqual(kids.map((k) => [k.title, k.status, k.template, k.tier, k.test_cmd]), [
+    ['first', 'ready', 'change', 'light', null], ['second', 'ready', 'plan', 'standard', null], ['third', 'ready', 'change', 'standard', 'npm test'],
+  ]);
+  assert.deepEqual(kids.map((k) => f.store.getDeps(k.id).map((d) => d.id)), [[], [kids[0].id], [kids[0].id, kids[1].id]]);
+  assert.equal(f.store.getItem(f.item.id).status, 'ready');
+  const run = f.store.getRun(a.runId);
+  assert.equal(run.status, 'completed');
+  assert.ok(run.ended_at);
+  assert.ok(f.store.getRetro(a.runId));
+  assert.equal(f.store.listNodeRuns(a.runId).find((n) => n.node === 'plan_gate')!.status, 'completed');
+  assert.deepEqual(f.forgeCalls, []);
+  assert.equal(run.pr_number, null);
+  assert.ok(!existsSync(a.wt.path));
+  assert.throws(() => git(f.repos.root, ['rev-parse', '--verify', `refs/heads/${a.wt.branch}`]));
+});
+
+test('reject cancels the run; the next attempt\'s planner prompt carries the note', async (t) => {
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
+  const a = f.start(1);
+  await a.run();
+  f.decide(a.runId, 'reject', 'fewer children please');
+  await a.run();
+  assert.equal(f.store.getRun(a.runId).status, 'cancelled');
+  assert.equal(f.store.getItem(f.item.id).status, 'ready');
+  assert.ok(f.store.getRetro(a.runId));
+  assert.equal(f.store.getChildren(f.item.id).length, 0);
+  assert.ok(!existsSync(a.wt.path));
+
+  f.store.transitionItem(f.item.id, 'ready', 'active'); // as dispatch would after `factory start`
+  const b = f.start(2);
+  await b.run();
+  assert.match(f.prompts[1], /- \(plan gate, reject\) fewer children please/);
+  assert.equal(f.store.listGates({ run_id: b.runId, open: true }).length, 1);
+});
+
+test('a malformed plan fails the run (D-41) and leaves the item ready', async (t) => {
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${plan([child({ depends_on: [5] })])}`]);
+  const a = f.start(1);
+  await a.run();
+  const run = f.store.getRun(a.runId);
+  assert.equal(run.status, 'failed');
+  assert.equal(f.store.getItem(f.item.id).status, 'ready');
+  const row = f.store.listNodeRuns(a.runId).find((n) => n.node === 'plan')!;
+  assert.equal(row.status, 'failed');
+  assert.match(JSON.parse(row.output!).error, /out of range/);
+  assert.match(f.store.getRetro(a.runId)!.notes, /^node plan errored: plan: /);
+  assert.equal(f.store.listGates({ run_id: a.runId }).length, 0);
+  assert.ok(run.cost_usd > 0);
+});

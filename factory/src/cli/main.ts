@@ -15,7 +15,7 @@ commands:
   status [--json]                         counts, active items, open gates, waiting items
   show <id> [--json]                      item detail with runs and gates
   add --title T [--type task] [--parent id] [--body B] [--spec path]
-      [--tier heavy|standard|light] [--template change] [--test-cmd c] [--depends-on 1,2] [--ready]
+      [--tier heavy|standard|light] [--template change|plan] [--test-cmd c] [--depends-on 1,2] [--ready]
   undep <id> <depends-on-id>              remove a dependency
   import <prd-dir> [--dry-run]            import a PRD directory
   start <id...> | --all                   queue ready leaves (ready -> queued)

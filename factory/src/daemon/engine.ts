@@ -1,13 +1,15 @@
 import { ConflictError } from './store.ts';
 import { git } from './git.ts';
+import { computeRetro } from './retro.ts';
 import { runChange as realRunChange, runTest, INTERRUPTED, type ChangeContext } from './template-change.ts';
+import { runPlan } from './template-plan.ts';
 import type * as Worktrees from './worktrees.ts';
 import type { Config, FactoryEvent, ItemStatus, MainHealth, Template } from '../shared/types.ts';
 
 export type Runner = (ctx: ChangeContext) => Promise<void>;
 
 /** One runner per template; the engine launches `RUNNERS[run.template]`. */
-export const RUNNERS: Record<Template, Runner> = { change: realRunChange };
+export const RUNNERS: Record<Template, Runner> = { change: realRunChange, plan: runPlan };
 
 export type EngineDeps = Omit<ChangeContext, 'runId' | 'stopped'> & {
   worktrees: ChangeContext['worktrees'] & Pick<typeof Worktrees, 'createWorktree' | 'pruneWorktrees'>;
@@ -103,13 +105,19 @@ export function createEngine(deps: EngineDeps) {
     const { template, status, item_id } = store.getRun(runId);
     const runner = Object.hasOwn(runners, template) ? runners[template] : undefined;
     if (!runner) {
-      // Unsupported (e.g. persisted by a newer build): fail the run so it frees its slot, and block the item for a human.
+      // Unsupported (e.g. persisted by a newer build): fail the run so it frees its slot (D-41; no gate is open, so the item goes back to ready).
       log(`run ${runId} has unsupported template '${template}'; failing it`);
       try {
-        store.transitionRun(runId, status, 'failed');
-        store.updateRun(runId, { ended_at: now() });
-        const item = store.getItem(item_id);
-        if (item.status === 'active') store.transitionItem(item_id, 'active', 'blocked');
+        store.atomic(() => {
+          if (store.getItem(item_id).status === 'active') store.transitionItem(item_id, 'active', 'ready');
+          store.updateRun(runId, { ended_at: now() });
+          if (!store.getRetro(runId)) {
+            const retro = computeRetro(store.getRun(runId), store.listNodeRuns(runId), []);
+            retro.notes = `unsupported template '${template}'`;
+            store.recordRetro(retro);
+          }
+          store.transitionRun(runId, status, 'failed'); // last: the dispatch slot is counted by 'running'
+        });
       } catch (e) { log(`failing run ${runId} failed`, e); }
       return;
     }

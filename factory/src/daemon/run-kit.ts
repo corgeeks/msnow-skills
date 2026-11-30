@@ -1,0 +1,177 @@
+import { git } from './git.ts';
+import { computeRetro } from './retro.ts';
+import { ConflictError, type NodeRunPatch } from './store.ts';
+import type { ChangeContext } from './template-change.ts';
+import type { Config, Gate, ItemStatus, NodeRun, Run, RunStatus } from '../shared/types.ts';
+
+// Shared by every template runner: cost cap, gate history helpers, the per-run kit, and the re-entrant driver with fail-fast (D-41).
+
+export const now = () => new Date().toISOString();
+export const STOP = Symbol('stopped');
+
+/** Message for a thrown value; String() itself can throw (e.g. `Object.create(null)`). */
+export function errorMessage(e: unknown): string {
+  try { return String(e instanceof Error ? e.message : e); } catch { return 'unknown error'; }
+}
+
+export const latest = (gates: Gate[]) => gates.reduce<Gate | undefined>((m, g) => (!m || g.id > m.id ? g : m), undefined);
+// Closed gates' notes in order with their decision; identical text goes to every prompt that carries them.
+export const humanNotes = (gates: Gate[]) => gates.filter((g) => g.decision && g.note)
+  .sort((a, b) => a.id - b.id).map((g) => `- (${g.kind} gate, ${g.decision}) ${g.note}`).join('\n');
+
+// Cost gates are failure gates told apart by this question prefix; they must not raise the build/review attempt budgets.
+export const costGatePrefix = (itemId: number) => `Item #${itemId} has spent $`;
+export const isCostGate = (g: Gate, itemId: number) => g.kind === 'failure' && g.question.startsWith(costGatePrefix(itemId));
+// Spend and cap are compared in whole micro-dollars: float sums (ten $0.01 → 0.0999…) must not miss the cap, fractional-cent caps must survive.
+const micros = (usd: number) => Math.round(usd * 1e6);
+const spent = (usd: number) => String(micros(usd) / 1e6); // the exact value enforced, e.g. 0.0200000001 → 0.02
+
+/** itemCost: spend across all of the item's runs; costApprovals: approved cost gates across them (each raises the item's cap by one `caps.itemCostUsd`). */
+export interface StepInput { run: Run; nodeRuns: NodeRun[]; gates: Gate[]; retro: boolean; config: Config; itemCost: number; costApprovals: number }
+
+/** The cost-gate step that replaces a session at `node` once the item's spend reaches its cap; undefined below it. */
+export function costGate<N extends string>(i: StepInput, node: N): { kind: 'open_cost_gate'; node: N; spent: number; cap: number } | undefined {
+  const cap = i.config.caps.itemCostUsd * (1 + i.costApprovals);
+  return micros(i.itemCost) >= micros(cap) ? { kind: 'open_cost_gate', node, spent: i.itemCost, cap } : undefined;
+}
+
+export type RunKit = ReturnType<typeof runKit>;
+
+/** Per-run helpers. `cur` is the node run to mark failed if a step throws. */
+export function runKit(ctx: ChangeContext) {
+  const { store, bus, config, paths, worktrees: wt, runId } = ctx;
+  let cur: NodeRun | undefined;
+  const halt = () => { if (ctx.stopped()) throw STOP; };
+  const run = () => store.getRun(runId);
+  const item = () => store.getItem(run().item_id);
+  const setItem = (from: ItemStatus, to: ItemStatus) => { const i = item(); if (i.status !== to) store.transitionItem(i.id, from, to); };
+  const setRun = (from: RunStatus, to: RunStatus) => {
+    if (run().status !== to) store.transitionRun(runId, from, to);
+    if (to !== 'paused' && to !== 'running' && !run().ended_at) store.updateRun(runId, { ended_at: now() });
+  };
+  const close = (row: NodeRun, status: 'completed' | 'failed', p: NodeRunPatch = {}) => {
+    store.updateNodeRun(row.id, { ...p, ended_at: now() });
+    store.transitionNodeRun(row.id, 'running', status);
+  };
+  const begin = (node: string, iteration: number, row?: NodeRun, model?: string): NodeRun =>
+    (cur = row ? store.transitionNodeRun(row.id, 'failed', 'running')
+      : store.transitionNodeRun(store.createNodeRun({ run_id: runId, node, iteration, model }).id, 'pending', 'running'));
+  const end = (status: 'completed' | 'failed', p: NodeRunPatch = {}) => { close(cur!, status, p); cur = undefined; };
+  /** One store transaction; `cur` is restored on rollback so the failing node stays identifiable. */
+  const atomic = <T>(fn: () => T): T => {
+    const saved = cur;
+    try { return store.atomic(fn); } catch (e) { cur = saved; throw e; }
+  };
+  return {
+    get cur() { return cur; },
+    set cur(v: NodeRun | undefined) { cur = v; },
+    halt, run, item, setItem, setRun, close, begin, end, atomic,
+    resume: () => { setItem('blocked', 'active'); setRun('paused', 'running'); }, // only called where item is active/blocked
+    /** Retro is part of terminalization: callers run it in the same transaction that makes the run terminal. */
+    writeRetro(iteration: number, findings: string[], notes = '') {
+      const rows = store.listNodeRuns(runId);
+      begin('retro', iteration);
+      const retro = computeRetro(run(), rows, findings);
+      retro.notes = notes;
+      store.recordRetro(retro);
+      end('completed');
+    },
+    async session(node: string, prompt: string, model: string, cwd: string) {
+      const o = await ctx.runSession(prompt, {
+        cwd, model, sessionDir: paths.sessionsDir,
+        timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
+        onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
+      });
+      // Persisted before any fallible post-session work: reported spend must survive a later throw or stop.
+      store.updateNodeRun(cur!.id, { cost_usd: cur!.cost_usd + o.costUsd, session_file: o.sessionFile });
+      store.updateRun(runId, { cost_usd: store.listNodeRuns(runId).reduce((s, n) => s + n.cost_usd, 0) });
+      halt();
+      return o;
+    },
+    /** Read-only session containment: if the tree is dirty or HEAD moved off `pre`, reset to it and clean. True if it reverted. */
+    contain(w: string, pre: string): boolean {
+      if (wt.isClean(w) && wt.headSha(w) === pre) return false;
+      git(w, ['reset', '--hard', pre]);
+      wt.resetHard(w);
+      return true;
+    },
+    openCostGate(s: { node: string; spent: number; cap: number }, recommendation: string) {
+      const i = item();
+      atomic(() => {
+        setItem('active', 'blocked');
+        store.openGate({
+          run_id: runId, node: s.node, kind: 'failure',
+          question: `${costGatePrefix(i.id)}${spent(s.spent)} (cap $${spent(s.cap)}). Continue?`, recommendation,
+        });
+        setRun('running', 'paused');
+      });
+    },
+    failureReject() {
+      setItem('blocked', 'cancelled');
+      setRun('paused', 'failed');
+    },
+  };
+}
+
+/**
+ * Drives one run until it is terminal or waiting on an open gate: read the rows, ask the pure `next`, execute.
+ * Steps `wait` and `open_*` end the drive; `done` ends it with nothing to do.
+ * Unexpected errors fail fast (D-41); `findings` feeds the failure retro.
+ */
+export async function drive<S extends { kind: string }>(ctx: ChangeContext, k: RunKit, o: {
+  next: (i: StepInput) => S;
+  exec: (s: S, r: Run, rows: NodeRun[], gates: Gate[]) => Promise<void>;
+  findings: (rows: NodeRun[]) => string[];
+}): Promise<void> {
+  const { store, config, runId } = ctx;
+  let step: S | undefined;
+  try {
+    for (;;) {
+      k.halt();
+      const r = k.run();
+      const rows = store.listNodeRuns(runId);
+      const gates = store.listRunGates(runId);
+      const itemRuns = store.listRuns({ item_id: r.item_id });
+      step = o.next({
+        run: r, nodeRuns: rows, gates, retro: store.getRetro(runId) !== undefined, config,
+        // Node costs are the source of truth; run.cost_usd is a derived total that may lag.
+        itemCost: itemRuns.flatMap((x) => store.listNodeRuns(x.id)).reduce((sum, n) => sum + n.cost_usd, 0),
+        costApprovals: itemRuns.flatMap((x) => store.listRunGates(x.id)).filter((g) => g.decision === 'approve' && isCostGate(g, r.item_id)).length,
+      });
+      if (step.kind === 'done') return;
+      await o.exec(step, r, rows, gates);
+      if (step.kind === 'wait' || step.kind.startsWith('open_')) return;
+    }
+  } catch (e) {
+    if (e === STOP || ctx.stopped()) return; // restart recovery handles a stop
+    const message = errorMessage(e);
+    let conflict = false;
+    try { conflict = e instanceof ConflictError; } catch { /* exotic throwable: not a conflict */ }
+    if (conflict) {
+      console.error(`factory: run ${runId} ${step?.kind}: ${message}`);
+      return;
+    }
+    console.error(`factory: run ${runId} ${step?.kind} failed: ${message}`);
+    // Fail fast: recovery is a new attempt (`factory start`), never an in-place retry.
+    try {
+      store.atomic(() => {
+        const cur = k.cur;
+        const node = cur?.node ?? step?.kind ?? 'unknown';
+        if (cur) { k.close(cur, 'failed', { output: JSON.stringify({ error: message }) }); k.cur = undefined; }
+        const from = k.run().status;
+        const live = from === 'running' || from === 'paused';
+        if (!live && store.getRetro(runId)) return; // terminal and retro recorded: nothing to fail
+        const rows = store.listNodeRuns(runId);
+        const retro = computeRetro(k.run(), rows, o.findings(rows));
+        retro.notes = `node ${node} errored: ${message}`;
+        store.recordRetro(retro);
+        if (!live) return; // e.g. cleanup after a committed outcome: the retro still records the error
+        const i = k.item();
+        if (i.status === 'active') store.transitionItem(i.id, 'active', 'ready');
+        k.setRun(from, 'failed'); // last: the dispatch slot is counted by 'running'
+      });
+    } catch (e2) {
+      console.error(`factory: run ${runId}: could not fail run: ${errorMessage(e2)}`);
+    }
+  }
+}

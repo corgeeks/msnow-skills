@@ -9,6 +9,8 @@ export interface ReviewerVars {
   item_id: number; title: string; body: string; spec: string; spec_path: string;
   test_cmd: string; diff: string; test_output: string; human_notes: string;
 }
+/** ancestors: rendered ancestor titles/bodies, root first; human_notes: closed gates' notes across all of the item's runs. */
+export interface PlannerVars { item_id: number; title: string; body: string; ancestors: string; human_notes: string }
 export interface Finding { severity: 'blocking' | 'advisory'; text: string }
 export interface Verdict { verdict: 'approve' | 'changes'; findings: Finding[] }
 export const NO_VERDICT_FINDING: Finding = { severity: 'blocking', text: 'reviewer returned no parseable verdict' };
@@ -18,6 +20,7 @@ export const asFinding = (f: string | Finding): Finding => typeof f === 'string'
 const load = (name: string) => readFileSync(new URL(`./prompts/${name}.md`, import.meta.url), 'utf8');
 const EXECUTOR = load('executor');
 const REVIEWER = load('reviewer');
+const PLANNER = load('planner');
 
 type Vars = Record<string, string | number | boolean>;
 
@@ -40,6 +43,7 @@ export function render(tpl: string, vars: Vars): string {
 }
 
 export const buildExecutorPrompt = (v: ExecutorVars): string => render(EXECUTOR, { ...v });
+export const buildPlannerPrompt = (v: PlannerVars): string => render(PLANNER, { ...v });
 export const buildReviewerPrompt = (v: ReviewerVars): string => render(REVIEWER, { ...v });
 
 export function parseVerdict(finalText: string): Verdict {
