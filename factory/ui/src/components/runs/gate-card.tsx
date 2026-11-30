@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { formatTime } from '@/lib/format';
+import { Markdown } from '@/components/markdown';
 import type { GateWithPr } from '@/lib/api';
 
 const DECISION = {
@@ -19,7 +20,7 @@ export function GateCard({ gate, context }: { gate: GateWithPr; context?: ReactN
         <CardTitle className="flex flex-wrap items-center gap-2">
           <span>Gate #{gate.id}</span>
           <Badge variant="outline" className={`border-transparent ${DECISION[label]}`}>{label}</Badge>
-          <span className="text-muted-foreground text-sm font-normal">{gate.kind} · {gate.node}</span>
+          <span className="text-muted-foreground text-sm font-normal">{gate.kind === 'plan' ? 'Plan' : gate.kind} · {gate.node}</span>
         </CardTitle>
         {context && <div className="text-muted-foreground text-sm">{context}</div>}
       </CardHeader>
@@ -30,7 +31,16 @@ export function GateCard({ gate, context }: { gate: GateWithPr; context?: ReactN
             <a href={gate.pr_url} target="_blank" rel="noreferrer" className="underline">{gate.pr_number === null ? gate.pr_url : `PR #${gate.pr_number}`}</a>
           </p>
         )}
-        {gate.recommendation && <p className="whitespace-pre-wrap"><span className="font-medium">Recommendation:</span> {gate.recommendation}</p>}
+        {gate.recommendation && (gate.kind === 'plan' ? (
+          <div className="space-y-1">
+            <p className="font-medium">Recommendation:</p>
+            <div role="region" aria-label="Plan recommendation" tabIndex={0} className="max-h-[60vh] overflow-y-auto rounded border p-3 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">
+              <Markdown text={gate.recommendation} />
+            </div>
+          </div>
+        ) : (
+          <p className="whitespace-pre-wrap"><span className="font-medium">Recommendation:</span> {gate.recommendation}</p>
+        ))}
         <p className="text-muted-foreground">
           Opened {formatTime(gate.opened_at)}
           {gate.closed_at !== null && <> · closed {formatTime(gate.closed_at)}</>}

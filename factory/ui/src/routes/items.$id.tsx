@@ -3,6 +3,7 @@ import { api, ApiError } from '@/lib/api';
 import { useResource } from '@/lib/events';
 import { formatCost, formatTime } from '@/lib/format';
 import { StatusBadge } from '@/components/status-badge';
+import { Badge } from '@/components/ui/badge';
 import { ItemList } from '@/components/items/item-list';
 import { Markdown } from '@/components/markdown';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -42,7 +43,7 @@ function Page() {
     <div className="space-y-6">
       <header className="space-y-2">
         <p className="text-sm text-muted-foreground">
-          #{item.id} · {item.type}
+          #{item.id} · {item.type} · <Badge variant="outline">{item.template}</Badge>
           {item.parent_id !== null && (
             <> · parent <Link to="/items/$id" params={{ id: String(item.parent_id) }} className={linkCls}>#{item.parent_id}</Link></>
           )}
