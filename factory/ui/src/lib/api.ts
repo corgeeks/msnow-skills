@@ -1,4 +1,5 @@
 import type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateWithPr, Activity, EventType, ItemStatus, RunStatus, NodeStatus } from '../../../src/shared/types.ts';
+export { isCostGate } from '../../../src/shared/types.ts';
 export type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateWithPr, Activity, EventType, ItemStatus, RunStatus, NodeStatus };
 
 export type Path<T> = string & { readonly __response: T }; // phantom: ties a URL to its response type

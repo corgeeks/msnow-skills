@@ -210,6 +210,8 @@ test('mutation guard: cross-origin 403, non-JSON 415, same-origin and Origin-les
   assert.deepEqual([plain.status, ((await plain.json()) as any).error.code], [415, 'unsupported_media_type']);
   assert.equal((await fetch(`${base}/api/items`, { method: 'POST', body: '{}' })).status, 415);
   assert.equal((await fetch(`${base}/api/items/1`, { method: 'DELETE' })).status, 415);
+  assert.equal((await fetch(`${base}/gates`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'x' })).status, 415); // guard runs before path dispatch
+  assert.equal((await fetch(`${base}/api/items`, { method: 'OPTIONS' })).status, 404); // only POST/PATCH/DELETE are guarded
   assert.equal(store.listItems({}).length, 0);
   assert.equal((await post({ ...json, origin: base })).status, 200);
   assert.equal((await post({ ...json, origin: base.replace('127.0.0.1', 'localhost') })).status, 200);

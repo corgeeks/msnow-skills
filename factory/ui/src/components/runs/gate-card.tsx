@@ -5,7 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { formatTime } from '@/lib/format';
 import { Markdown } from '@/components/markdown';
-import { decideGate, type GateWithPr } from '@/lib/api';
+import { decideGate, isCostGate, type GateWithPr } from '@/lib/api';
 
 const DECISION = {
   approve: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200',
@@ -19,7 +19,7 @@ function DecisionForm({ gate }: { gate: GateWithPr }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const [confirmReject, setConfirmReject] = useState(false);
-  const canOverride = gate.kind === 'failure' && (gate.node === 'review' || gate.node === 'test');
+  const canOverride = gate.kind === 'failure' && !isCostGate(gate) && (gate.node === 'review' || gate.node === 'test');
   const decide = async (decision: 'approve' | 'reject' | 'override') => {
     setPending(true);
     setError(undefined);

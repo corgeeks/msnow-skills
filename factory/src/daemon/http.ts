@@ -3,11 +3,10 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 import { MIGRATIONS } from './db.ts';
 import { git } from './git.ts';
-import { isCostGate } from './run-kit.ts';
 import { testedSha } from './template-change.ts';
 import { ConflictError, CycleError, NotFoundError, type Store } from './store.ts';
 import type { Bus } from './bus.ts';
-import { ITEM_STATUSES, TEMPLATES, TIERS, type FactoryEvent, type MainHealth } from '../shared/types.ts';
+import { ITEM_STATUSES, TEMPLATES, TIERS, isCostGate, type FactoryEvent, type MainHealth } from '../shared/types.ts';
 
 class BadRequest extends Error {}
 class TooLarge extends Error {}
@@ -94,7 +93,7 @@ function checkOverride(store: Store, root: string, gateId: number): void {
   const gate = store.getGate(gateId);
   if (gate.kind !== 'failure') bad('override applies to failure gates only');
   const run = store.getRun(gate.run_id);
-  if (isCostGate(gate, run.item_id)) bad('override does not apply to cost gates: there is no review judgment to override');
+  if (isCostGate(gate)) bad('override does not apply to cost gates: there is no review judgment to override');
   if (gate.node !== 'review' && gate.node !== 'test') bad(`override applies to review/test-budget gates only, not ${gate.node}`);
   const sha = testedSha(store.listNodeRuns(run.id));
   if (!sha) bad('override needs a passing latest test with a recorded head_sha');
@@ -247,8 +246,8 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     const url = new URL(req.url ?? '/', 'http://localhost');
     const method = req.method ?? 'GET';
     try {
+      if ((method === 'POST' || method === 'PATCH' || method === 'DELETE') && !guardMutation(req, res)) return;
       if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
-        if (method !== 'GET' && method !== 'HEAD' && !guardMutation(req, res)) return;
         for (const r of routes) {
           const m = r.method === method ? url.pathname.match(r.pattern) : null;
           if (m) return send(res, 200, await r.handler({ req, res, m, q: url.searchParams, body: () => readBody(req) }));
