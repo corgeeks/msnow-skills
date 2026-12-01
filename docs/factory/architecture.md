@@ -95,7 +95,7 @@ Source: `factory/src/daemon/db.ts` (`MIGRATIONS[0]`) and `factory/src/shared/typ
 
 **Item lifecycle:** `draft → ready` (import/add) → `queued` (`factory start`) → `active` (dispatched) → `done` on merge, `ready` on merge-gate reject (try again later), `blocked` while a failure or plan gate is open, `cancelled` on failure-gate reject. A `plan` item goes back to `ready` on plan-gate approve (now a container with `ready` children) or reject. Containers (items with children) are never dispatched; the engine rolls them up: all children `done|cancelled` → `done`; any child `active|queued|blocked` → `active`.
 
-**Opened and closed:** there is no opened column; `created_at` is the opened time. `closed_at` (migration v4) is set to now in the same `UPDATE` when `transitionItem` moves an item into `done` or `cancelled` (this covers engine roll-up and batch import with those statuses) and is set to NULL on any transition to another status. The v4 migration backfilled existing `done`/`cancelled` items from the latest `item.updated` event whose `data.status` was that status, else `updated_at`.
+**Opened and closed:** there is no opened column; `created_at` is the opened time. `closed_at` (migration v4, `work_items.closed_at TEXT`) is set to now in the same `UPDATE` when `transitionItem` moves an item into `done` or `cancelled` (this covers engine roll-up and batch import with those statuses; a `done`↔`cancelled` move re-stamps it) and is set to NULL on any transition to another status. A same-status write (`from` = `status`, e.g. `PATCH {"from":"done","status":"done"}`) keeps the existing `closed_at`. The v4 migration backfilled existing `done`/`cancelled` items from the latest `item.updated` event whose `data.status` equals the item's status and whose `data.from` differs (same-status events are skipped), else `updated_at`.
 
 **Drift from the original sketch, resolved in favour of the code:** `meta` is a key/value table, not `meta(schema_version)`; `node_runs` and `gates` have surrogate `id` keys; `work_items` gained `priority` and `runs` gained `pr_url`; the `queued` item status was added for explicit start; `events.seq` is `AUTOINCREMENT`.
 
@@ -534,8 +534,8 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 
 ### D-54 `closed_at` column; opened is `created_at`
 - Context: `updated_at` moves on every edit, so it cannot say when an item finished. Items had no close time.
-- Decision: `work_items.closed_at` (migration v4) is set by the status CAS when an item enters `done` or `cancelled`, and cleared on any other transition. No opened column: `created_at` is the opened time.
-- Consequences: Items closed without an `item.updated` event (batch import with a closed status, or pre-v4 rows with no matching event) use `updated_at`/insert time as their close time. Other timestamps are out of scope.
+- Decision: `work_items.closed_at` (migration v4) is set by the status CAS when an item moves into `done` or `cancelled`, and cleared on any other transition. A same-status write keeps it. No opened column: `created_at` is the opened time.
+- Consequences: Items closed without a matching `item.updated` event (batch import with a closed status, or pre-v4 rows with no such event) use `updated_at`/insert time as their close time. The backfill ignores same-status events (`from` = `status`), which are not closes. Other timestamps are out of scope.
 
 ## 9. Open risks and v1 backlog
 

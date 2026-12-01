@@ -196,7 +196,9 @@ export function createStore(db: DatabaseSync, bus: Bus) {
 
     transitionItem(id: number, from: ItemStatus, to: ItemStatus): WorkItem {
       return mutate(() => {
-        cas('work_items', id, from, to, `updated_at = ${NOW}, closed_at = ${to === 'done' || to === 'cancelled' ? NOW : 'NULL'}`);
+        // Same-status writes keep closed_at; a real transition sets it (done/cancelled) or clears it.
+        const closedAt = from === to ? 'closed_at' : (to === 'done' || to === 'cancelled') ? NOW : 'NULL';
+        cas('work_items', id, from, to, `updated_at = ${NOW}, closed_at = ${closedAt}`);
         emit('item.updated', { item_id: id }, { status: to, from });
         return getItem(id);
       });

@@ -86,16 +86,20 @@ test('v4 migration backfills closed_at for done and cancelled items from their c
       (1, 'done via event', 'done', 'c', 'u'),
       (2, 'cancelled, reopened, cancelled again', 'cancelled', 'c', 'u'),
       (3, 'done, no event', 'done', 'c', 'u3'),
-      (4, 'ready', 'ready', 'c', 'u4');
+      (4, 'ready', 'ready', 'c', 'u4'),
+      (5, 'done, only a same-status event', 'done', 'c', 'u5');
     INSERT INTO events (item_id, type, data, at) VALUES
       (1, 'item.updated', '{"status":"active","from":"ready"}', 'a1'),
       (1, 'item.updated', '{"status":"done","from":"active"}', 'd1'),
+      (1, 'item.updated', '{"status":"done","from":"done"}', 'd2'),
       (2, 'item.updated', '{"status":"cancelled","from":"active"}', 'x1'),
       (2, 'item.updated', '{"status":"ready","from":"cancelled"}', 'r2'),
-      (2, 'item.updated', '{"status":"cancelled","from":"ready"}', 'x2');`);
+      (2, 'item.updated', '{"status":"cancelled","from":"ready"}', 'x2'),
+      (5, 'item.updated', '{"status":"done","from":"done"}', 's5');`);
   old.close();
   const db = openDb(path);
   assert.deepEqual(db.prepare('SELECT id, closed_at FROM work_items ORDER BY id').all().map((r) => ({ ...r })), [
-    { id: 1, closed_at: 'd1' }, { id: 2, closed_at: 'x2' }, { id: 3, closed_at: 'u3' }, { id: 4, closed_at: null }]);
+    { id: 1, closed_at: 'd1' }, { id: 2, closed_at: 'x2' }, { id: 3, closed_at: 'u3' }, { id: 4, closed_at: null },
+    { id: 5, closed_at: 'u5' }]);
   db.close();
 });

@@ -127,6 +127,8 @@ test('container roll-up walks to the root', async (t) => {
   store.transitionItem(c2.id, 'active', 'cancelled');
   assert.equal(store.getItem(p.id).status, 'done');
   assert.equal(store.getItem(gp.id).status, 'done');
+  assert.notEqual(store.getItem(p.id).closed_at, null);
+  assert.notEqual(store.getItem(gp.id).closed_at, null);
   store.transitionItem(d2.id, 'active', 'blocked');
   assert.equal(store.getItem(q.id).status, 'active');
 });
