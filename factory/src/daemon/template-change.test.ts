@@ -189,7 +189,7 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null } 
     decide: (decision: 'approve' | 'reject', note?: string) => store.decideGate(store.listGates({ run_id: run.id, open: true })[0].id, decision, note),
   };
   f.ctx = {
-    runId: run.id, stopped: () => f.stop, store, bus, config, paths: { root: repos.root, sessionsDir: join(repos.dir, 'sessions') },
+    runId: run.id, stopped: () => f.stop, store, bus, config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions') },
     worktrees, forge, committer: { flush: async (reason) => { flushes.push(reason); } },
     runSession: (prompt: string, opts: SessionOptions) => {
       const role = opts.model === config.roles.executor.standard ? 'build' : 'review';
@@ -614,4 +614,41 @@ test('node spend from a prior run counts toward the item cap: the new run opens 
   assert.deepEqual(f.prompts.map((p) => p.role), ['build', 'review']);
   assert.equal(f.store.getItem(f.item.id).status, 'active');
   assert.equal(f.store.listGates({ run_id: r2.id, open: true })[0].kind, 'merge');
+});
+
+test('touches_factory: false when the factory package is outside the repo, true under its repo-relative path', async (t) => {
+  const outside = setup(t);
+  outside.ctx.paths.packageDir = join(outside.dir, 'elsewhere', 'factory');
+  await runChange(outside.ctx);
+  outside.decide('approve');
+  await runChange(outside.ctx);
+  assert.deepEqual(JSON.parse(outside.row('merge', 1)!.output!), { touches_factory: false });
+
+  // non-default, non-ASCII location: git's quoted display paths would hide it
+  const edit = (c: { role: 'build' | 'review'; n: number }) => c.role === 'build'
+    ? ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p tools/fábrica && echo ${c.n} > tools/fábrica/f${c.n}.txt`]
+    : defaultScript(c);
+  const inside = setup(t, { script: edit });
+  inside.ctx.paths.packageDir = join(inside.root, 'tools', 'fábrica');
+  await runChange(inside.ctx);
+  inside.decide('approve');
+  await runChange(inside.ctx);
+  assert.deepEqual(JSON.parse(inside.row('merge', 1)!.output!), { touches_factory: true });
+});
+
+test('touches_factory: leading-space package dir is detected; a diff elsewhere is not; package at the repo root sees the whole diff', async (t) => {
+  const editIn = (dir: string) => (c: { role: 'build' | 'review'; n: number }) => c.role === 'build'
+    ? ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p '${dir}' && echo ${c.n} > '${dir}'/f${c.n}.txt`]
+    : defaultScript(c);
+  const touches = async (changed: string, pkg: (root: string) => string) => {
+    const f = setup(t, { script: editIn(changed) });
+    f.ctx.paths.packageDir = pkg(f.root);
+    await runChange(f.ctx);
+    f.decide('approve');
+    await runChange(f.ctx);
+    return JSON.parse(f.row('merge', 1)!.output!).touches_factory;
+  };
+  assert.equal(await touches(' factory', (r) => join(r, ' factory')), true);
+  assert.equal(await touches('other', (r) => join(r, ' factory')), false);
+  assert.equal(await touches('anything', (r) => r), true);
 });

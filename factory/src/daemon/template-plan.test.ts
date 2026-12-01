@@ -111,7 +111,7 @@ function setup(t: TestContext, vars: (n: number) => string[]) {
     store.updateRun(run.id, { branch: wt.branch, worktree: wt.path });
     store.transitionRun(run.id, 'pending', 'running');
     const ctx: ChangeContext = {
-      runId: run.id, stopped: () => false, store, bus: createBus(), config, paths: { root: repos.root, sessionsDir: join(repos.dir, 'sessions') },
+      runId: run.id, stopped: () => false, store, bus: createBus(), config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions') },
       worktrees: wt_api, forge, committer: { flush: async () => {} },
       runSession: (prompt: string, opts: SessionOptions) => {
         assert.equal(opts.model, config.roles.executor.heavy);

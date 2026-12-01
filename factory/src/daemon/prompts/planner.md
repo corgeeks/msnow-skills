@@ -19,7 +19,7 @@ This item is part of a larger plan. Each ancestor's body is context; plan only t
 {{/human_notes}}
 ## Task
 
-1. Read docs/factory/architecture.md, then the code this item touches. Ground the plan in what exists.
+1. Read {{#architecture_doc}}{{architecture_doc}}, then {{/architecture_doc}}the code this item touches. Ground the plan in what exists.
 2. Propose children for **this item only, one level deep**. Do not plan grandchildren.
 3. Prefer few children, each the size of one pull request. Mark a child `plan` only when it is itself too broad for one PR; otherwise `change`.
 4. Each child body is a complete task spec that an executor can follow without this conversation. Use these sections:
