@@ -1,5 +1,4 @@
 import { useMemo } from 'react';
-import { useRouter } from '@tanstack/react-router';
 import { Handle, MarkerType, Position, ReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { STATUS_CARD, type FlowStatus } from '@/lib/status-colors';
@@ -31,7 +30,6 @@ function layout(nodes: FlowNode[], edges: FlowEdge[]): Map<string, { x: number; 
 type Data = Pick<FlowNode, 'label' | 'status' | 'sublabel' | 'href'>;
 
 function StepNode({ data }: NodeProps<Node<Data>>) {
-  const router = useRouter();
   const { label, status, sublabel, href } = data;
   const body = (
     <>
@@ -52,8 +50,7 @@ function StepNode({ data }: NodeProps<Node<Data>>) {
       {href ? (
         <a
           href={href}
-          onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); router.history.push(href); }}
-          className={cn(cls, 'hover:brightness-95 focus-visible:outline-2 focus-visible:outline-ring')}
+          className={cn(cls, 'pointer-events-auto hover:brightness-95 focus-visible:outline-2 focus-visible:outline-ring')}
           style={{ width: W, height: H }}
         >{body}</a>
       ) : (
@@ -86,7 +83,7 @@ export function FlowGraph({ nodes, edges }: { nodes: FlowNode[]; edges: FlowEdge
   return (
     <div className="h-64 w-full rounded-lg border">
       <ReactFlow
-        nodes={rfNodes} edges={rfEdges} nodeTypes={nodeTypes} fitView fitViewOptions={{ padding: 0.15, maxZoom: 1 }}
+        nodes={rfNodes} edges={rfEdges} nodeTypes={nodeTypes} fitView minZoom={0.1} fitViewOptions={{ padding: 0.15, maxZoom: 1 }}
         nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} nodesFocusable={false} edgesFocusable={false}
         zoomOnScroll={false} preventScrolling={false}
       />

@@ -32,9 +32,10 @@ function NotFound() {
 /** Template graph decorated with each node's latest run, iteration count, and open gate. */
 function workflowNodes(graph: NonNullable<ReturnType<typeof templateGraph>>, nodeRuns: NodeRun[], gates: Gate[]): FlowNode[] {
   return graph.nodes.map((n) => {
-    const latest = nodeRuns.findLast((r) => r.node === n.id);
+    const runs = nodeRuns.filter((r) => r.node === n.id);
+    const latest = runs.at(-1);
     const awaiting = gates.some((g) => g.node === n.id && g.closed_at === null);
-    const sub = [latest && latest.iteration > 1 ? `×${latest.iteration}` : '', awaiting ? 'awaiting decision' : ''].filter(Boolean).join(' · ');
+    const sub = [runs.length > 1 ? `×${runs.length}` : '', awaiting ? 'awaiting decision' : ''].filter(Boolean).join(' · ');
     return { ...n, status: awaiting ? 'awaiting' : latest?.status, sublabel: sub || undefined };
   });
 }

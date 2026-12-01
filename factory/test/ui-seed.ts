@@ -42,9 +42,15 @@ const { ids } = (await res.json()) as BatchResult;
 const now = () => new Date().toISOString();
 const pr = (n: number) => ({ pr_number: n, pr_url: `https://github.com/corgeeks/msnow-skills/pull/${n}` });
 
+// Seeded runs started 2 min ago; each node starts 1s after the previous one ended, so the trace waterfall has visible order.
+let cursor = 0;
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+
 function run(itemId: number, status: RunStatus, patch: Parameters<typeof store.updateRun>[1] = {}, template: Template = 'change') {
   const r = store.createRun({ item_id: itemId, template });
+  cursor = 120_000;
   store.transitionRun(r.id, 'pending', 'running');
+  patch = { ...patch, started_at: ago(cursor) };
   if (status !== 'running') {
     store.transitionRun(r.id, 'running', status);
     if (status !== 'paused') patch = { ...patch, ended_at: now() };
@@ -52,12 +58,15 @@ function run(itemId: number, status: RunStatus, patch: Parameters<typeof store.u
   if (Object.keys(patch).length) store.updateRun(r.id, patch);
   return r.id;
 }
-function node(runId: number, name: string, status: NodeStatus, iteration = 1, extra: { model?: string; cost_usd?: number } = {}) {
+function node(runId: number, name: string, status: NodeStatus, iteration = 1, extra: { model?: string; cost_usd?: number; secs?: number } = {}) {
   const n = store.createNodeRun({ run_id: runId, node: name, iteration, model: extra.model ?? null });
   store.transitionNodeRun(n.id, 'pending', 'running');
+  store.updateNodeRun(n.id, { started_at: ago(cursor) });
   if (status !== 'running') {
     store.transitionNodeRun(n.id, 'running', status);
-    store.updateNodeRun(n.id, { ended_at: now() });
+    cursor -= (extra.secs ?? 10) * 1000;
+    store.updateNodeRun(n.id, { ended_at: ago(cursor) });
+    cursor -= 1000;
   }
   if (extra.cost_usd) store.updateNodeRun(n.id, { cost_usd: extra.cost_usd });
 }
@@ -68,8 +77,8 @@ const g1 = store.openGate({ run_id: R1, node: 'merge_gate', kind: 'merge', quest
 store.decideGate(g1, 'approve', 'lgtm');
 
 const R2 = run(ids.t2, 'running', { ...pr(12), branch: `factory/${ids.t2}-1` });
-node(R2, 'build', 'completed', 1, { model: 'anthropic/claude-sonnet-5-5', cost_usd: 0.3 });
-node(R2, 'test', 'failed', 1);
+node(R2, 'build', 'completed', 1, { model: 'anthropic/claude-sonnet-5-5', cost_usd: 0.3, secs: 40 });
+node(R2, 'test', 'failed', 1, { secs: 20 });
 node(R2, 'build', 'running', 2);
 
 const R3 = run(ids.t4, 'paused', { branch: `factory/${ids.t4}-1` });

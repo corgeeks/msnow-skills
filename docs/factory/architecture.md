@@ -262,12 +262,12 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `lib/templates.ts` | Static workflow graphs per template, mirroring sections 5 and 5a; an unknown template has none. |
 | `lib/status-colors.ts` | Node status colors shared by the graph and the trace; `awaiting` (amber) marks a node with an open gate. |
 | `components/flow/flow-graph.tsx` | Read-only `@xyflow/react` DAG: own longest-path layered layout (back edges dashed, ignored by layout), optional per-node `href`. |
-| `components/runs/trace.tsx` | Run waterfall: one row per node run, bar offset/width relative to the run's start..end (or now); running rows tick each second. |
+| `components/runs/trace.tsx` | Run waterfall: one row per node run, bar offset/width relative to the run's start..end (or now), clamping rows outside it; running rows ignore `ended_at` and tick each second. |
 | `lib/utils.ts` | shadcn `cn` re-export. |
 | `routes/__root.tsx` | App shell: sidebar layout, tooltip provider. |
 | `routes/index.tsx` | Work-item tree with URL-held filters. |
 | `routes/items.$id.tsx` | Item detail: fields, template badge, deps, dependents, children, runs. |
-| `routes/runs.$id.tsx` | Run detail: header, workflow graph (latest node status, `×n` iterations, amber `awaiting decision` on a node with an open gate), trace, gates, live activity. |
+| `routes/runs.$id.tsx` | Run detail: header, workflow graph (latest node status, `×n` = number of node runs of that node, amber `awaiting decision` on a node with an open gate), trace, gates, live activity. |
 | `routes/gates.tsx` | Open and recently closed gates with selectable approve/reject commands. A `plan` gate's recommendation renders as scrollable markdown. |
 
 ## 8. Decision log
