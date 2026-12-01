@@ -189,7 +189,7 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null } 
     decide: (decision: 'approve' | 'reject', note?: string) => store.decideGate(store.listGates({ run_id: run.id, open: true })[0].id, decision, note),
   };
   f.ctx = {
-    runId: run.id, stopped: () => f.stop, store, bus, config, paths: { root: repos.root, sessionsDir: join(repos.dir, 'sessions') },
+    runId: run.id, stopped: () => f.stop, store, bus, config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions') },
     worktrees, forge, committer: { flush: async (reason) => { flushes.push(reason); } },
     runSession: (prompt: string, opts: SessionOptions) => {
       const role = opts.model === config.roles.executor.standard ? 'build' : 'review';
@@ -614,4 +614,20 @@ test('node spend from a prior run counts toward the item cap: the new run opens 
   assert.deepEqual(f.prompts.map((p) => p.role), ['build', 'review']);
   assert.equal(f.store.getItem(f.item.id).status, 'active');
   assert.equal(f.store.listGates({ run_id: r2.id, open: true })[0].kind, 'merge');
+});
+
+test('touches_factory: false when the factory package is outside the repo, true under its repo-relative path', async (t) => {
+  const outside = setup(t);
+  outside.ctx.paths.packageDir = join(outside.dir, 'elsewhere', 'factory');
+  await runChange(outside.ctx);
+  outside.decide('approve');
+  await runChange(outside.ctx);
+  assert.deepEqual(JSON.parse(outside.row('merge', 1)!.output!), { touches_factory: false });
+
+  const inside = setup(t);
+  inside.ctx.paths.packageDir = join(inside.root, 'factory');
+  await runChange(inside.ctx);
+  inside.decide('approve');
+  await runChange(inside.ctx);
+  assert.deepEqual(JSON.parse(inside.row('merge', 1)!.output!), { touches_factory: true });
 });

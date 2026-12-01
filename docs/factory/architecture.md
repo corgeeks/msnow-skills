@@ -39,7 +39,7 @@ flowchart LR
 
 | Process | What it is |
 |---------|-----------|
-| `factory daemon` | One Node process per repo (`npm run daemon --prefix factory` or `factory daemon`). Binding `127.0.0.1:<port>` (default 7317) **is** the single-instance lock; there is no pidfile. Serves `/api/*` JSON, `/events` SSE, and `factory/ui/dist` with SPA fallback. The only process that opens the live DB. |
+| `factory daemon` | One Node process per target repo (`npm run daemon --prefix factory` or `factory daemon`, run from the target repo; the factory package may live in that repo or elsewhere, D-54). Binding `127.0.0.1:<port>` (default 7317) **is** the single-instance lock; there is no pidfile. Serves `/api/*` JSON, `/events` SSE, and the factory package's `ui/dist` (resolved from the package, not the repo root) with SPA fallback. The only process that opens the live DB. |
 | `factory` CLI | Thin HTTP client: `daemon`, `status`, `show`, `add`, `import`, `start`, `approve`, `reject`. Never touches the DB or git. Exit codes: 1 API or import error, 2 daemon unreachable, 64 usage. |
 | UI | Vite + React SPA in `factory/ui`. Reads REST snapshots, then follows one shared `EventSource('/events')`. Read-only: no mutating requests. |
 | omp sessions | `omp --mode rpc` children of the daemon, one per build, review, or plan node, in the item's worktree. Spawned `detached` so a process-group kill reaches grandchildren. |
@@ -57,7 +57,7 @@ flowchart LR
 | Path | Tracked? | Owner | Purpose |
 |------|----------|-------|---------|
 | `.factory/factory.db` | committed | daemon (via snapshot) | Source of truth, shared by clones |
-| `.factory/config.json` | committed | human | Port, role→model map, caps, loop limits, state-commit settings, default test command |
+| `.factory/config.json` | committed | human | Port, role→model map, caps, loop limits, state-commit settings, default test command, architecture doc path |
 | `.factory/main/` | gitignored | daemon | Worktree at **detached HEAD = `origin/main`**. Your checkout already has `main` checked out, and a branch can be checked out in only one worktree. Pushes go out as `git push origin HEAD:main`. |
 | `.factory/live/` | gitignored | daemon | Live WAL DB (`factory.db`, `-wal`, `-shm`) |
 | `.factory/worktrees/<item>-<attempt>/` | gitignored | executor | `git worktree add --lock -b factory/<item>-<attempt> <path> <base>`, where `base` is the SHA that passed the main-health check (D-46), never a moving `origin/main` |
@@ -140,6 +140,7 @@ flowchart LR
 | `loop.maxBuildAttempts` | 3 | Counts only iterations where build or test failed. |
 | `loop.maxReviewRounds` | 2 | Counts only `changes` verdicts. |
 | `loop.maxParallel` | 2 | Max runs in `running` state. |
+| `architectureDoc` | `docs/factory/architecture.md` | Repo-relative path the executor, reviewer and planner prompts point at (`{{#architecture_doc}}` sections). A non-empty string or `null`; `null` omits those sentences (the planner's step 1 becomes "Read the code this item touches"). |
 
 **Gates.** A `failure` gate opens on the node that exhausted its budget (item → `blocked`, run → `paused`). Approve raises that limit by one more full budget (limit × (1 + approvals)); counters are never reset. Reject → item `cancelled`, run `failed`, then retro. A `merge` gate approve → merge → item `done`, run `completed`, and retro in one transaction, then the state commit, then remote branch deletion, then worktree + local branch removal. Reject → close the PR with the note, then one transaction: run `cancelled`, item back to `ready`, retro; only afterwards remote branch deletion, then worktree + local branch removal. Cleanup steps each re-check for a stop first. Gates are decided via `factory approve|reject|override <gate> [--note]` (`POST /api/gates/:id/decision`); `gate.closed` relaunches the paused run.
 
@@ -161,7 +162,7 @@ Spend and cap are compared rounded to whole micro-dollars (`Math.round(usd × 1e
 
 **Main-health install.** The check's `npm ci` writes only `.factory/main/factory/node_modules`, which is gitignored. With the current manifest and lockfile the install leaves tracked files unchanged, and the state commit's `clean -fd` (no `-x`) keeps the ignored `node_modules`. `npm ci` runs only when the default command executes for a newly tested SHA; cached results (same SHA, `factory.db`-only changes) run no `npm ci`.
 
-**Self-modification.** If a merged diff touches `factory/`, the merge output records `touches_factory: true`, and the retro writes the hint `daemon code changed on main — restart the daemon to pick it up` to `notes` and the log. The daemon does not restart itself; restart it by hand after pulling.
+**Self-modification.** If a merged diff touches the factory package (its directory relative to the repo root; always false when the package is outside the repo, D-54), the merge output records `touches_factory: true`, and the retro writes the hint `daemon code changed on main — restart the daemon to pick it up` to `notes` and the log. The daemon does not restart itself; restart it by hand after pulling.
 
 **Shared run kit** (`run-kit.ts`): both templates use `runKit(ctx)` (node-run begin/end with the failing node tracked as `cur`, CAS status setters, one-transaction `atomic`, the session runner that persists spend first, reviewer-style `contain`, the cost gate, retro writing) and `drive()`, the re-entrant loop (read rows → pure `nextStep` → execute; returns on `wait`/`open_*`) with the fail-fast handler above.
 
@@ -223,7 +224,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | File | Owns |
 |------|------|
 | `main.ts` | Entrypoint: wiring, startup order, shutdown hook order. |
-| `paths.ts` | Resolves repo root (`git rev-parse --show-toplevel`) and every `.factory/` path. |
+| `paths.ts` | Resolves repo root (`git rev-parse --show-toplevel`) and every `.factory/` path. `uiDir` and `packageDir` come from the factory package's own location, not the repo root. |
 | `lifecycle.ts` | Port-bind instance lock, shutdown hook registry with shared grace deadline, signal handlers. |
 | `db.ts` | Schema migrations, `openDb`, `tx` (savepoint nesting), `snapshot` (`VACUUM INTO`). |
 | `store.ts` | Typed data access: CAS transitions, cycle-checked deps, dispatch query, batch import, one event per mutation after commit. |
@@ -529,6 +530,11 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 - Context: #68: one heavy (opus) session cost $4.00 against the single $2 `caps.itemCostUsd`, so the gate opened before review; spend ($4.0009) already exceeded cap × 2, so approving opened a second gate immediately. `caps.sessionCostUsd` ($5) above the item cap made every heavy item gate before review.
 - Decision: `caps.itemCostUsd` is a map `{heavy: 8, standard: 3, light: 1}` that replaces the number; the gate uses the item's tier (null → standard). The effective cap is `spend at the latest approved cost gate + tier cap` (no approval: the tier cap). The spend at a gate is parsed from its question (`has spent $<x> (cap`), which already carries it exactly (whole micro-dollars), so no schema change. Comparison is in whole micro-dollars and the tier cap counts as at least 1 micro-dollar, so an accepted sub-micro-dollar cap (e.g. `1e-7`) still gives strictly positive headroom: approval always lets one more session start instead of reopening the gate on the same rounded spend.
 - Consequences: An approval always lets the next session start, whatever the overshoot; it stops being a fixed multiple of the cap. The question wording is now load-bearing (`costGateSpend` throws on an unreadable one). A tier cap below $0.000001 behaves as $0.000001. Per-session caps by tier remain out of scope.
+
+### D-54 The daemon runs against any git repo
+- Context: #76: the factory assumed its target repo contained `factory/` and `skills/`.
+- Decision: The daemon can run against any git repo; the factory package location is independent of the target repo. `uiDir` resolves from the package (`ui/dist`), `touches_factory` uses the package dir relative to the repo root (false when outside), and the architecture doc path is the `architectureDoc` config key (default `docs/factory/architecture.md`, `null` to omit). `factory import` still reads the prd skill from the factory checkout.
+- Consequences: `defaultTestCmd` still assumes `--prefix factory`; a target repo without it must set its own. No `factory init`.
 
 ## 9. Open risks and v1 backlog
 

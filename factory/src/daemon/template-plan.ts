@@ -128,7 +128,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
           id = a.parent_id;
         }
         const prompt = buildPlannerPrompt({
-          item_id: i.id, title: i.title, body: i.body, ancestors: ancestors.join('\n\n'), human_notes: humanNotes(store.listItemGates(i.id)),
+          item_id: i.id, title: i.title, body: i.body, ancestors: ancestors.join('\n\n'), human_notes: humanNotes(store.listItemGates(i.id)), architecture_doc: config.architectureDoc,
         });
         const o = await k.session('plan', prompt, model, w);
         if (k.contain(w, pre)) reverted = true;
