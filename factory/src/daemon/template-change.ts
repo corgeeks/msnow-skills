@@ -243,8 +243,13 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         const pre = s.row ? parse(s.row.output).pre_sha ?? parse(build.output).head_sha ?? wt.headSha(w) : wt.headSha(w);
         store.updateNodeRun(k.cur!.id, { output: JSON.stringify({ pre_sha: pre }) });
         let reverted = s.row ? k.contain(w, pre) : false;
+        // The latest earlier review (by iteration, so a re-run row still finds it) gives the reviewer memory of its previous round.
+        const earlier = rows.findLast((n) => n.node === 'review' && n.status === 'completed' && n.iteration < s.iteration);
+        const since = earlier ? parse(earlier.output).pre_sha : undefined;
         const prompt = buildReviewerPrompt({
           ...common(i, w), diff: git(w, ['diff', 'origin/main...HEAD']), test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(gates),
+          previous_findings: since ? findingsOf(earlier!.output).map((f, n) => `${n + 1}. [${f.severity}] ${f.text}`).join('\n') : '',
+          rework_diff: since ? git(w, ['diff', `${since}..HEAD`]) : '',
         });
         const o = await session('review', prompt, model, w);
         const v: Verdict = o.status === 'completed' ? parseVerdict(o.finalText) : { verdict: 'changes', findings: [{ severity: 'blocking', text: `reviewer session ${o.status}` }] };

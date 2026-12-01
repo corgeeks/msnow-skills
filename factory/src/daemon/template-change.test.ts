@@ -340,6 +340,19 @@ test('advisories from a round that triggered rework still reach the PR', async (
   assert.ok((f.calls.find((c) => c[0] === 'commentPr')![2] as string).includes('- harden x'));
 });
 
+test('later review rounds get the previous findings and only the rework diff', async (t) => {
+  const r1 = '```json\n{"verdict":"changes","findings":[{"severity":"blocking","text":"fix a"},{"severity":"advisory","text":"harden x"}]}\n```';
+  const f = setup(t, { script: (c) => c.role === 'review' && c.n === 1 ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${r1}`] : defaultScript(c) });
+  await runChange(f.ctx);
+  const [p1, p2] = f.prompts.filter((p) => p.role === 'review').map((p) => p.prompt);
+  assert.ok(!p1.includes('Previous review round'));
+  assert.ok(p2.includes('## Previous review round\n\n1. [blocking] fix a\n2. [advisory] harden x\n'));
+  const rework = p2.slice(p2.indexOf('## Changes since that review'), p2.indexOf('## Diff ('));
+  assert.ok(rework.includes('factory/f2.txt'));
+  assert.ok(!rework.includes('factory/f1.txt'));
+  assert.ok(p2.slice(p2.indexOf('## Diff (')).includes('factory/f1.txt')); // the full diff stays as context
+});
+
 test('a conflict (item cancelled externally) returns without further writes', async (t) => {
   const f = setup(t, { script: () => { throw new Error('no session expected'); } });
   for (let i = 1; i <= 3; i++) {

@@ -17,6 +17,25 @@ Spec file: `{{spec_path}}`
 
 {{human_notes}}
 {{/human_notes}}
+{{#previous_findings}}
+## Previous review round
+
+{{previous_findings}}
+
+## Changes since that review
+
+```diff
+{{rework_diff}}
+```
+
+Rules for this round:
+
+- (a) Check each previous `blocking` finding against the current code and the human notes. If one is unresolved, raise it again as `blocking` and cite its number.
+- (b) A new `blocking` finding is allowed only for a defect introduced by the changes since that review (a regression), or for an unmet instruction in the human notes.
+- (c) Report anything else you newly notice as `advisory`, even if it would have been `blocking` in the first round.
+- (d) A previous `advisory` finding stays `advisory`.
+
+{{/previous_findings}}
 ## Diff (`origin/main...HEAD`)
 
 ```diff
