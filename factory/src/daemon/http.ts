@@ -233,7 +233,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
   function serveArtifact(res: http.ServerResponse, id: number): void {
     const a = store.getArtifact(id);
     const blobs = join(artifactsDir, 'blobs');
-    const data = /^[0-9a-f]{64}$/.test(a.sha256) && !symlinked(blobs) ? readBlob(join(blobs, a.sha256)) : undefined; // a symlinked blobs dir would serve files from outside the store
+    const data = /^[0-9a-f]{64}$/.test(a.sha256) && !symlinked(artifactsDir, blobs) ? readBlob(join(blobs, a.sha256)) : undefined; // a symlinked store root or blobs dir would serve files from outside the store
     if (!data) return sendErr(res, 404, 'not_found', 'artifact not on this clone');
     res.writeHead(200, {
       'Content-Type': a.mime,

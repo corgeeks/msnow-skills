@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -357,6 +357,19 @@ test('artifacts: a symlinked blobs dir is a 404, not a read of its target', asyn
   writeFileSync(join(dir, 'outside', 'a'.repeat(64)), 'secret');
   mkdirSync(join(dir, 'artifacts'), { recursive: true });
   symlinkSync(join(dir, 'outside'), join(dir, 'artifacts', 'blobs'));
+  const gate = store.openGate({ run_id: run.id, node: 'n', kind: 'k', question: 'q?', artifacts: [{ name: 'x.png', mime: 'image/png', size: 6, sha256: 'a'.repeat(64) }] });
+  const [a] = store.listGates({ run_id: run.id }).find((g) => g.id === gate.id)!.artifacts;
+  const r = await call('GET', `/api/artifacts/${a.id}`);
+  assert.deepEqual([r.status, r.json.error.message], [404, 'artifact not on this clone']);
+});
+
+test('artifacts: a symlinked store root is a 404, not a read of its target', async (t) => {
+  const { store, call, dir } = await setup(t);
+  const run = store.createRun({ item_id: store.createItem({ title: 'g' }).id, template: 't' });
+  mkdirSync(join(dir, 'outside', 'blobs'), { recursive: true });
+  writeFileSync(join(dir, 'outside', 'blobs', 'a'.repeat(64)), 'secret');
+  rmSync(join(dir, 'artifacts'), { recursive: true, force: true });
+  symlinkSync(join(dir, 'outside'), join(dir, 'artifacts'));
   const gate = store.openGate({ run_id: run.id, node: 'n', kind: 'k', question: 'q?', artifacts: [{ name: 'x.png', mime: 'image/png', size: 6, sha256: 'a'.repeat(64) }] });
   const [a] = store.listGates({ run_id: run.id }).find((g) => g.id === gate.id)!.artifacts;
   const r = await call('GET', `/api/artifacts/${a.id}`);

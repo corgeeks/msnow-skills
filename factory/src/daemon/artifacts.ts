@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
 
@@ -39,30 +39,34 @@ function readRegular(path: string, limit: number): Buffer | undefined {
   } finally { closeSync(fd); }
 }
 
-/** Replaces `stagingDir/name` with `data` by rename, never opening the existing entry (a symlink or hard link the agent left there is unlinked, not written through; a directory is removed). */
+/** Replaces `stagingDir/name` with `data` by rename, never opening or deleting the existing entry: a symlink or hard link the agent left there is replaced (not written through), and a directory is moved aside to a dot-name (kept, never recursively deleted; ingest reports it as skipped). */
 export function publish(stagingDir: string, name: string, data: Buffer): void {
-  const tmp = join(stagingDir, `.${name}.tmp`); // starts with "." so it can never be ingested
-  rmSync(tmp, { recursive: true, force: true });
+  const tmp = join(stagingDir, `.${name}.${randomBytes(6).toString('hex')}.tmp`); // starts with "." so it can never be ingested; exclusive create below
+  const dest = join(stagingDir, name);
   writeFileSync(tmp, data, { flag: 'wx' });
-  rmSync(join(stagingDir, name), { recursive: true, force: true });
-  renameSync(tmp, join(stagingDir, name));
+  try {
+    if (lstatSync(dest, { throwIfNoEntry: false })?.isDirectory()) renameSync(dest, `${tmp}.dir`);
+    renameSync(tmp, dest);
+  } catch (e) { rmSync(tmp, { force: true }); throw e; }
 }
 
-/** Writes `data` to `blobsDir/<sha256>` unless a regular file is already there; anything else at that path (directory, symlink) is replaced. */
+/** Writes `data` to `blobsDir/<sha256>` unless a regular file is already there; anything else at that path (directory, symlink) is replaced. The temp file is created exclusively and removed if publication fails. */
 function storeBlob(blobsDir: string, sha256: string, data: Buffer): void {
   const blob = join(blobsDir, sha256);
   if (lstatSync(blob, { throwIfNoEntry: false })?.isFile()) return;
   mkdirSync(blobsDir, { recursive: true });
-  const tmp = `${blob}.${process.pid}.tmp`;
-  writeFileSync(tmp, data);
-  rmSync(blob, { recursive: true, force: true });
-  renameSync(tmp, blob);
+  const tmp = `${blob}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    writeFileSync(tmp, data, { flag: 'wx' });
+    rmSync(blob, { recursive: true, force: true });
+    renameSync(tmp, blob);
+  } catch (e) { rmSync(tmp, { force: true }); throw e; }
 }
 
-/** The first of `paths` that is a symlink. Store directories (`runs`, `blobs`) must be real: a write or recursive delete through a link would leave the store. */
+/** The first of `paths` that is a symlink. The store root and its directories (`runs`, `blobs`) must be real: a write or recursive delete through a link would leave the store. */
 export const symlinked = (...paths: string[]): string | undefined => paths.find((p) => lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink());
 
-/** Copies the staging dir's top-level regular files with an allowed name, type and size into `blobsDir/<sha256>`. `first` is ingested before the rest so a generated file always gets a slot. A missing staging dir yields nothing; a symlinked staging dir, `runs` or `blobs` dir is refused; an unreadable staging dir is reported as skipped. */
+/** Copies the staging dir's top-level regular files with an allowed name, type and size into `blobsDir/<sha256>`. `first` is ingested before the rest so a generated file always gets a slot. A missing staging dir yields nothing; a symlinked staging dir, store root, `runs` or `blobs` dir is refused; an unreadable staging dir is reported as skipped. */
 export function ingest(stagingDir: string, blobsDir: string, first?: string): Ingested {
   const out: Ingested = { files: [], skipped: [] };
   let names: string[];
@@ -70,7 +74,7 @@ export function ingest(stagingDir: string, blobsDir: string, first?: string): In
     const dir = lstatSync(stagingDir, { throwIfNoEntry: false });
     if (!dir) return out;
     if (!dir.isDirectory()) { out.skipped.push({ name: '(staging dir)', reason: 'not a directory' }); return out; }
-    const link = symlinked(dirname(stagingDir), blobsDir);
+    const link = symlinked(dirname(dirname(stagingDir)), dirname(stagingDir), dirname(blobsDir), blobsDir);
     if (link) { out.skipped.push({ name: basename(link), reason: 'symlinked store directory' }); return out; }
     names = readdirSync(stagingDir).sort();
   } catch (e) {

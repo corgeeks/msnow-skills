@@ -284,7 +284,8 @@ const symlinkedRuns = (t: TestContext) => {
     return join(outside, String(runId));
   };
   const link = () => { mkdirSync(join(f.repos.dir, 'artifacts'), { recursive: true }); symlinkSync(outside, runs); };
-  return { f, runs, keep, link };
+  const linkRoot = () => { rmSync(join(f.repos.dir, 'artifacts'), { recursive: true, force: true }); symlinkSync(join(f.repos.dir, 'outside-root'), join(f.repos.dir, 'artifacts')); };
+  return { f, runs, keep, link, linkRoot };
 };
 
 test('a symlinked runs dir is refused when staging; outside targets are untouched', async (t) => {
@@ -308,4 +309,17 @@ test('cleanup never deletes through a symlinked runs dir', async (t) => {
   await a.run();
   assert.equal(f.store.getRun(a.runId).status, 'completed');
   assert.deepEqual(readdirSync(kept), ['keep.txt']);
+});
+
+test('a symlinked store root is refused when staging and when cleaning up; outside targets are untouched', async (t) => {
+  const { f, linkRoot } = symlinkedRuns(t);
+  const out = join(f.repos.dir, 'outside-root');
+  mkdirSync(out);
+  linkRoot();
+  const a = f.start(1);
+  mkdirSync(join(out, 'runs', String(a.runId)), { recursive: true });
+  writeFileSync(join(out, 'runs', String(a.runId), 'keep.txt'), 'keep');
+  await a.run();
+  assert.equal(f.store.getRun(a.runId).status, 'failed');
+  assert.deepEqual(readdirSync(join(out, 'runs', String(a.runId))), ['keep.txt']);
 });

@@ -121,7 +121,7 @@ test('`first` is ingested ahead of the caps: it fits even when 50 files sort bef
   assert.deepEqual(b.skipped, [{ name: 'a4.mp4', reason: 'over 100 MiB total' }]);
 });
 
-test('publish replaces a symlink, hard link or directory by rename; targets stay untouched', (t) => {
+test('publish replaces a symlink or hard link by rename and moves a directory aside; nothing is written through or deleted', (t) => {
   const d = dirs(t);
   const target = join(d.root, 'target.txt');
   writeFileSync(target, 'original');
@@ -129,9 +129,18 @@ test('publish replaces a symlink, hard link or directory by rename; targets stay
   linkSync(target, join(d.staging, 'b.diff'));
   mkdirSync(join(d.staging, 'c.diff'));
   writeFileSync(join(d.staging, 'c.diff', 'x'), 'x');
+  // a directory squatting on the old fixed temp name must not matter either
+  mkdirSync(join(d.staging, '.c.diff.tmp'));
+  writeFileSync(join(d.staging, '.c.diff.tmp', 'y'), 'y');
   for (const n of ['a.diff', 'b.diff', 'c.diff']) publish(d.staging, n, Buffer.from('new'));
   assert.equal(readFileSync(target, 'utf8'), 'original');
-  assert.deepEqual(readdirSync(d.staging).sort(), ['a.diff', 'b.diff', 'c.diff']);
+  const left = readdirSync(d.staging).sort();
+  assert.deepEqual(left.filter((n) => !n.startsWith('.')), ['a.diff', 'b.diff', 'c.diff']);
+  assert.ok(lstatSync(join(d.staging, 'c.diff')).isFile());
+  const moved = left.find((n) => /^\.c\.diff\.[0-9a-f]+\.tmp\.dir$/.test(n))!;
+  assert.equal(readFileSync(join(d.staging, moved, 'x'), 'utf8'), 'x');
+  assert.equal(readFileSync(join(d.staging, '.c.diff.tmp', 'y'), 'utf8'), 'y');
+  assert.equal(left.filter((n) => n.endsWith('.tmp') && n !== '.c.diff.tmp').length, 0);
   assert.deepEqual(ingest(d.staging, d.blobs).files.map((f) => [f.name, f.size]), [['a.diff', 3], ['b.diff', 3], ['c.diff', 3]]);
 });
 
@@ -181,6 +190,17 @@ test('a symlinked runs or blobs dir is refused; outside targets are untouched', 
   symlinkSync(real, join(d.root, 'runs'));
   assert.deepEqual(ingest(join(d.root, 'runs', '1'), join(d.root, 'blobs2')), { files: [], skipped: [{ name: 'runs', reason: 'symlinked store directory' }] });
   assert.equal(existsSync(join(d.root, 'blobs2')), false);
+});
+
+test('a symlinked store root is refused; outside targets are untouched', (t) => {
+  const d = dirs(t);
+  const outside = join(d.root, 'outside');
+  mkdirSync(join(outside, 'runs', '1'), { recursive: true });
+  writeFileSync(join(outside, 'runs', '1', 'a.txt'), 'a');
+  const store = join(d.root, 'store');
+  symlinkSync(outside, store);
+  assert.deepEqual(ingest(join(store, 'runs', '1'), join(store, 'blobs')), { files: [], skipped: [{ name: 'store', reason: 'symlinked store directory' }] });
+  assert.deepEqual(readdirSync(outside), ['runs']);
 });
 
 test('a staging dir that cannot be listed is reported, not thrown; one that vanished yields nothing', { skip: process.getuid?.() === 0 }, (t) => {
