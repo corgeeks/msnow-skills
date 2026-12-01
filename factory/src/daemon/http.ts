@@ -75,6 +75,20 @@ function send(res: http.ServerResponse, status: number, v: unknown): void {
 const sendErr = (res: http.ServerResponse, status: number, code: string, message: string) =>
   send(res, status, { error: { code, message } });
 
+/** Mutation guard: JSON-only (a cross-site <form> cannot send it) and same-origin when a browser sends Origin (the CLI sends none). */
+function guardMutation(req: http.IncomingMessage, res: http.ServerResponse): boolean {
+  const origin = req.headers.origin, port = req.socket.localPort;
+  if (origin !== undefined && origin !== `http://127.0.0.1:${port}` && origin !== `http://localhost:${port}`) {
+    sendErr(res, 403, 'forbidden_origin', `origin ${origin} is not this daemon`);
+    return false;
+  }
+  if (req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+    sendErr(res, 415, 'unsupported_media_type', 'Content-Type must be application/json');
+    return false;
+  }
+  return true;
+}
+
 /** Override is allowed only on review/test-budget gates, and only if the run's latest test passed on exactly the commit the run branch points at. */
 function checkOverride(store: Store, root: string, gateId: number): void {
   const gate = store.getGate(gateId);
@@ -234,6 +248,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     const method = req.method ?? 'GET';
     try {
       if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+        if (method !== 'GET' && method !== 'HEAD' && !guardMutation(req, res)) return;
         for (const r of routes) {
           const m = r.method === method ? url.pathname.match(r.pattern) : null;
           if (m) return send(res, 200, await r.handler({ req, res, m, q: url.searchParams, body: () => readBody(req) }));

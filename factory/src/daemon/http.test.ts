@@ -24,7 +24,7 @@ async function setup(t: { after: (fn: () => unknown) => void }, withIndex = true
   t.after(() => { server.closeAllConnections(); server.close(); });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const call = async (method: string, path: string, body?: unknown) => {
-    const res = await fetch(base + path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+    const res = await fetch(base + path, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: res.status, json: await res.json() as any };
   };
   return { store, bus, base, call, dir };
@@ -197,4 +197,23 @@ test('an unknown template is a 400 on POST, batch and PATCH; a known one is stor
   const p = await call('PATCH', `/api/items/${a.json.id}`, { template: 'nope' });
   assert.deepEqual([p.status, p.json.error.code], [400, 'bad_request']);
   assert.equal((await call('PATCH', `/api/items/${a.json.id}`, { template: 'change' })).json.template, 'change');
+});
+
+test('mutation guard: cross-origin 403, non-JSON 415, same-origin and Origin-less JSON pass', async (t) => {
+  const { base, store } = await setup(t);
+  const post = (headers: Record<string, string>) => fetch(`${base}/api/items`, { method: 'POST', headers, body: JSON.stringify({ title: 'x' }) });
+  const json = { 'content-type': 'application/json' };
+  const evil = await post({ ...json, origin: 'http://evil.example' });
+  assert.deepEqual([evil.status, ((await evil.json()) as any).error.code], [403, 'forbidden_origin']);
+  assert.equal((await post({ ...json, origin: 'http://127.0.0.1:1' })).status, 403); // right host, wrong port
+  const plain = await post({ 'content-type': 'text/plain' });
+  assert.deepEqual([plain.status, ((await plain.json()) as any).error.code], [415, 'unsupported_media_type']);
+  assert.equal((await fetch(`${base}/api/items`, { method: 'POST', body: '{}' })).status, 415);
+  assert.equal((await fetch(`${base}/api/items/1`, { method: 'DELETE' })).status, 415);
+  assert.equal(store.listItems({}).length, 0);
+  assert.equal((await post({ ...json, origin: base })).status, 200);
+  assert.equal((await post({ ...json, origin: base.replace('127.0.0.1', 'localhost') })).status, 200);
+  assert.equal((await post({ 'content-type': 'application/json; charset=utf-8' })).status, 200);
+  assert.equal((await post(json)).status, 200);
+  assert.equal(store.listItems({}).length, 4);
 });
