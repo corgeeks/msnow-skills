@@ -20,7 +20,13 @@ test('executor: no conditional sections when empty', () => {
 test('executor: architecture doc sync rule', () => {
   const out = buildExecutorPrompt(exec);
   assert.ok(out.includes('If your change alters behavior, interfaces, data model, or decisions described in docs/factory/architecture.md, update the relevant section in the same change.'));
-  assert.ok(out.includes('Add a new decision-log entry (D-NN) when you make a design decision.'));
+  assert.ok(out.includes('Add a new decision-log entry named `D-7` when you make a design decision; if you make several, use `D-7a`, `D-7b`, and so on.'));
+});
+
+test('executor: decision-log id is the item id', () => {
+  const out = buildExecutorPrompt({ ...exec, item_id: 101 });
+  assert.ok(out.includes('named `D-101`'));
+  assert.ok(!out.includes('D-NN'));
 });
 
 test('executor: resume and failure sections', () => {

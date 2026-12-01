@@ -268,6 +268,8 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 
 ## 8. Decision log
 
+Decision-log entries are named after the work item that makes them: `D-<item id>`, or `D-<item id>a`, `D-<item id>b` when one item makes several. Existing entries D-01…D-55 keep their numbers.
+
 ### D-01 Build, don't adopt Archon
 - Context: Archon has DAG workflows, SQLite, worktrees, GitHub flow.
 - Decision: Build our own; Archon (and ai-software-factory) are idea references only.
@@ -483,7 +485,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 
 ### D-44 Executor and reviewer keep this doc in sync
 - Context: The executor changed prompt behavior described here without updating the doc, which cost a review round (#52, gate 8).
-- Decision: `prompts/executor.md` requires a change that alters behavior, interfaces, data model, or decisions in this doc to update the relevant section in the same change, plus a D-NN entry for any design decision. `prompts/reviewer.md` flags changes that make this doc inaccurate.
+- Decision: `prompts/executor.md` requires a change that alters behavior, interfaces, data model, or decisions in this doc to update the relevant section in the same change, plus a decision-log entry named `D-<item id>` for any design decision. `prompts/reviewer.md` flags changes that make this doc inaccurate.
 - Consequences: The doc is checked by prompt rule, not by a tool; a reviewer can miss drift.
 
 ### D-45 Daemon reaches GitHub over HTTPS with the gh token
@@ -529,6 +531,11 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 - Context: #68: one heavy (opus) session cost $4.00 against the single $2 `caps.itemCostUsd`, so the gate opened before review; spend ($4.0009) already exceeded cap × 2, so approving opened a second gate immediately. `caps.sessionCostUsd` ($5) above the item cap made every heavy item gate before review.
 - Decision: `caps.itemCostUsd` is a map `{heavy: 8, standard: 3, light: 1}` that replaces the number; the gate uses the item's tier (null → standard). The effective cap is `spend at the latest approved cost gate + tier cap` (no approval: the tier cap). The spend at a gate is parsed from its question (`has spent $<x> (cap`), which already carries it exactly (whole micro-dollars), so no schema change. Comparison is in whole micro-dollars and the tier cap counts as at least 1 micro-dollar, so an accepted sub-micro-dollar cap (e.g. `1e-7`) still gives strictly positive headroom: approval always lets one more session start instead of reopening the gate on the same rounded spend.
 - Consequences: An approval always lets the next session start, whatever the overshoot; it stops being a fixed multiple of the cap. The question wording is now load-bearing (`costGateSpend` throws on an unreadable one). A tier cap below $0.000001 behaves as $0.000001. Per-session caps by tier remain out of scope.
+
+### D-101 Decision ids name their work item
+- Context: Parallel items branched from the same `main` and each picked the next number, so every decision log merge after the first conflicted in this doc and needed a renumber.
+- Decision: New entries are `D-<item id>` (`D-<item id>a`, `D-<item id>b` for several); `prompts/executor.md` renders the item's own id. Existing D-01…D-55 are unchanged.
+- Consequences: Ids above 55 cannot collide with existing entries. No tool or lint enforces the scheme.
 
 ## 9. Open risks and v1 backlog
 
