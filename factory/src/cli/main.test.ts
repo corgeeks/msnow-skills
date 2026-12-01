@@ -172,3 +172,24 @@ test('stdout closed early exits 0 without an unhandled error', async () => {
   assert.equal(code, 0, stderr);
   assert.equal(stderr, '');
 });
+
+test('project add, projects, add --project; show prints KEY-n', async () => {
+  assert.equal(await run('project', 'add', 'CLI', '--name', 'CLI project', '--description', 'd'), 0, stderr);
+  assert.equal(stdout.trim(), 'CLI');
+  assert.equal(await run('project', 'add', 'CLI', '--name', 'again'), 1);
+  assert.match(stderr, /^conflict:/);
+  assert.equal(await run('project', 'add', 'cli', '--name', 'x'), 1);
+  assert.match(stderr, /^bad_request:/);
+  for (const args of [['project', 'add', 'CLX'], ['project', 'CLX', '--name', 'x'], ['project', 'add', '--name', 'x']]) {
+    assert.equal(await run(...args), 64, args.join(' '));
+  }
+  const a = await add('--title', 'PA', '--project', 'CLI');
+  const kid = await add('--title', 'PK', '--parent', String(a));
+  assert.deepEqual([store.getItem(a).project_seq, store.getItem(kid).project_key, store.getItem(kid).project_seq], [1, 'CLI', 2]);
+  assert.equal(await run('add', '--title', 'PX', '--project', 'NOPE'), 1);
+  assert.equal(await run('projects'), 0, stderr);
+  assert.match(stdout, /^CLI CLI project {2}draft: 2$/m);
+  assert.equal(await run('show', String(a)), 0, stderr);
+  assert.match(stdout, new RegExp(`^#${a} CLI-1 task PA \\[draft\\]$`, 'm'));
+  assert.match(stdout, new RegExp(`^ {2}#${kid} CLI-2 PK \\[draft\\]$`, 'm'));
+});

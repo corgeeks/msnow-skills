@@ -219,3 +219,29 @@ test('mutation guard: cross-origin 403, non-JSON 415, same-origin and Origin-les
   assert.equal((await post(json)).status, 200);
   assert.equal(store.listItems({}).length, 4);
 });
+
+test('projects: create, list with counts, 400 bad key, 409 duplicate; items carry project_key/seq', async (t) => {
+  const { call } = await setup(t);
+  for (const key of ['fac', 'F', 'FACTORY1234', '1AB', 'F-A', 42]) {
+    const r = await call('POST', '/api/projects', { key, name: 'n' });
+    assert.deepEqual([r.status, r.json.error.code], [400, 'bad_request'], String(key));
+  }
+  assert.equal((await call('POST', '/api/projects', { key: 'FAC' })).status, 400);
+  const p = await call('POST', '/api/projects', { key: 'FAC', name: 'Factory', description: 'd' });
+  assert.deepEqual([p.status, p.json.key, p.json.description], [200, 'FAC', 'd']);
+  const dup = await call('POST', '/api/projects', { key: 'FAC', name: 'again' });
+  assert.deepEqual([dup.status, dup.json.error.code], [409, 'conflict']);
+  assert.equal((await call('POST', '/api/projects', { key: 'WEB2', name: 'Web' })).status, 200);
+
+  const a = await call('POST', '/api/items', { title: 'a', project_key: 'FAC', status: 'ready' });
+  assert.deepEqual([a.json.project_key, a.json.project_seq], ['FAC', 1]);
+  const b = await call('POST', '/api/items/batch', { items: [{ ref: 'x', title: 'x', project_key: 'FAC' }] });
+  assert.equal((await call('GET', `/api/items/${b.json.ids.x}`)).json.item.project_seq, 2);
+  assert.equal((await call('POST', '/api/items', { title: 'u', project_key: 'NOPE' })).status, 404);
+  assert.equal((await call('POST', '/api/items', { title: 'u', project_key: 7 })).status, 400);
+  const moved = await call('PATCH', `/api/items/${a.json.id}`, { project_key: 'WEB2' });
+  assert.deepEqual([moved.json.project_key, moved.json.project_seq], ['WEB2', 1]);
+  assert.deepEqual((await call('GET', '/api/projects')).json.map((x: any) => [x.key, x.counts]),
+    [['FAC', { draft: 1 }], ['WEB2', { ready: 1 }]]);
+  assert.ok((await call('GET', '/api/events')).json.some((e: any) => e.type === 'project.created' && e.data.key === 'FAC'));
+});

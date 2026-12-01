@@ -11,13 +11,20 @@ export const TEMPLATES = ['change', 'plan'] as const;
 export type Template = (typeof TEMPLATES)[number];
 export type GateDecision = 'approve' | 'reject' | 'override';
 export type EventType =
-  | 'item.created' | 'item.updated' | 'run.created' | 'run.updated'
+  | 'item.created' | 'item.updated' | 'run.created' | 'run.updated' | 'project.created'
   | 'node.updated' | 'gate.opened' | 'gate.closed' | 'retro.recorded' | 'main.red' | 'main.green';
+
+/** Project keys: validated in app code (the DB CHECK only guards the first letter). */
+export const PROJECT_KEY = /^[A-Z][A-Z0-9]{1,9}$/;
+export interface Project { key: string; name: string; description: string; created_at: string }
+export interface ProjectSummary extends Project { counts: Partial<Record<ItemStatus, number>> }   // GET /api/projects
 
 export interface WorkItem {
   id: number; parent_id: number | null; type: string; title: string; body: string;
   spec_path: string | null; tier: Tier | null; test_cmd: string | null; priority: number;
   template: Template; status: ItemStatus; source_ref: string | null; created_at: string; updated_at: string; closed_at: string | null;
+  /** Label `KEY-n` = `${project_key}-${project_seq}`; both null without a project. The id stays the identity. */
+  project_key: string | null; project_seq: number | null;
 }
 export interface Run {
   id: number; item_id: number; template: string; attempt: number; status: RunStatus;
@@ -50,6 +57,7 @@ export interface BatchItem {          // POST /api/items/batch input (import + C
   ref: string; parent_ref?: string; depends_on_refs?: string[];
   type?: string; title: string; body?: string; spec_path?: string | null; tier?: Tier | null;
   test_cmd?: string | null; priority?: number; template?: Template; status?: ItemStatus; source_ref?: string | null;
+  project_key?: string | null;   // absent/null: inherit the parent's project
 }
 export interface BatchResult { ids: Record<string, number>; created: string[]; skipped: string[] }
 export interface ItemSummary extends WorkItem { open_deps: number }   // GET /api/items

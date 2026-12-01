@@ -6,7 +6,7 @@ import { git } from './git.ts';
 import { testedSha } from './template-change.ts';
 import { ConflictError, CycleError, NotFoundError, type Store } from './store.ts';
 import type { Bus } from './bus.ts';
-import { ITEM_STATUSES, TEMPLATES, TIERS, isCostGate, type FactoryEvent, type MainHealth } from '../shared/types.ts';
+import { ITEM_STATUSES, PROJECT_KEY, TEMPLATES, TIERS, isCostGate, type FactoryEvent, type MainHealth } from '../shared/types.ts';
 
 class BadRequest extends Error {}
 class TooLarge extends Error {}
@@ -45,6 +45,7 @@ function itemFields(b: Body): void {
   opt(b, 'template', isIn(TEMPLATES), TEMPLATES.join('|'));
   opt(b, 'status', isIn(ITEM_STATUSES), ITEM_STATUSES.join('|'));
   opt(b, 'source_ref', isStr, 'a string', true);
+  opt(b, 'project_key', isStr, 'a string', true);
 }
 function intParam(q: URLSearchParams, k: string): number | undefined {
   const v = q.get(k);
@@ -109,6 +110,16 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
 
   const routes: Route[] = [
     { method: 'GET', pattern: /^\/api\/health$/, handler: () => ({ ok: true, pid: process.pid, schemaVersion: MIGRATIONS.length, main: opts.mainHealth?.() ?? null }) },
+    { method: 'GET', pattern: /^\/api\/projects$/, handler: () => store.listProjects() },
+    {
+      method: 'POST', pattern: /^\/api\/projects$/, handler: async ({ body }) => {
+        const b = await body();
+        if (!isStr(b.key) || !PROJECT_KEY.test(b.key)) bad(`key must match ${PROJECT_KEY.source}`);
+        if (!isStr(b.name) || !b.name) bad('name is required');
+        opt(b, 'description', isStr, 'a string');
+        return store.createProject(b as never);
+      },
+    },
     {
       method: 'GET', pattern: /^\/api\/items$/, handler: ({ q }) => {
         const status = q.get('status') || undefined;
@@ -151,7 +162,8 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         opt(rest, 'test_cmd', isStr, 'a string', true);
         opt(rest, 'priority', isInt, 'an integer');
         opt(rest, 'template', isIn(TEMPLATES), TEMPLATES.join('|'));
-        const unknown = Object.keys(rest).filter((k) => !['title', 'body', 'tier', 'test_cmd', 'priority', 'template'].includes(k));
+        opt(rest, 'project_key', isStr, 'a string', true);
+        const unknown = Object.keys(rest).filter((k) => !['title', 'body', 'tier', 'test_cmd', 'priority', 'template', 'project_key'].includes(k));
         if (unknown.length) bad(`unknown fields: ${unknown.join(', ')}`);
         if (status !== undefined) {
           if (!isIn(ITEM_STATUSES)(status)) bad(`unknown status ${String(status)}`);

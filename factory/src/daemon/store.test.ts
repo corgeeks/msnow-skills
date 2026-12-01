@@ -181,3 +181,38 @@ test('closed_at is set at creation when the initial status is done or cancelled,
   assert.notEqual(store.getItem(res.ids.c).closed_at, null);
   assert.equal(store.getItem(res.ids.r).closed_at, null);
 });
+
+test('project_seq is 1-based per project; children and batch items inherit; a move takes the next seq', () => {
+  const { store, seen } = setup();
+  store.createProject({ key: 'FAC', name: 'Factory' });
+  store.createProject({ key: 'WEB', name: 'Web' });
+  assert.throws(() => store.createProject({ key: 'FAC', name: 'again' }), ConflictError);
+  assert.equal(seen.filter((e) => e.type === 'project.created').length, 2);
+  const label = (id: number) => { const i = store.getItem(id); return i.project_key && `${i.project_key}-${i.project_seq}`; };
+
+  const a = store.createItem({ title: 'a', project_key: 'FAC' });
+  const w = store.createItem({ title: 'w', project_key: 'WEB' });
+  const kid = store.createItem({ title: 'kid', parent_id: a.id });
+  const none = store.createItem({ title: 'none' });
+  assert.deepEqual([a.id, w.id, kid.id, none.id].map(label), ['FAC-1', 'WEB-1', 'FAC-2', null]);
+  assert.throws(() => store.createItem({ title: 'x', project_key: 'NOPE' }), NotFoundError);
+
+  // kid's parent comes later in the list; 'own' overrides; un-parented items take parentId's project
+  const r = store.createItemsBatch([
+    { ref: 'kid', title: 'kid', parent_ref: 'epic' },
+    { ref: 'epic', title: 'epic', project_key: 'WEB' },
+    { ref: 'own', title: 'own', parent_ref: 'epic', project_key: 'FAC' },
+    { ref: 'top', title: 'top' },
+  ], a.id);
+  assert.deepEqual(['kid', 'epic', 'own', 'top'].map((ref) => label(r.ids[ref])), ['WEB-2', 'WEB-3', 'FAC-3', 'FAC-4']);
+  assert.equal(label(store.createItemsBatch([{ ref: 'c', title: 'c' }]).ids.c), null);
+
+  assert.equal(label(store.updateItem(a.id, { project_key: 'WEB' }).id), 'WEB-4');
+  assert.deepEqual(seen.at(-1)!.data, { project_key: 'WEB', project_seq: 4 });
+  assert.equal(label(store.createItem({ title: 'next', project_key: 'FAC' }).id), 'FAC-5');
+  assert.equal(label(store.updateItem(a.id, { project_key: 'WEB', title: 'same' }).id), 'WEB-4');
+  const cleared = store.updateItem(a.id, { project_key: null });
+  assert.deepEqual([cleared.project_key, cleared.project_seq], [null, null]);
+  assert.equal(label(store.updateItem(a.id, { project_key: 'FAC' }).id), 'FAC-6');
+  assert.deepEqual(store.listProjects().map((p) => [p.key, p.counts]), [['FAC', { draft: 5 }], ['WEB', { draft: 3 }]]);
+});

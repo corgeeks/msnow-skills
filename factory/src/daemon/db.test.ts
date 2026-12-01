@@ -103,3 +103,20 @@ test('v4 migration backfills closed_at for done and cancelled items from their c
     { id: 5, closed_at: 'u5' }]);
   db.close();
 });
+
+test('v5 migration adds projects and per-project seq to existing work items', () => {
+  const path = join(tmp(), 'f.db');
+  const old = new DatabaseSync(path);
+  for (const m of MIGRATIONS.slice(0, 4)) old.exec(m);
+  old.exec(`INSERT INTO meta VALUES ('schema_version', '4'); INSERT INTO work_items (id, title) VALUES (1, 't')`);
+  old.close();
+  const db = openDb(path);
+  assert.equal(schemaVersion(db), 5);
+  assert.deepEqual({ ...db.prepare('SELECT project_key, project_seq FROM work_items WHERE id = 1').get() }, { project_key: null, project_seq: null });
+  db.exec(`INSERT INTO projects (key, name) VALUES ('FAC', 'Factory'); INSERT INTO work_items (title, project_key, project_seq) VALUES ('a', 'FAC', 1)`);
+  assert.throws(() => db.exec(`INSERT INTO work_items (title, project_key, project_seq) VALUES ('b', 'FAC', 1)`), /UNIQUE/);
+  assert.throws(() => db.exec(`INSERT INTO work_items (title, project_key, project_seq) VALUES ('c', 'NOPE', 1)`), /FOREIGN KEY/);
+  assert.throws(() => db.exec(`INSERT INTO projects (key, name) VALUES ('fac', 'lower')`), /CHECK/);
+  db.exec(`INSERT INTO work_items (title) VALUES ('d'), ('e')`); // the unique index is partial: many items without a project
+  db.close();
+});
