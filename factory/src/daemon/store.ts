@@ -169,7 +169,10 @@ export function createStore(db: DatabaseSync, bus: Bus) {
     listItems(f: { status?: ItemStatus; parent_id?: number; type?: string } = {}): ItemSummary[] {
       return all<ItemSummary>(
         `SELECT w.*, (SELECT count(*) FROM item_deps d JOIN work_items x ON x.id = d.depends_on_id
-                      WHERE d.item_id = w.id AND x.status <> 'done') AS open_deps
+                      WHERE d.item_id = w.id AND x.status <> 'done') AS open_deps,
+                CASE WHEN w.status IN ('done','cancelled') THEN
+                  (SELECT max(e.at) FROM events e WHERE e.item_id = w.id AND e.type IN ('item.created','item.updated')
+                     AND json_extract(e.data, '$.status') = w.status) END AS closed_at
          FROM work_items w
          WHERE (?1 IS NULL OR w.status = ?1) AND (?2 IS NULL OR w.parent_id = ?2) AND (?3 IS NULL OR w.type = ?3)
          ORDER BY w.id`,

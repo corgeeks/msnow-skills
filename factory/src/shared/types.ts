@@ -49,7 +49,7 @@ export interface BatchItem {          // POST /api/items/batch input (import + C
   test_cmd?: string | null; priority?: number; template?: Template; status?: ItemStatus; source_ref?: string | null;
 }
 export interface BatchResult { ids: Record<string, number>; created: string[]; skipped: string[] }
-export interface ItemSummary extends WorkItem { open_deps: number }   // GET /api/items
+export interface ItemSummary extends WorkItem { open_deps: number; closed_at: string | null }   // GET /api/items; closed_at = latest event that set the current terminal status
 export interface ItemDetail { item: WorkItem; deps: WorkItem[]; dependents: WorkItem[]; children: WorkItem[]; runs: Run[] }
 export interface RunDetail { run: Run; node_runs: NodeRun[]; gates: GateWithPr[] }
 export interface Retro {

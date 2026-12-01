@@ -11,11 +11,9 @@ const route = getRouteApi('/');
 type Row = { item: ItemSummary; depth: number; matched: boolean };
 export type TreeOptions = { match: ((i: ItemSummary) => boolean) | null; showParents: boolean; sort: SortKey; desc: boolean };
 
-// Items carry no closed_at: a terminal item closed when it was last updated.
-const closedAt = (i: ItemSummary) => (i.status === 'done' || i.status === 'cancelled' ? i.updated_at : null);
 const SORT_VALUE: Record<Exclude<SortKey, 'id'>, (i: ItemSummary) => string | null> = {
   opened: (i) => i.created_at,
-  closed: closedAt,
+  closed: (i) => i.closed_at,
   updated: (i) => i.updated_at,
 };
 
@@ -46,20 +44,22 @@ function visibleIds(items: ItemSummary[], { match, showParents }: TreeOptions): 
 
 export function treeRows(items: ItemSummary[], opts: TreeOptions): Row[] {
   const { match } = opts;
-  const ids = new Set(items.map((i) => i.id));
-  const keep = match ? visibleIds(items, opts) : ids;
+  const keep = match ? visibleIds(items, opts) : null;
+  const byId = new Map(items.map((i) => [i.id, i]));
+  // each shown item hangs off its nearest shown ancestor (or the root), so siblings sort together
   const kids = new Map<number | null, ItemSummary[]>();
   for (const i of [...items].sort(comparator(opts.sort, opts.desc))) {
-    const p = i.parent_id !== null && ids.has(i.parent_id) ? i.parent_id : null;
-    kids.set(p, [...(kids.get(p) ?? []), i]);
+    if (keep && !keep.has(i.id)) continue;
+    let p = byId.get(i.parent_id ?? -1);
+    for (let hops = 0; keep && p && !keep.has(p.id) && hops < items.length; hops++) p = byId.get(p.parent_id ?? -1);
+    const k = p?.id ?? null;
+    kids.set(k, [...(kids.get(k) ?? []), i]);
   }
   const rows: Row[] = [];
-  // a filtered-out parent (showParents off) is skipped without indenting its children
   const walk = (p: number | null, depth: number) => {
     for (const i of kids.get(p) ?? []) {
-      const shown = keep.has(i.id);
-      if (shown) rows.push({ item: i, depth, matched: !match || match(i) });
-      walk(i.id, shown ? depth + 1 : depth);
+      rows.push({ item: i, depth, matched: !match || match(i) });
+      walk(i.id, depth + 1);
     }
   };
   walk(null, 0);
@@ -105,7 +105,7 @@ export function ItemTree({ items }: { items: ItemSummary[] }) {
             </TableCell>
             <TableCell><StatusBadge status={i.status} /></TableCell>
             <TableCell>{date(i.created_at)}</TableCell>
-            <TableCell>{date(closedAt(i))}</TableCell>
+            <TableCell>{date(i.closed_at)}</TableCell>
             <TableCell>{i.open_deps || '—'}</TableCell>
           </TableRow>
         ))}

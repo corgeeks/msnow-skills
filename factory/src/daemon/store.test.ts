@@ -64,6 +64,18 @@ test('dispatchableItems: queued, deps done, priority order', () => {
   assert.equal(store.getItemDetail(blocked.id).deps[0].id, dep.id);
 });
 
+test('listItems closed_at is the terminal transition, not later edits', () => {
+  const { store } = setup();
+  const a = store.createItem({ title: 'a', status: 'queued' });
+  const open = () => store.listItems().find((i) => i.id === a.id)!;
+  assert.equal(open().closed_at, null);
+  store.transitionItem(a.id, 'queued', 'done');
+  const closed = open().closed_at;
+  assert.ok(closed);
+  store.updateItem(a.id, { body: 'edited' });
+  assert.equal(open().closed_at, closed);
+});
+
 test('createItemsBatch resolves refs, is idempotent, and rolls back on cycle', () => {
   const { store, seen } = setup();
   const batch = [
