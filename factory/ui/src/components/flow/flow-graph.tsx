@@ -7,8 +7,9 @@ import { cn } from '@/lib/utils';
 export interface FlowNode { id: string; label: string; status?: FlowStatus; sublabel?: string; href?: string }
 export interface FlowEdge { from: string; to: string; back?: boolean }
 
-// Compact trims node size, gaps and canvas padding, never text size: labels stay text-sm/text-xs.
-const SIZE = { full: { W: 150, H: 56, GAP_X: 60, GAP_Y: 24, PAD_Y: 80 }, compact: { W: 132, H: 44, GAP_X: 28, GAP_Y: 10, PAD_Y: 40 } };
+// Compact trims node height, gaps and canvas padding, never box width or text size: statuses such as
+// `×3 · awaiting decision` must fit the box, since text clipped inside a node can't be scrolled into view.
+const SIZE = { full: { W: 150, H: 56, GAP_X: 60, GAP_Y: 24, PAD_Y: 80 }, compact: { W: 150, H: 44, GAP_X: 28, GAP_Y: 10, PAD_Y: 40 } };
 type Size = (typeof SIZE)['full'];
 
 /** Layer = longest path from a source over forward edges; `back` edges are ignored (they would make a cycle). */
