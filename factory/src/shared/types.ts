@@ -16,7 +16,8 @@ export type EventType =
 
 /** Project keys: validated in app code (the DB CHECK only guards the first letter). */
 export const PROJECT_KEY = /^[A-Z][A-Z0-9]{1,9}$/;
-export interface Project { key: string; name: string; description: string; created_at: string }
+/** `last_seq`: highest `project_seq` ever issued in the project (labels are never reissued). */
+export interface Project { key: string; name: string; description: string; last_seq: number; created_at: string }
 export interface ProjectSummary extends Project { counts: Partial<Record<ItemStatus, number>> }   // GET /api/projects
 
 export interface WorkItem {

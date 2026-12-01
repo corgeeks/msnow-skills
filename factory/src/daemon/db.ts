@@ -100,10 +100,12 @@ UPDATE work_items SET closed_at = coalesce(
 WHERE status IN ('done', 'cancelled');`,
   // v5: projects (key format ^[A-Z][A-Z0-9]{1,9}$ is checked in app code; the CHECK only guards the first letter)
   // and per-project item labels KEY-n. ids stay the primary identity; project_seq is unique per project.
+  // last_seq is the highest seq ever issued in the project, so a label freed by a move is never reissued.
   `CREATE TABLE projects (
   key         TEXT PRIMARY KEY CHECK (key GLOB '[A-Z]*'),
   name        TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
+  last_seq    INTEGER NOT NULL DEFAULT 0,
   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 ALTER TABLE work_items ADD COLUMN project_key TEXT REFERENCES projects(key);

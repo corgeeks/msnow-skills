@@ -105,10 +105,9 @@ export function createStore(db: DatabaseSync, bus: Bus) {
     db.prepare(`INSERT OR IGNORE INTO item_deps (item_id, depends_on_id) VALUES (?, ?)`).run(itemId, dependsOnId);
   }
 
-  /** Next label number in a project: max + 1 (a freed top number is reissued). Unknown project → NotFoundError. */
+  /** Next label number in a project: bumps `projects.last_seq`, so a label is never reissued. Unknown project → NotFoundError. */
   function nextSeq(key: string): number {
-    must(one(`SELECT 1 FROM projects WHERE key = ?`, key), `project ${key}`);
-    return one<{ n: number }>(`SELECT coalesce(max(project_seq), 0) + 1 AS n FROM work_items WHERE project_key = ?`, key)!.n;
+    return must(one<{ last_seq: number }>(`UPDATE projects SET last_seq = last_seq + 1 WHERE key = ? RETURNING last_seq`, key), `project ${key}`).last_seq;
   }
   const projectOf = (id: number | null | undefined): string | null =>
     id == null ? null : one<{ project_key: string | null }>(`SELECT project_key FROM work_items WHERE id = ?`, id)?.project_key ?? null;
@@ -151,32 +150,51 @@ export function createStore(db: DatabaseSync, bus: Bus) {
     },
 
     /**
-     * One transaction; refs resolve within the batch; existing `source_ref`s are skipped. Items without `parent_ref` go under `parentId`.
-     * Items without `project_key` take their parent's (`parent_ref`, else `parentId`).
+     * One transaction; refs resolve within the batch; `source_ref`s already in the DB or earlier in the batch are skipped
+     * (mapped to that item's id). Items without `parent_ref` go under `parentId`.
+     * Items with `project_key` null or absent take their parent's (`parent_ref`, else `parentId`).
      */
     createItemsBatch(items: BatchItem[], parentId: number | null = null): BatchResult {
       return mutate(() => {
         const res: BatchResult = { ids: {}, created: [], skipped: [] };
         const byRef = new Map<string, BatchItem>();
+        const firstBySource = new Map<string, string>();
+        const alias = new Map<string, string>(); // ref → earlier ref with the same new source_ref
         for (const b of items) {
           if (byRef.has(b.ref)) throw new ConflictError(`duplicate ref '${b.ref}'`);
           byRef.set(b.ref, b);
-          const existing = b.source_ref != null
-            ? one<{ id: number }>(`SELECT id FROM work_items WHERE source_ref = ?`, b.source_ref) : undefined;
+          if (b.source_ref == null) continue;
+          const first = firstBySource.get(b.source_ref);
+          if (first !== undefined) { alias.set(b.ref, first); res.skipped.push(b.ref); continue; }
+          firstBySource.set(b.source_ref, b.ref);
+          const existing = one<{ id: number }>(`SELECT id FROM work_items WHERE source_ref = ?`, b.source_ref);
           if (existing) { res.ids[b.ref] = existing.id; res.skipped.push(b.ref); }
         }
         const rootKey = projectOf(parentId);
-        const keyOf = (b: BatchItem, depth = 0): string | null => {
-          if (b.project_key) return b.project_key;
-          if (b.parent_ref === undefined) return rootKey;
-          if (Object.hasOwn(res.ids, b.parent_ref)) return projectOf(res.ids[b.parent_ref]); // parent already in the DB
-          const p = byRef.get(b.parent_ref);
-          // unknown ref fails in resolve below; a parent_ref cycle has no root to inherit from
-          return p && depth < items.length ? keyOf(p, depth + 1) : null;
+        const keys = new Map<string, string | null>();
+        // Iterative walk up parent_ref with a cache: any order, any depth, each ref resolved once.
+        const keyOf = (ref: string): string | null => {
+          const path = new Set<string>();
+          let key: string | null = null;
+          for (let r: string | undefined = ref; r !== undefined && !path.has(r);) { // a parent_ref cycle has no root: null
+            if (keys.has(r)) { key = keys.get(r)!; break; }
+            path.add(r);
+            const b = byRef.get(r);
+            if (!b) break; // unknown ref fails in resolve below
+            if (Object.hasOwn(res.ids, r)) { key = projectOf(res.ids[r]); break; } // already in the DB
+            if (alias.has(r)) { r = alias.get(r); continue; }
+            if (b.project_key != null) { key = b.project_key; break; }
+            if (b.parent_ref === undefined) { key = rootKey; break; }
+            r = b.parent_ref;
+          }
+          for (const r of path) keys.set(r, key);
+          return key;
         };
         for (const b of items) {
           if (Object.hasOwn(res.ids, b.ref)) continue;
-          res.ids[b.ref] = insertItem({ ...b, parent_id: parentId, project_key: keyOf(b) });
+          const first = alias.get(b.ref);
+          if (first !== undefined) { res.ids[b.ref] = res.ids[first]; continue; }
+          res.ids[b.ref] = insertItem({ ...b, parent_id: parentId, project_key: keyOf(b.ref) });
           res.created.push(b.ref);
         }
         const resolve = (ref: string) => must(res.ids[ref], `batch ref '${ref}'`);
