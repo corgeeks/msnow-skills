@@ -41,7 +41,7 @@ function setup(t: TestContext, maxParallel = 2, failFirst = false, mainPollMs = 
   const queue = createQueue();
   const forge = createForge({ root: repos.root, mainWorktree: repos.mainWorktree, queue });
   const engine = createEngine({
-    store, bus, config, paths: { root: repos.root, sessionsDir: join(repos.dir, 'sessions') }, runSession,
+    store, bus, config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions') }, runSession,
     worktrees, forge, committer: { flush: async () => {} }, runners: { change: runChange, ...extraRunners }, tickMs: 60_000, mainPollMs, clock,
   });
   t.after(async () => { await engine.stop(); db.close(); rmSync(repos.dir, { recursive: true, force: true }); });
@@ -127,6 +127,8 @@ test('container roll-up walks to the root', async (t) => {
   store.transitionItem(c2.id, 'active', 'cancelled');
   assert.equal(store.getItem(p.id).status, 'done');
   assert.equal(store.getItem(gp.id).status, 'done');
+  assert.notEqual(store.getItem(p.id).closed_at, null);
+  assert.notEqual(store.getItem(gp.id).closed_at, null);
   store.transitionItem(d2.id, 'active', 'blocked');
   assert.equal(store.getItem(q.id).status, 'active');
 });

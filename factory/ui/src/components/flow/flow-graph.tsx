@@ -31,10 +31,12 @@ type Data = Pick<FlowNode, 'label' | 'status' | 'sublabel' | 'href'>;
 
 function StepNode({ data }: NodeProps<Node<Data>>) {
   const { label, status, sublabel, href } = data;
+  // Status is always spelled out so it does not rest on color alone; `awaiting` is already named by the sublabel.
+  const detail = [status === 'awaiting' ? '' : status ?? 'pending', sublabel].filter(Boolean).join(' · ');
   const body = (
     <>
       <span className="truncate font-medium">{label}</span>
-      {sublabel && <span className="truncate text-xs text-muted-foreground">{sublabel}</span>}
+      <span className="truncate text-xs text-muted-foreground" title={detail}>{detail}</span>
     </>
   );
   const cls = cn('flex flex-col justify-center rounded-md border-2 px-3 text-sm text-foreground', STATUS_CARD[status ?? 'pending']);

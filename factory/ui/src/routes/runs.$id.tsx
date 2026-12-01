@@ -1,4 +1,5 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
+import { Stack, Surface } from '@/components/layout';
 import { StatusBadge } from '@/components/status-badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -50,7 +51,7 @@ function RunView({ id }: { id: number }) {
   const pr = run.pr_url ? <a href={run.pr_url} target="_blank" rel="noreferrer" className="underline">PR #{run.pr_number}</a>
     : run.pr_number ? `PR #${run.pr_number}` : '—';
   return (
-    <div className="space-y-6">
+    <Stack space="300">
       <Card>
         <CardHeader>
           <CardTitle><h1 className="text-2xl font-semibold">Run #{run.id} · attempt {run.attempt}</h1></CardTitle>
@@ -70,22 +71,19 @@ function RunView({ id }: { id: number }) {
         </CardContent>
       </Card>
       {graph && (
-        <section className="space-y-2">
-          <h2 className="text-lg font-semibold">Workflow</h2>
+        <Surface title="Workflow">
           <FlowGraph nodes={workflowNodes(graph, [...node_runs].sort((a, b) => a.id - b.id), gates)} edges={graph.edges} />
-        </section>
+        </Surface>
       )}
-      <section className="space-y-2">
-        <h2 className="text-lg font-semibold">Trace</h2>
+      <Surface title="Trace">
         <Trace run={run} nodes={node_runs} />
-      </section>
+      </Surface>
       {gates.length > 0 && (
-        <section className="space-y-2">
-          <h2 className="text-lg font-semibold">Gates</h2>
+        <Surface title="Gates">
           {gates.map((g) => <GateCard key={g.id} gate={g} />)}
-        </section>
+        </Surface>
       )}
       <ActivityPanel runId={id} />
-    </div>
+    </Stack>
   );
 }

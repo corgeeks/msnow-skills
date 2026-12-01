@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { formatCost, formatDuration } from '@/lib/format';
+import { StatusBadge } from '@/components/status-badge';
 import { STATUS_BAR } from '@/lib/status-colors';
 import type { NodeRun, Run } from '@/lib/api';
 
@@ -26,10 +27,12 @@ export function Trace({ run, nodes }: { run: Run; nodes: NodeRun[] }) {
   const t0 = Date.parse(run.started_at ?? first ?? new Date(now).toISOString());
   const t1 = Math.max(run.ended_at ? Date.parse(run.ended_at) : now, t0 + 1);
   const pct = (t: number) => (Math.min(Math.max(t, t0), t1) - t0) / (t1 - t0) * 100;
+  // Below lg each row stacks (name, cost, time / model / bar) so nothing is hidden or squeezed at 320px.
+  const GRID = 'grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-1 lg:grid-cols-[minmax(0,12rem)_minmax(8rem,1fr)_minmax(0,8rem)_4rem_4rem]';
   return (
-    <div className="space-y-1 text-sm">
-      <div className="grid grid-cols-[8rem_1fr_5rem_4rem] items-center gap-x-3 text-xs text-muted-foreground sm:grid-cols-[10rem_1fr_12rem_5rem_4rem]">
-        <span>Node</span><span>Timeline</span><span className="hidden sm:block">Model</span><span>Cost</span><span>Time</span>
+    <div className="min-w-0 space-y-3 text-sm lg:space-y-1">
+      <div className={`${GRID} hidden text-xs text-muted-foreground lg:grid`}>
+        <span>Node</span><span>Timeline</span><span>Model</span><span>Cost</span><span>Time</span>
       </div>
       {rows.map((n) => {
         const start = n.started_at ? Date.parse(n.started_at) : null;
@@ -37,10 +40,14 @@ export function Trace({ run, nodes }: { run: Run; nodes: NodeRun[] }) {
         const running = n.status === 'running';
         const end = running ? now : n.ended_at ? Date.parse(n.ended_at) : start;
         return (
-          <div key={n.id}>
-            <div className="grid grid-cols-[8rem_1fr_5rem_4rem] items-center gap-x-3 sm:grid-cols-[10rem_1fr_12rem_5rem_4rem]">
-              <span className="truncate font-medium">{n.node}{n.iteration > 1 && <span className="text-muted-foreground"> #{n.iteration}</span>}</span>
-              <div className="relative h-5 rounded bg-muted" title={`${n.node} #${n.iteration}: ${n.status}`}>
+          <div key={n.id} className="min-w-0">
+            <div className={GRID}>
+              <span className="order-1 flex min-w-0 flex-wrap items-center gap-x-2 lg:order-none">
+                <span className="truncate font-medium">{n.node}</span>
+                <span className="text-muted-foreground">#{n.iteration}</span>
+                <StatusBadge status={n.status} />
+              </span>
+              <div className="relative order-5 col-span-3 h-5 rounded bg-muted lg:order-none lg:col-span-1" title={`${n.node} #${n.iteration}: ${n.status}`}>
                 {start !== null && end !== null && (
                   <div
                     className={`absolute inset-y-0 min-w-0.5 rounded ${STATUS_BAR[n.status]}`}
@@ -48,14 +55,14 @@ export function Trace({ run, nodes }: { run: Run; nodes: NodeRun[] }) {
                   />
                 )}
               </div>
-              <span className="hidden truncate text-muted-foreground sm:block">{n.model ?? '—'}</span>
-              <span>{formatCost(n.cost_usd)}</span>
-              <span>{formatDuration(n.started_at, running ? null : n.ended_at)}</span>
+              <span className="order-4 col-span-3 truncate text-muted-foreground lg:order-none lg:col-span-1">{n.model ?? '—'}</span>
+              <span className="order-2 lg:order-none">{formatCost(n.cost_usd)}</span>
+              <span className="order-3 lg:order-none">{formatDuration(n.started_at, running ? null : n.ended_at)}</span>
             </div>
             {n.output && (
               <details className="pl-1">
                 <summary className="cursor-pointer text-xs text-muted-foreground">Output</summary>
-                <pre className="whitespace-pre-wrap font-mono text-xs">{n.output}</pre>
+                <pre className="max-w-full overflow-x-auto whitespace-pre-wrap font-mono text-xs [overflow-wrap:anywhere]">{n.output}</pre>
               </details>
             )}
           </div>
