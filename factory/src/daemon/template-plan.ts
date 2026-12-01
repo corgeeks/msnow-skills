@@ -58,11 +58,11 @@ export function parsePlan(text: string): Plan {
 
 /** Markdown for the plan gate: the summary, then each child with tier, template, deps (1-based, as listed), and full body. */
 export function planMarkdown(p: Plan): string {
-  const indent = (s: string) => s.split('\n').map((l) => (l ? `   ${l}` : l)).join('\n');
+  const indent = (s: string, w: number) => s.split('\n').map((l) => (l ? `${' '.repeat(w)}${l}` : l)).join('\n');
   return [p.summary, ...p.children.map((c, i) => {
     const deps = c.depends_on.length ? c.depends_on.map((d) => d + 1).join(', ') : 'none';
     const test = c.test_cmd ? `, test: \`${c.test_cmd}\`` : '';
-    return `${i + 1}. **${c.title}** (tier: ${c.tier}, template: ${c.template}, depends on: ${deps}${test})\n\n${indent(c.body)}`;
+    return `${i + 1}. **${c.title}** (tier: ${c.tier}, template: ${c.template}, depends on: ${deps}${test})\n\n${indent(c.body, `${i + 1}. `.length)}`;
   })].join('\n\n');
 }
 

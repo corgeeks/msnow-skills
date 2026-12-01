@@ -10,7 +10,7 @@ import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
 import { git } from './git.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
-import { nextStep, parsePlan } from './template-plan.ts';
+import { nextStep, parsePlan, planMarkdown } from './template-plan.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
 import { RUNNERS } from './engine.ts';
 import type { Forge } from './forge.ts';
@@ -47,6 +47,17 @@ test('parsePlan: rejects cycles, bad indexes, unknown template or tier, empty fi
   assert.throws(() => parsePlan(plan([child({ depends_on: undefined })])), /depends_on must be an array/); // missing
   assert.throws(() => parsePlan(plan([child({ depends_on: null })])), /depends_on must be an array/);
   assert.throws(() => parsePlan('no plan here'), /no parseable JSON/);
+});
+
+test('planMarkdown: child bodies indent by their list-marker width', () => {
+  const children = Array.from({ length: 10 }, (_, i) => ({ title: `c${i + 1}`, body: 'line one\n\nline two', tier: 'standard' as const, template: 'change' as const, depends_on: [] }));
+  const md = planMarkdown({ summary: 's', children }).split('\n');
+  const at = (prefix: string) => md.findIndex((l) => l.startsWith(prefix));
+  const c1 = at('1. **c1**'), c10 = at('10. **c10**');
+  assert.equal(md[c1 + 2], '   line one');
+  assert.equal(md[c1 + 4], '   line two');
+  assert.equal(md[c10 + 2], '    line one');
+  assert.equal(md[c10 + 4], '    line two');
 });
 
 test('nextStep: plan → gate → decision; cost cap; interrupted rows', () => {

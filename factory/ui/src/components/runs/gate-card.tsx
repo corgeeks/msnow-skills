@@ -34,7 +34,7 @@ export function GateCard({ gate, context }: { gate: GateWithPr; context?: ReactN
         {gate.recommendation && (gate.kind === 'plan' ? (
           <div className="space-y-1">
             <p className="font-medium">Recommendation:</p>
-            <div role="region" aria-label="Plan recommendation" tabIndex={0} className="max-h-[60vh] overflow-y-auto rounded border p-3 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">
+            <div role="region" aria-label="Plan recommendation" tabIndex={0} className="max-h-[60vh] overflow-y-auto rounded border p-3 prose-code:before:content-none prose-code:after:content-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">
               <Markdown text={gate.recommendation} />
             </div>
           </div>
