@@ -17,7 +17,7 @@ let renderSeq = 0; // mermaid.render needs a fresh id per call; a re-render can 
 const MAX_TEXT_SIZE = 50000;
 const FLOWCHART_TYPES: Record<string, true> = { flowchart: true, 'flowchart-v2': true, 'flowchart-elk': true };
 
-type Rendered = { svg: string } | { error: string } | { plain: true };
+type Rendered = { svg: string } | { failed: true } | { plain: true };
 
 function MermaidBlock({ code }: { code: string }) {
   const dark = useSyncExternalStore(subscribeTheme, isDark);
@@ -44,16 +44,16 @@ function MermaidBlock({ code }: { code: string }) {
         const { diagramType } = await mermaid.parse(code);
         // Mermaid's internal 'error' type is what it draws for unrecognized input: report it as a failure.
         if (diagramType === 'error') throw new Error('unrecognized diagram');
-        // D-56: only flowchart variants render; other diagram types stay plain code.
+        // D-57: only flowchart variants render; other diagram types stay plain code.
         if (!Object.hasOwn(FLOWCHART_TYPES, diagramType)) {
           if (live) setOut({ plain: true });
           return;
         }
         const { svg } = await mermaid.render(id, code);
         if (live) setOut({ svg });
-      } catch (e) {
+      } catch {
         document.getElementById(`d${id}`)?.remove(); // a failed render can leave mermaid's temp element in the body
-        if (live) setOut({ error: e instanceof Error ? e.message : String(e) });
+        if (live) setOut({ failed: true });
       }
     })();
     return () => { live = false; };
@@ -61,11 +61,11 @@ function MermaidBlock({ code }: { code: string }) {
 
   if (!out) return <p className="text-xs text-muted-foreground">Rendering diagram…</p>;
   if ('plain' in out) return <pre><code>{code}</code></pre>;
-  if ('error' in out) {
+  if ('failed' in out) {
     return (
       <>
         <pre><code>{code}</code></pre>
-        <p className="text-xs text-destructive">Diagram failed to render: {out.error}</p>
+        <p className="text-xs text-destructive">Diagram could not be rendered; showing source.</p>
       </>
     );
   }

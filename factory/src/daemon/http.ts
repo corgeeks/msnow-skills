@@ -235,7 +235,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     const target = isFile ? file : join(uiDir, 'index.html');
     if (!existsSync(target)) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
-      return void res.end('<!doctype html><p>UI not built — run <code>npm run build:ui --prefix factory</code></p>');
+      return void res.end(`<!doctype html><p>UI not built — run <code>npm run build:ui</code> in the factory package (expected at <code>${uiDir.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`)}</code>)</p>`);
     }
     const cache = target === join(uiDir, 'index.html') ? 'no-cache'
       : target.startsWith(join(uiDir, 'assets') + sep) ? 'max-age=31536000, immutable' : 'no-cache';

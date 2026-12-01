@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { git, gitSigningOffEnv } from './git.ts';
+import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { git, GitError, gitSigningOffEnv } from './git.ts';
 import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
 import { costGate, drive, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
@@ -14,7 +14,7 @@ import { isCostGate, type Config, type Gate, type NodeRun, type Run, type WorkIt
 
 export interface ChangeContext {
   runId: number; stopped: () => boolean;
-  store: Store; bus: Bus; config: Config; paths: { root: string; sessionsDir: string };
+  store: Store; bus: Bus; config: Config; paths: { root: string; packageDir: string; sessionsDir: string };
   runSession: typeof runSession;
   worktrees: Pick<typeof Worktrees, 'commitAll' | 'commitsAhead' | 'headSha' | 'isClean' | 'resetHard' | 'removeWorktree'>;
   forge: Forge; committer: { flush(reason?: string): Promise<void> };
@@ -171,10 +171,24 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
     if (touches) console.log(RESTART_HINT);
     k.writeRetro(Math.max(1, buildIteration(rows)), reviewFindings(rows), touches ? RESTART_HINT : '');
   };
+  // Repo-relative factory package dir ('' = the repo root); null when it lives outside the repo (nothing in a diff can touch it).
+  const pkgRel = relative(paths.root, paths.packageDir);
+  const pkgDir = pkgRel === '..' || pkgRel.startsWith('..' + sep) || isAbsolute(pkgRel) ? null : pkgRel.split(sep).join('/');
+  // `git diff --quiet` exits 1 when the diff scoped to the literal package path is non-empty; no path parsing, so odd dir names are safe.
+  const touchesPackage = (cwd: string): boolean => {
+    if (pkgDir === null) return false;
+    try {
+      git(cwd, ['diff', '--quiet', 'origin/main...HEAD', ...(pkgDir === '' ? [] : ['--', `:(literal)${pkgDir}`])]);
+      return false;
+    } catch (e) {
+      if (e instanceof GitError && e.status === 1) return true;
+      throw e;
+    }
+  };
   const common = (i: WorkItem, cwd: string) => ({
     item_id: i.id, title: i.title, body: i.body,
     spec: i.spec_path ? readFileSync(join(cwd, i.spec_path), 'utf8') : '',
-    spec_path: i.spec_path ?? '', test_cmd: i.test_cmd ?? config.defaultTestCmd,
+    spec_path: i.spec_path ?? '', test_cmd: i.test_cmd ?? config.defaultTestCmd, architecture_doc: config.architectureDoc,
   });
   async function exec(s: Step, r: Run, rows: NodeRun[], gates: Gate[]): Promise<void> {
     const w = r.worktree!;
@@ -322,7 +336,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         if (mg?.status === 'running') close(mg, 'completed');
         const n = r.pr_number!;
         begin('merge', s.iteration, s.row);
-        const touches = existsSync(w) && git(w, ['diff', '--name-only', 'origin/main...HEAD']).split('\n').some((l) => l.startsWith('factory/'));
+        const touches = existsSync(w) && touchesPackage(w);
         if ((await forge.prState(n)).state !== 'MERGED') {
           halt();
           await forge.mergePr(n, r.head_sha!);

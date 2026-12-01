@@ -39,7 +39,7 @@ flowchart LR
 
 | Process | What it is |
 |---------|-----------|
-| `factory daemon` | One Node process per repo (`npm run daemon --prefix factory` or `factory daemon`). Binding `127.0.0.1:<port>` (default 7317) **is** the single-instance lock; there is no pidfile. Serves `/api/*` JSON, `/events` SSE, and `factory/ui/dist` with SPA fallback. The only process that opens the live DB. |
+| `factory daemon` | One Node process per target repo (`npm run daemon --prefix factory` or `factory daemon`, run from the target repo; the factory package may live in that repo or elsewhere, D-56). Binding `127.0.0.1:<port>` (default 7317) **is** the single-instance lock; there is no pidfile. Serves `/api/*` JSON, `/events` SSE, and the factory package's `ui/dist` (resolved from the package, not the repo root) with SPA fallback. The only process that opens the live DB. |
 | `factory` CLI | Thin HTTP client: `daemon`, `status`, `show`, `add`, `import`, `start`, `approve`, `reject`. Never touches the DB or git. Exit codes: 1 API or import error, 2 daemon unreachable, 64 usage. |
 | UI | Vite + React SPA in `factory/ui`. Reads REST snapshots, then follows one shared `EventSource('/events')`. Its only mutating request is the gate decision (`POST /api/gates/:id/decision`, D-54). |
 | omp sessions | `omp --mode rpc` children of the daemon, one per build, review, or plan node, in the item's worktree. Spawned `detached` so a process-group kill reaches grandchildren. |
@@ -57,7 +57,7 @@ flowchart LR
 | Path | Tracked? | Owner | Purpose |
 |------|----------|-------|---------|
 | `.factory/factory.db` | committed | daemon (via snapshot) | Source of truth, shared by clones |
-| `.factory/config.json` | committed | human | Port, role→model map, caps, loop limits, state-commit settings, default test command |
+| `.factory/config.json` | committed | human | Port, role→model map, caps, loop limits, state-commit settings, default test command, architecture doc path |
 | `.factory/main/` | gitignored | daemon | Worktree at **detached HEAD = `origin/main`**. Your checkout already has `main` checked out, and a branch can be checked out in only one worktree. Pushes go out as `git push origin HEAD:main`. |
 | `.factory/live/` | gitignored | daemon | Live WAL DB (`factory.db`, `-wal`, `-shm`) |
 | `.factory/worktrees/<item>-<attempt>/` | gitignored | executor | `git worktree add --lock -b factory/<item>-<attempt> <path> <base>`, where `base` is the SHA that passed the main-health check (D-46), never a moving `origin/main` |
@@ -140,6 +140,7 @@ flowchart LR
 | `loop.maxBuildAttempts` | 3 | Counts only iterations where build or test failed. |
 | `loop.maxReviewRounds` | 2 | Counts only `changes` verdicts. |
 | `loop.maxParallel` | 2 | Max runs in `running` state. |
+| `architectureDoc` | `docs/factory/architecture.md` | Repo-relative path the executor, reviewer and planner prompts point at (`{{#architecture_doc}}` sections). A non-empty string or `null`; `null` omits those sentences (the planner's step 1 becomes "Read the code this item touches"). |
 
 **Gates.** A `failure` gate opens on the node that exhausted its budget (item → `blocked`, run → `paused`). Approve raises that limit by one more full budget (limit × (1 + approvals)); counters are never reset. Reject → item `cancelled`, run `failed`, then retro. A `merge` gate approve → merge → item `done`, run `completed`, and retro in one transaction, then the state commit, then remote branch deletion, then worktree + local branch removal. Reject → close the PR with the note, then one transaction: run `cancelled`, item back to `ready`, retro; only afterwards remote branch deletion, then worktree + local branch removal. Cleanup steps each re-check for a stop first. Gates are decided via `factory approve|reject|override <gate> [--note]` or from the UI gate card (D-54), both `POST /api/gates/:id/decision`; `gate.closed` relaunches the paused run.
 
@@ -161,7 +162,7 @@ Spend and cap are compared rounded to whole micro-dollars (`Math.round(usd × 1e
 
 **Main-health install.** The check's `npm ci` writes only `.factory/main/factory/node_modules`, which is gitignored. With the current manifest and lockfile the install leaves tracked files unchanged, and the state commit's `clean -fd` (no `-x`) keeps the ignored `node_modules`. `npm ci` runs only when the default command executes for a newly tested SHA; cached results (same SHA, `factory.db`-only changes) run no `npm ci`.
 
-**Self-modification.** If a merged diff touches `factory/`, the merge output records `touches_factory: true`, and the retro writes the hint `daemon code changed on main — restart the daemon to pick it up` to `notes` and the log. The daemon does not restart itself; restart it by hand after pulling.
+**Self-modification.** If a merged diff touches the factory package (`git diff --quiet origin/main...HEAD -- ':(literal)<package dir relative to the repo root>'` exits 1; the whole diff when the package is the repo root; always false when the package is outside the repo, D-56), the merge output records `touches_factory: true`, and the retro writes the hint `daemon code changed on main — restart the daemon to pick it up` to `notes` and the log. The daemon does not restart itself; restart it by hand after pulling.
 
 **Shared run kit** (`run-kit.ts`): both templates use `runKit(ctx)` (node-run begin/end with the failing node tracked as `cur`, CAS status setters, one-transaction `atomic`, the session runner that persists spend first, reviewer-style `contain`, the cost gate, retro writing) and `drive()`, the re-entrant loop (read rows → pure `nextStep` → execute; returns on `wait`/`open_*`) with the fail-fast handler above.
 
@@ -181,7 +182,7 @@ flowchart LR
 
 | Node | Rule | `output` |
 |------|------|----------|
-| `plan` | Cost gate first (same rule as `build`/`review`, gate on node `plan`). omp session at `roles.executor.heavy` in the item's worktree (on the checked `origin/main` SHA); prompt from `prompts/planner.md` with the item title/body, its ancestors' titles/bodies (root first; a repeated ancestor id, i.e. a `parent_id` cycle, throws before the session), the human notes (with decision) of every closed gate on **all** of the item's runs, oldest first (`store.listItemGates`), and the instruction to read this doc and the code. Containment exactly like the reviewer: `pre_sha` is recorded on the node and as `runs.head_sha` (restart recovery overwrites the node's output); after the session, a dirty tree or moved HEAD is reset `--hard` to it + clean. A session that is not `completed`, or text `parsePlan` rejects, throws → node `failed`, run `failed`, item `ready` (D-41). | the parsed plan `{summary, children}` (+ `reverted: true` if containment fired) |
+| `plan` | Cost gate first (same rule as `build`/`review`, gate on node `plan`). omp session at `roles.executor.heavy` in the item's worktree (on the checked `origin/main` SHA); prompt from `prompts/planner.md` with the item title/body, its ancestors' titles/bodies (root first; a repeated ancestor id, i.e. a `parent_id` cycle, throws before the session), the human notes (with decision) of every closed gate on **all** of the item's runs, oldest first (`store.listItemGates`), and the instruction to read the code this item touches (always) and the configured architecture doc (only when `architectureDoc` is non-null). Containment exactly like the reviewer: `pre_sha` is recorded on the node and as `runs.head_sha` (restart recovery overwrites the node's output); after the session, a dirty tree or moved HEAD is reset `--hard` to it + clean. A session that is not `completed`, or text `parsePlan` rejects, throws → node `failed`, run `failed`, item `ready` (D-41). | the parsed plan `{summary, children}` (+ `reverted: true` if containment fired) |
 | `plan_gate` | Opens a `plan` gate, question `Approve plan for #<id> <title> (<n> children)?`, recommendation the plan as markdown (summary, then a numbered list: title, tier, template, deps as list numbers, full body). One transaction: item → `blocked`, gate, run → `paused`. The node stays `running` until decided; an interrupted one is revived. | |
 | `retro` | `computeRetro` over the node runs, no findings | |
 
@@ -223,7 +224,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | File | Owns |
 |------|------|
 | `main.ts` | Entrypoint: wiring, startup order, shutdown hook order. |
-| `paths.ts` | Resolves repo root (`git rev-parse --show-toplevel`) and every `.factory/` path. |
+| `paths.ts` | Resolves repo root (`git rev-parse --show-toplevel`) and every `.factory/` path. `uiDir` and `packageDir` come from the factory package's own location, not the repo root. |
 | `lifecycle.ts` | Port-bind instance lock, shutdown hook registry with shared grace deadline, signal handlers. |
 | `db.ts` | Schema migrations, `openDb`, `tx` (savepoint nesting), `snapshot` (`VACUUM INTO`). |
 | `store.ts` | Typed data access: CAS transitions, cycle-checked deps, dispatch query, batch import, one event per mutation after commit. |
@@ -544,9 +545,14 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 - Decision: Four elevation tokens (`surface-sunken`, `surface`, `surface-raised`, `surface-overlay`) with a grey canvas; `Stack`/`Inline`/`Surface` primitives on a fixed spacing scale; status colors follow HP-HMI: grey normal, blue-grey in progress, amber needs a human (`blocked`, `paused`, open gate), red abnormal (`failed`, red `main`, shown in the header as a labeled indicator because it blocks dispatch). Details in [ui-design.md](ui-design.md).
 - Consequences: `blocked` changes from red to amber. `--card` maps to `surface-raised`, `--popover` to `surface-overlay`. Light `--destructive` darkens to red-700 so API error text meets AA on the grey canvas. The UI now reads `GET /api/health` (refetched on `main.red`/`main.green`).
 
-### D-56 Mermaid diagrams in markdown, lazy-loaded
-- Context: Plans that change data flow or architecture are easier to review as a diagram than as prose. The planner's diagram reaches the UI in the plan gate's recommendation. The shared `Markdown` component (`components/markdown.tsx`) also renders item bodies and other gate recommendations, so a diagram there renders the same way.
-- Decision: `components/markdown.tsx` renders fenced `mermaid` flowcharts (`flowchart`, `flowchart-v2`, `flowchart-elk`) with `mermaid` (`securityLevel: 'strict'`; theme follows the `dark` class and cannot be overridden by a diagram's frontmatter), loaded with `import('mermaid')` so it is its own chunk and stays out of the main bundle. Other diagram types stay plain code. Mermaid's internal `error` type (what it draws for unrecognized input) counts as a failure. Sources over Mermaid's `maxTextSize` are rejected up front (Mermaid would otherwise draw its own error diagram). A parse or render failure shows the source block with an error note. Raw HTML stays escaped (no rehype-raw). The planner prompt asks for a flowchart when a plan changes data flow or architecture.
+### D-56 The daemon runs against any git repo
+- Context: #76: the factory assumed its target repo contained `factory/` and `skills/`.
+- Decision: The daemon can run against any git repo; the factory package location is independent of the target repo. `uiDir` resolves from the package (`ui/dist`), `touches_factory` is `git diff --quiet origin/main...HEAD -- ':(literal)<package dir relative to the repo root>'` (exit 1 = touched; the whole diff when the package is the repo root; false when outside), and the architecture doc path is the `architectureDoc` config key (default `docs/factory/architecture.md`, `null` to omit). `factory import` still reads the prd skill from the factory checkout.
+- Consequences: `defaultTestCmd` still assumes `--prefix factory`; a target repo without it must set its own. No `factory init`. Advisory: `npm run daemon --prefix factory` works only inside a checkout that contains the package (otherwise run the CLI from the factory checkout with the target repo as cwd); the target repo needs `origin/main`, a GitHub remote (the forge uses `gh`), and its own `.gitignore` entries for `.factory/main/`, `.factory/live/`, `.factory/worktrees/` and `.factory/sessions/`.
+
+### D-57 Mermaid diagrams in markdown, lazy-loaded
+- Context: Plans that change data flow or architecture are easier to review as a diagram than as prose. The planner's diagram reaches the UI in the plan gate's recommendation. The shared `Markdown` component (`components/markdown.tsx`) also renders item bodies, so a diagram there renders the same way.
+- Decision: `components/markdown.tsx` renders fenced `mermaid` flowcharts (`flowchart`, `flowchart-v2`, `flowchart-elk`) with `mermaid` (`securityLevel: 'strict'`; theme follows the `dark` class and cannot be overridden by a diagram's frontmatter), loaded with `import('mermaid')` so it is its own chunk and stays out of the main bundle. Other diagram types stay plain code. Mermaid's internal `error` type (what it draws for unrecognized input) counts as a failure. Sources over Mermaid's `maxTextSize` are rejected up front (Mermaid would otherwise draw its own error diagram). A parse or render failure shows the source block with the fixed note `Diagram could not be rendered; showing source.`; Mermaid's error text is never shown, since it can echo the whole source. Raw HTML stays escaped (no rehype-raw). The planner prompt asks for a flowchart when a plan changes data flow or architecture. Only plan-gate recommendations render through the shared `Markdown` renderer; merge and failure gate recommendations stay plain text (`gate-card.tsx`).
 - Consequences: Diagram rendering needs the browser; the planner's JSON carries the diagram as an escaped string. Other diagram types and diagram editing are out of scope.
 
 ## 9. Open risks and v1 backlog
