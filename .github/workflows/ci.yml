@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  pull_request:
+    paths-ignore:
+      - '.factory/**'
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '.factory/**'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.x' # engines: >=24.15
+      - name: Git identity for tests
+        run: |
+          git config --global user.name "github-actions"
+          git config --global user.email "github-actions@users.noreply.github.com"
+      - name: Factory install, test, typecheck; UI install, build, typecheck
+        run: |
+          npm ci --prefix factory --prefer-offline --no-audit --no-fund && npm test --prefix factory && npm run typecheck --prefix factory && npm ci --prefix factory/ui --prefer-offline --no-audit --no-fund && npm run build:ui --prefix factory && npm --prefix factory/ui run typecheck

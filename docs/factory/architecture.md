@@ -201,7 +201,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | omp flags | `--mode rpc --no-ui --approval-mode yolo --model <m> --cwd <wt> --session-dir .factory/sessions --max-cost <usd>`. `yolo` makes approval prompts fail closed instead of hanging. Spawned `detached`; kill is by process group. |
 | `--max-time` | **Never used.** On expiry it ends with `status:"completed"` and no signal that time ran out. The runner's own timer is the only timeout (`SessionStatus` `timeout`). |
 | `cost_cap` | `--max-cost` yields `prompt_result.status:"error"`, `error.code:"cost_cap"`, and can overshoot by one request. Mapped to `SessionStatus` `cost_cap`, which fails the build. |
-| gh | Always pass `--title` and `--body-file` (written to a temp file); `GH_PROMPT_DISABLED=1`. Merge with `gh pr merge <n> --squash --match-head-commit <sha>`. **Never** `--delete-branch` (worktree-removal bugs, cli/cli#14537); the daemon removes the worktree and branches after `MERGED`. The repo has no CI and `gh pr checks` exits 1 with no checks, so read `gh pr view --json number,state,mergeable,mergeStateStatus,headRefOid,statusCheckRollup`, retrying up to 5× while `mergeable` is `UNKNOWN`. |
+| gh | Always pass `--title` and `--body-file` (written to a temp file); `GH_PROMPT_DISABLED=1`. Merge with `gh pr merge <n> --squash --match-head-commit <sha>`. **Never** `--delete-branch` (worktree-removal bugs, cli/cli#14537); the daemon removes the worktree and branches after `MERGED`. The repo runs CI (`ci.yml`) and CodeQL (`codeql.yml`), but the daemon neither waits for nor gates on their checks; the merge gate is the human's. Read `gh pr view --json number,state,mergeable,mergeStateStatus,headRefOid,statusCheckRollup` (the `checks` count is recorded, never gated on), retrying up to 5× while `mergeable` is `UNKNOWN`. |
 | git worktrees | Create with `--lock`; `git worktree prune` on startup and before re-adding `.factory/main`. Only the daemon fetches. Linked worktrees share refs, packed-refs, and config, so those operations go through the one queue. Removal: `unlock`, `remove --force`, `branch -D`; idempotent (a path git does not know is skipped, a registered worktree whose dir is gone is still removed, an absent branch is skipped). |
 | Signing | The user's global 1Password SSH signer hangs or fails unattended, so every factory commit passes `-c commit.gpgsign=false` (`DAEMON_COMMIT_FLAGS`). Test fixtures set the same in their temp repos. |
 | Remote transport | The daemon reaches GitHub over HTTPS with the gh token (`gitRemoteEnv()`, D-45), never SSH; the 1Password SSH agent refuses without a present human. The user's remote URL is untouched. |
@@ -371,7 +371,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 ### D-21 Merge through a PR
 - Context: PR + `factory approve`, local squash, or approve on GitHub?
 - Decision: Push the branch, open a PR with `gh`, post the review verdict as a comment; on `factory approve`, `gh pr merge --squash`, sync, commit the DB, push.
-- Consequences: Relies on the repo having no branch protection or CI; `--match-head-commit` guards against late pushes.
+- Consequences: The daemon does not wait for or gate on CI checks; the human's merge gate decides. Required status checks must stay off, or `gh pr merge` fails. `--match-head-commit` guards against late pushes.
 
 ### D-22 Unattended executor permissions
 - Context: How much permission and spend do executors get?
@@ -529,6 +529,11 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 - Context: #68: one heavy (opus) session cost $4.00 against the single $2 `caps.itemCostUsd`, so the gate opened before review; spend ($4.0009) already exceeded cap × 2, so approving opened a second gate immediately. `caps.sessionCostUsd` ($5) above the item cap made every heavy item gate before review.
 - Decision: `caps.itemCostUsd` is a map `{heavy: 8, standard: 3, light: 1}` that replaces the number; the gate uses the item's tier (null → standard). The effective cap is `spend at the latest approved cost gate + tier cap` (no approval: the tier cap). The spend at a gate is parsed from its question (`has spent $<x> (cap`), which already carries it exactly (whole micro-dollars), so no schema change. Comparison is in whole micro-dollars and the tier cap counts as at least 1 micro-dollar, so an accepted sub-micro-dollar cap (e.g. `1e-7`) still gives strictly positive headroom: approval always lets one more session start instead of reopening the gate on the same rounded spend.
 - Consequences: An approval always lets the next session start, whatever the overshoot; it stops being a fixed multiple of the cap. The question wording is now load-bearing (`costGateSpend` throws on an unreadable one). A tier cap below $0.000001 behaves as $0.000001. Per-session caps by tier remain out of scope.
+
+### D-54 Repo CI and CodeQL are informational
+- Context: #78 added CI and CodeQL workflows. The factory's merge gate is already the human's (D-07), and `factory: state` commits must not trigger CI.
+- Decision: `ci.yml` (PRs and pushes to `main`, `paths-ignore: .factory/**`) and `codeql.yml` (`javascript-typescript`, PRs, pushes to `main`, weekly) run on the repo. The daemon reads `statusCheckRollup` only as a count and never waits for or gates on it.
+- Consequences: Required status checks must stay off in branch protection, or `gh pr merge` fails. A red check is visible on the PR at the merge gate but does not block the daemon.
 
 ## 9. Open risks and v1 backlog
 
