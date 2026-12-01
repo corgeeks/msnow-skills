@@ -46,7 +46,7 @@ test('git.commitState defaults to true and accepts only a boolean', () => {
   for (const v of ['false', 0, null]) assert.throws(() => parseConfig({ git: { commitState: v } }), /git\.commitState/);
 });
 
-test('committed .factory/config.json equals DEFAULT_CONFIG', () => {
+test('committed .factory/config.json parses (user settings may differ from defaults)', () => {
   const path = join(import.meta.dirname, '../../../.factory/config.json');
-  assert.deepEqual(loadConfig(path), DEFAULT_CONFIG);
+  loadConfig(path);
 });
