@@ -164,6 +164,7 @@ Without the link, use `node factory/src/cli/main.ts <command>` in place of `fact
 - `daemon [--port n]` — run the daemon in the foreground.
 - `status [--json]` — counts, active items, open gates, waiting items.
 - `show <id> [--json]` — item detail with runs and gates.
+- `brief <id>` — markdown brief of an item (children, runs, gates, latest plan proposal, last retro) to resume planning in a harness session.
 - `add --title T [...]` — create an item (`--type`, `--parent`, `--body`, `--spec`, `--tier`, `--test-cmd`, `--depends-on`, `--ready`).
 - `import <prd-dir> [--dry-run]` — import a PRD directory as a work-item tree.
 - `start <id...> | --all` — queue ready leaves (`ready` → `queued`).
