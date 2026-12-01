@@ -273,7 +273,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `routes/__root.tsx` | App shell: sidebar layout, tooltip provider, sunken canvas. |
 | `routes/index.tsx` | Work-item tree with URL-held filters. |
 | `components/items/issue-table.tsx` | `IssueTable`: id, title link, type, status, template, updated; used for deps, dependents and children. |
-| `routes/items.$id.tsx` | Item detail: sunken page of `Surface`s (title, metadata, description, acceptance criteria, deps, dependents, children, runs). The body splits at the first line starting with `**Done when:**` or a `Done when` ATX (`## Done when`) or Setext (`Done when` over `---`/`===`) heading, case-insensitive; lines such as `**Done when ready**` do not match. |
+| `routes/items.$id.tsx` | Item detail: sunken page of `Surface`s (title, metadata, description, acceptance criteria, deps, dependents, children, runs). The body is parsed as Markdown and splits at the first top-level depth-2 heading (ATX `## Done when` or Setext) whose text is exactly `Done when` (any case) or paragraph line starting `**Done when:**`; a marker inside a code block, or a line such as `**Done when ready**`, does not match (D-60). |
 | `routes/runs.$id.tsx` | Run detail: header, node timeline, gates, live activity. |
 | `routes/gates.tsx` | Open and recently closed gates with selectable approve/reject commands. A `plan` gate's recommendation renders as scrollable markdown. |
 
@@ -569,6 +569,11 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 - Context: Planning is iterative across sessions, but a re-plan started from the item body and bare gate notes, and a human resuming in a harness had to reassemble state from several endpoints.
 - Decision: `renderBrief` builds one markdown document from the store (no new state); `GET /api/items/:id/brief` serves it and `factory brief <id>` prints it. The planner prompt gets the most recent earlier proposal and its gate decision/note (`lastProposal`), latest only. D-50 semantics are untouched.
 - Consequences: No transcript storage or model summaries; the brief is derived on demand, so it never goes stale. A plan node that failed before completing contributes no proposal. Free text in the brief (item body, gate notes, the proposal) is rendered as a blockquote, with CR/CRLF normalized to LF, so an unclosed code fence in any of them cannot swallow later sections.
+
+### D-60 Item body split by parsing Markdown
+- Context: A regex split on `Done when` matched inside fenced code and on non-headings such as `## Done when##`, and rendering the halves as separate documents broke reference links defined in the other half.
+- Decision: `splitBody` (`src/shared/done-when.ts`) parses the body with `mdast-util-from-markdown` and splits at the first top-level depth-2 heading whose text is exactly `Done when` (case-insensitive), or the first paragraph line starting `**Done when:**`. The document's link reference definitions are appended to both halves.
+- Consequences: `mdast-util-from-markdown` is a direct `factory` devDependency (the UI imports `shared/` source, so it must resolve from there). Definitions nested in containers are copied by source slice, so only single-line ones survive intact.
 
 ## 9. Open risks and v1 backlog
 

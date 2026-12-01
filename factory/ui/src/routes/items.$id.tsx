@@ -7,25 +7,11 @@ import { Badge } from '@/components/ui/badge';
 import { IssueTable } from '@/components/items/issue-table';
 import { Stack, Inline, Surface } from '@/components/layout';
 import { Markdown } from '@/components/markdown';
+import { splitBody } from '../../../src/shared/done-when.ts';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
 export const Route = createFileRoute('/items/$id')({ component: Page });
-
-// The acceptance criteria start at the first `**Done when:**` line, `Done when` ATX heading, or `Done when` Setext heading.
-const DONE_WHEN = new RegExp(
-  [
-    String.raw`^[ \t]*\*\*done when:\*\*`,
-    String.raw`^ {0,3}#{1,6}[ \t]+done when[ \t]*(?:#+[ \t]*)?\r?$`,
-    String.raw`^ {0,3}done when[ \t]*\r?\n {0,3}(?:=+|-+)[ \t]*\r?$`,
-  ].join('|'),
-  'im',
-);
-
-function splitBody(body: string): [string, string] {
-  const at = body.search(DONE_WHEN);
-  return at < 0 ? [body, ''] : [body.slice(0, at), body.slice(at)];
-}
 
 const linkCls = 'hover:underline focus-visible:rounded-sm focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none';
 
