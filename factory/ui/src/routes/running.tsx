@@ -63,9 +63,9 @@ function RunSurface({ d }: { d: ActiveRun }) {
         <span>{formatCost(run.cost_usd)}</span>
         <span className="text-muted-foreground">node: <span className="text-foreground">{current}</span></span>
       </Inline>
-      {graph && <FlowGraph nodes={workflowNodes(graph, [...node_runs].sort((a, b) => a.id - b.id), gates)} edges={graph.edges} compact />}
+      {graph && <FlowGraph nodes={workflowNodes(graph, [...node_runs].sort((a, b) => a.id - b.id), gates)} edges={graph.edges} />}
       {open.map((g) => (
-        <Link key={g.id} to="/gates" hash={`gate-${g.id}`} className="block rounded-md border border-amber-500 px-3 py-2 text-sm underline">
+        <Link key={g.id} to="/runs/$id" params={{ id: String(run.id) }} hash={`gate-${g.id}`} className="block rounded-md border border-amber-500 px-3 py-2 text-sm underline">
           Gate #{g.id} ({g.node}): {g.question}
         </Link>
       ))}

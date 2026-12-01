@@ -1,4 +1,3 @@
-import { useEffect } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { GateCard } from '@/components/runs/gate-card';
 import { Stack, Surface } from '@/components/layout';
@@ -12,8 +11,6 @@ function Page() {
   const { data: gates, error } = useResource(api.gates(), { refetchOn: ['gate.opened', 'gate.closed', 'run.updated'] }); // run.updated: a run gaining its PR changes gate links
   const { data: runs } = useResource(api.runs(), { refetchOn: ['run.created'] });
   const { data: items } = useResource(api.items(), { refetchOn: ['item.created', 'item.updated'] });
-  const loaded = !!gates;
-  useEffect(() => { if (loaded) document.getElementById(location.hash.slice(1))?.scrollIntoView(); }, [loaded]); // `/gates#gate-<id>` deep link; the cards render after the fetch
   if (!gates) return error ? <p className="text-destructive">{error.message}</p> : <Skeleton className="h-40 w-full" />;
   const open = gates.filter((g) => g.closed_at === null).sort((a, b) => a.opened_at.localeCompare(b.opened_at));
   const closed = gates.filter((g) => g.closed_at !== null).slice(0, 20); // server orders closed by closed_at desc

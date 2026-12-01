@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { Stack, Surface } from '@/components/layout';
 import { StatusBadge } from '@/components/status-badge';
@@ -32,6 +33,8 @@ function NotFound() {
 function RunView({ id }: { id: number }) {
   const { data, error } = useResource(api.run(id), { refetchOn: ['run.updated', 'node.updated', 'gate.opened', 'gate.closed'] });
   const item = useResource(data ? api.item(data.run.item_id) : null, { refetchOn: ['item.updated'] }).data;
+  const loaded = !!data;
+  useEffect(() => { if (loaded) document.getElementById(location.hash.slice(1))?.scrollIntoView(); }, [loaded]); // `/runs/<id>#gate-<gid>` deep link; the cards render after the fetch
   if (error instanceof ApiError && error.status === 404) return <NotFound />;
   if (!data) return error ? <p className="text-destructive">{error.message}</p> : <Skeleton className="h-40 w-full" />;
   const { run, node_runs, gates } = data;

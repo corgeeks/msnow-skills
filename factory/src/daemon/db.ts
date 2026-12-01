@@ -98,6 +98,20 @@ UPDATE work_items SET closed_at = coalesce(
      ORDER BY e.seq DESC LIMIT 1),
   updated_at)
 WHERE status IN ('done', 'cancelled');`,
+  // v5: projects (key format ^[A-Z][A-Z0-9]{1,9}$ is checked in app code; the CHECK only guards the first letter)
+  // and per-project item labels KEY-n. ids stay the primary identity; project_seq is unique per project.
+  // last_seq is the highest seq ever issued in the project, so keys are never reused: after FAC-1 moves out of an
+  // otherwise empty project the next item is FAC-2 (not COALESCE(MAX(project_seq), 0) + 1, which would reissue FAC-1).
+  `CREATE TABLE projects (
+  key         TEXT PRIMARY KEY CHECK (key GLOB '[A-Z]*'),
+  name        TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  last_seq    INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+ALTER TABLE work_items ADD COLUMN project_key TEXT REFERENCES projects(key);
+ALTER TABLE work_items ADD COLUMN project_seq INTEGER;
+CREATE UNIQUE INDEX work_items_project_seq ON work_items(project_key, project_seq) WHERE project_key IS NOT NULL;`,
 ];
 
 export function schemaVersion(db: DatabaseSync): number {

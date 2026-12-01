@@ -64,8 +64,8 @@ function StepNode({ data }: NodeProps<Node<Data>>) {
 
 const nodeTypes = { step: StepNode };
 
-/** Read-only workflow DAG. `compact` lets the whole graph shrink to the container instead of scrolling (overviews listing several graphs). */
-export function FlowGraph({ nodes, edges, compact = false }: { nodes: FlowNode[]; edges: FlowEdge[]; compact?: boolean }) {
+/** Read-only workflow DAG. */
+export function FlowGraph({ nodes, edges }: { nodes: FlowNode[]; edges: FlowEdge[] }) {
   const pos = useMemo(() => layout(nodes, edges), [nodes, edges]);
   const rfNodes: Node<Data>[] = nodes.map((n) => ({
     id: n.id, type: 'step', position: pos.get(n.id)!, width: W, height: H,
@@ -87,7 +87,7 @@ export function FlowGraph({ nodes, edges, compact = false }: { nodes: FlowNode[]
   const minWidth = (Math.max(...all.map((p) => p.x)) + W) * 1.1, height = (Math.max(...all.map((p) => p.y)) + H) * 1.1 + 80;
   return (
     <div className="w-full overflow-x-auto rounded-lg border" tabIndex={0} role="region" aria-label="Workflow graph">
-      <div style={{ minWidth: compact ? undefined : minWidth, height }}>
+      <div style={{ minWidth, height }}>
       <ReactFlow
         nodes={rfNodes} edges={rfEdges} nodeTypes={nodeTypes} fitView minZoom={0.1} fitViewOptions={{ padding: 0.05, maxZoom: 1 }}
         nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} nodesFocusable={false} edgesFocusable={false}
