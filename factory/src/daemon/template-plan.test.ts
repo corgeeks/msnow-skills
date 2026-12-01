@@ -128,7 +128,7 @@ function setup(t: TestContext, vars: (n: number) => string[]) {
 
 test('approve creates the children with mapped deps; item ready, run completed, no PR; planner edits are reverted', async (t) => {
   // The planner commits and leaves dirt; containment must undo both before the gate opens.
-  const f = setup(t, () => ['FAKE_OMP_SCENARIO=edit', 'FAKE_OMP_EDIT=echo x > junk.txt && git add -A && git -c user.name=p -c user.email=p@p -c commit.gpgsign=false commit -qm junk && echo y > dirt.txt && echo "graph LR; a-->b" > "$STAGE/flow.mmd"', `STAGE=${join(f.repos.dir, 'artifacts', 'runs', String(a.runId))}`, `FAKE_OMP_TEXT=${goodPlan}`]);
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=edit', 'FAKE_OMP_EDIT=echo x > junk.txt && git add -A && git -c user.name=p -c user.email=p@p -c commit.gpgsign=false commit -qm junk && echo y > dirt.txt && echo "graph LR; a-->b" > "$STAGE/flow.mmd" && echo x > "$STAGE/a_b.exe"', `STAGE=${join(f.repos.dir, 'artifacts', 'runs', String(a.runId))}`, `FAKE_OMP_TEXT=${goodPlan}`]);
   const a = f.start(1);
   const base = worktrees.headSha(a.wt.path);
   await a.run();
@@ -148,6 +148,7 @@ test('approve creates the children with mapped deps; item ready, run completed, 
   assert.match(g.recommendation!, /changes were reverted/);
   assert.ok(f.prompts[0].includes(join(f.repos.dir, 'artifacts', 'runs', String(a.runId))));
   assert.deepEqual(g.artifacts.map((x) => [x.name, x.mime]), [['flow.mmd', 'text/vnd.mermaid']]);
+  assert.match(g.recommendation!, /\n\nArtifacts skipped: a\\_b\\\.exe \(unsupported type\)$/); // Markdown-escaped on plan gates
   const planRow = f.store.listNodeRuns(a.runId).find((n) => n.node === 'plan')!;
   assert.equal(JSON.parse(planRow.output!).children.length, 3);
 

@@ -162,7 +162,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
           store.openGate({
             run_id: runId, node: 'plan_gate', kind: 'plan',
             question: `Approve plan for #${i.id} ${i.title} (${plan.children.length} children)?`,
-            ...k.attach(planMarkdown(plan) + (plan.reverted ? '\n\nNote: the planner modified the worktree; its changes were reverted.' : '')),
+            ...k.attach(planMarkdown(plan) + (plan.reverted ? '\n\nNote: the planner modified the worktree; its changes were reverted.' : ''), { markdown: true }),
           });
           k.setRun('running', 'paused');
         });

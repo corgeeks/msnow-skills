@@ -39,26 +39,21 @@ function readRegular(path: string, limit: number): Buffer | undefined {
   } finally { closeSync(fd); }
 }
 
-/** Replaces `stagingDir/name` with `data` by rename, never opening or deleting the existing entry: a symlink or hard link the agent left there is replaced (not written through), and a directory is moved aside to a dot-name (kept, never recursively deleted; ingest reports it as skipped). */
-export function publish(stagingDir: string, name: string, data: Buffer): void {
-  const tmp = join(stagingDir, `.${name}.${randomBytes(6).toString('hex')}.tmp`); // starts with "." so it can never be ingested; exclusive create below
-  const dest = join(stagingDir, name);
-  writeFileSync(tmp, data, { flag: 'wx' });
-  try {
-    if (lstatSync(dest, { throwIfNoEntry: false })?.isDirectory()) renameSync(dest, `${tmp}.dir`);
-    renameSync(tmp, dest);
-  } catch (e) { rmSync(tmp, { force: true }); throw e; }
-}
+/** Reads `blob` back and compares it to the bytes it should hold; unreadable counts as not intact. */
+const intact = (blob: string, data: Buffer): boolean => {
+  try { return readRegular(blob, data.length)?.equals(data) ?? false; } catch { return false; }
+};
 
-/** Writes `data` to `blobsDir/<sha256>` unless a regular file is already there; anything else at that path (directory, symlink) is replaced. The temp file is created exclusively and removed if publication fails. */
-function storeBlob(blobsDir: string, sha256: string, data: Buffer): void {
+/** Makes `blobsDir/<sha256>` hold `data`. An existing regular file is reused only if it reads back identical; a truncated, altered, unreadable or non-regular entry (symlink, ...) is replaced by rename. A directory is left untouched and returned as a skip reason. The temp file is created exclusively and removed if publication fails. */
+function storeBlob(blobsDir: string, sha256: string, data: Buffer): string | undefined {
   const blob = join(blobsDir, sha256);
-  if (lstatSync(blob, { throwIfNoEntry: false })?.isFile()) return;
+  const st = lstatSync(blob, { throwIfNoEntry: false });
+  if (st?.isDirectory()) return 'blob path is a directory';
+  if (st?.isFile() && intact(blob, data)) return;
   mkdirSync(blobsDir, { recursive: true });
   const tmp = `${blob}.${randomBytes(6).toString('hex')}.tmp`;
   try {
     writeFileSync(tmp, data, { flag: 'wx' });
-    rmSync(blob, { recursive: true, force: true });
     renameSync(tmp, blob);
   } catch (e) { rmSync(tmp, { force: true }); throw e; }
 }
@@ -66,15 +61,29 @@ function storeBlob(blobsDir: string, sha256: string, data: Buffer): void {
 /** The first of `paths` that is a symlink. The store root and its directories (`runs`, `blobs`) must be real: a write or recursive delete through a link would leave the store. */
 export const symlinked = (...paths: string[]): string | undefined => paths.find((p) => lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink());
 
-/** Copies the staging dir's top-level regular files with an allowed name, type and size into `blobsDir/<sha256>`. `first` is ingested before the rest so a generated file always gets a slot. A missing staging dir yields nothing; a symlinked staging dir, store root, `runs` or `blobs` dir is refused; an unreadable staging dir is reported as skipped. */
-export function ingest(stagingDir: string, blobsDir: string, first?: string): Ingested {
+/** Copies the staging dir's top-level regular files with an allowed name, type and size into `blobsDir/<sha256>`. `generated` (the merge gate's diff) is stored from memory, first and independent of the staging dir, so it always gets a slot and survives an unusable staging dir; a staged file of that name is ignored. A missing staging dir yields nothing; a symlinked staging dir, store root, `runs` or `blobs` dir is refused; an unreadable staging dir is reported as skipped. */
+export function ingest(stagingDir: string, blobsDir: string, generated?: { name: string; data: Buffer }): Ingested {
   const out: Ingested = { files: [], skipped: [] };
+  const storeLink = symlinked(dirname(blobsDir), blobsDir);
+  if (storeLink) { out.skipped.push({ name: basename(storeLink), reason: 'symlinked store directory' }); return out; }
+  let total = 0;
+  const add = (name: string, data: Buffer) => {
+    const mime = MIME[extname(name).toLowerCase()];
+    const sha256 = createHash('sha256').update(data).digest('hex');
+    const bad = storeBlob(blobsDir, sha256, data);
+    if (bad) { out.skipped.push({ name, reason: bad }); return; }
+    total += data.length;
+    out.files.push({ name, mime, size: data.length, sha256 });
+  };
+  if (generated) {
+    try { add(generated.name, generated.data); } catch (e) { out.skipped.push({ name: generated.name, reason: `unreadable: ${(e as NodeJS.ErrnoException).code ?? 'error'}` }); }
+  }
   let names: string[];
   try {
     const dir = lstatSync(stagingDir, { throwIfNoEntry: false });
     if (!dir) return out;
     if (!dir.isDirectory()) { out.skipped.push({ name: '(staging dir)', reason: 'not a directory' }); return out; }
-    const link = symlinked(dirname(dirname(stagingDir)), dirname(stagingDir), dirname(blobsDir), blobsDir);
+    const link = symlinked(dirname(stagingDir));
     if (link) { out.skipped.push({ name: basename(link), reason: 'symlinked store directory' }); return out; }
     names = readdirSync(stagingDir).sort();
   } catch (e) {
@@ -82,27 +91,22 @@ export function ingest(stagingDir: string, blobsDir: string, first?: string): In
     if (code !== 'ENOENT') out.skipped.push({ name: '(staging dir)', reason: `unreadable: ${code ?? 'error'}` }); // vanished after lstat = nothing staged
     return out;
   }
-  if (first && names.includes(first)) names.unshift(...names.splice(names.indexOf(first), 1));
-  let total = 0;
   for (const name of names) {
+    if (name === generated?.name) continue;
     const skip = (reason: string) => out.skipped.push({ name, reason });
     if (!NAME.test(name)) { skip('invalid name'); continue; }
     try {
       const path = join(stagingDir, name);
       const st = lstatSync(path);
       if (!st.isFile()) { skip('not a regular file'); continue; }
-      const mime = MIME[extname(name).toLowerCase()];
-      if (!mime) { skip('unsupported type'); continue; }
+      if (!MIME[extname(name).toLowerCase()]) { skip('unsupported type'); continue; }
       if (st.size > MAX_FILE) { skip('over 20 MiB'); continue; }
       if (out.files.length >= MAX_FILES) { skip('over 50 files'); continue; }
       if (total + st.size > MAX_TOTAL) { skip('over 100 MiB total'); continue; }
       const data = readRegular(path, MAX_FILE);
       if (!data) { skip('not a regular file'); continue; }
       if (total + data.length > MAX_TOTAL) { skip('over 100 MiB total'); continue; } // the file may have grown since lstat
-      const sha256 = createHash('sha256').update(data).digest('hex');
-      storeBlob(blobsDir, sha256, data);
-      total += data.length;
-      out.files.push({ name, mime, size: data.length, sha256 });
+      add(name, data);
     } catch (e) { skip(`unreadable: ${(e as NodeJS.ErrnoException).code ?? 'error'}`); } // one bad file never aborts the gate
   }
   return out;

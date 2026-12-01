@@ -1,10 +1,10 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ingest, MAX_FILE, MAX_FILES, publish } from './artifacts.ts';
+import { ingest, MAX_FILE, MAX_FILES } from './artifacts.ts';
 
 const dirs = (t: TestContext) => {
   const root = mkdtempSync(join(tmpdir(), 'factory-art-'));
@@ -104,62 +104,66 @@ test('a symlinked staging dir is refused, never followed', (t) => {
   assert.equal(existsSync(d.blobs), false);
 });
 
-test('`first` is ingested ahead of the caps: it fits even when 50 files sort before it', (t) => {
+test('`generated` is stored first, ahead of the caps; a staged file of that name is ignored', (t) => {
   const d = dirs(t);
   for (let i = 0; i < MAX_FILES; i++) writeFileSync(join(d.staging, `a${String(i).padStart(2, '0')}.txt`), String(i));
-  writeFileSync(join(d.staging, 'changes.diff'), 'diff');
-  const r = ingest(d.staging, d.blobs, 'changes.diff');
+  writeFileSync(join(d.staging, 'changes.diff'), 'planted');
+  const r = ingest(d.staging, d.blobs, { name: 'changes.diff', data: Buffer.from('diff') });
   assert.equal(r.files.length, MAX_FILES);
-  assert.equal(r.files[0].name, 'changes.diff');
+  assert.deepEqual(r.files[0], { name: 'changes.diff', mime: 'text/x-diff', size: 4, sha256: createHash('sha256').update('diff').digest('hex') });
   assert.deepEqual(r.skipped, [{ name: 'a49.txt', reason: 'over 50 files' }]);
 
   const big = dirs(t);
   for (let i = 0; i < 5; i++) writeFileSync(join(big.staging, `a${i}.mp4`), Buffer.alloc(MAX_FILE, i));
-  writeFileSync(join(big.staging, 'changes.diff'), Buffer.alloc(MAX_FILE, 9));
-  const b = ingest(big.staging, big.blobs, 'changes.diff');
+  const b = ingest(big.staging, big.blobs, { name: 'changes.diff', data: Buffer.alloc(MAX_FILE, 9) });
   assert.deepEqual(b.files.map((f) => f.name), ['changes.diff', 'a0.mp4', 'a1.mp4', 'a2.mp4', 'a3.mp4']);
   assert.deepEqual(b.skipped, [{ name: 'a4.mp4', reason: 'over 100 MiB total' }]);
 });
 
-test('publish replaces a symlink or hard link by rename and moves a directory aside; nothing is written through or deleted', (t) => {
+test('`generated` survives a missing, unreadable or unwritable staging dir', { skip: process.getuid?.() === 0 }, (t) => {
   const d = dirs(t);
-  const target = join(d.root, 'target.txt');
-  writeFileSync(target, 'original');
-  symlinkSync(target, join(d.staging, 'a.diff'));
-  linkSync(target, join(d.staging, 'b.diff'));
-  mkdirSync(join(d.staging, 'c.diff'));
-  writeFileSync(join(d.staging, 'c.diff', 'x'), 'x');
-  // a directory squatting on the old fixed temp name must not matter either
-  mkdirSync(join(d.staging, '.c.diff.tmp'));
-  writeFileSync(join(d.staging, '.c.diff.tmp', 'y'), 'y');
-  for (const n of ['a.diff', 'b.diff', 'c.diff']) publish(d.staging, n, Buffer.from('new'));
-  assert.equal(readFileSync(target, 'utf8'), 'original');
-  const left = readdirSync(d.staging).sort();
-  assert.deepEqual(left.filter((n) => !n.startsWith('.')), ['a.diff', 'b.diff', 'c.diff']);
-  assert.ok(lstatSync(join(d.staging, 'c.diff')).isFile());
-  const moved = left.find((n) => /^\.c\.diff\.[0-9a-f]+\.tmp\.dir$/.test(n))!;
-  assert.equal(readFileSync(join(d.staging, moved, 'x'), 'utf8'), 'x');
-  assert.equal(readFileSync(join(d.staging, '.c.diff.tmp', 'y'), 'utf8'), 'y');
-  assert.equal(left.filter((n) => n.endsWith('.tmp') && n !== '.c.diff.tmp').length, 0);
-  assert.deepEqual(ingest(d.staging, d.blobs).files.map((f) => [f.name, f.size]), [['a.diff', 3], ['b.diff', 3], ['c.diff', 3]]);
+  const gen = { name: 'changes.diff', data: Buffer.from('diff') };
+  rmSync(d.staging, { recursive: true });
+  assert.deepEqual(ingest(d.staging, d.blobs, gen).files.map((f) => f.name), ['changes.diff']);
+  for (const mode of [0, 0o555]) { // unlistable; listable but not writable
+    mkdirSync(d.staging);
+    writeFileSync(join(d.staging, 'a.txt'), 'a');
+    chmodSync(d.staging, mode);
+    try {
+      const r = ingest(d.staging, d.blobs, gen);
+      assert.deepEqual(r.files.map((f) => f.name), mode ? ['changes.diff', 'a.txt'] : ['changes.diff']);
+      assert.deepEqual(r.skipped, mode ? [] : [{ name: '(staging dir)', reason: 'unreadable: EACCES' }]);
+    } finally { chmodSync(d.staging, 0o755); }
+    rmSync(d.staging, { recursive: true });
+  }
 });
 
-test('an existing hash path that is not a regular blob is replaced, never reused', (t) => {
+test('an existing blob is reused only if it reads back identical; bad entries are replaced, a directory is skipped and kept', { skip: process.getuid?.() === 0 }, (t) => {
   const d = dirs(t);
-  writeFileSync(join(d.staging, 'a.txt'), 'same');
-  writeFileSync(join(d.staging, 'b.txt'), 'other');
   const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+  const names = ['dir', 'link', 'short', 'altered', 'locked', 'good'];
+  for (const n of names) writeFileSync(join(d.staging, `${n}.txt`), n.padEnd(8, '.'));
+  const bytes = (n: string) => n.padEnd(8, '.');
   mkdirSync(d.blobs);
-  mkdirSync(join(d.blobs, sha('same'))); // a directory squatting on the hash
-  const outside = join(d.root, 'outside');
-  writeFileSync(outside, 'other');
-  symlinkSync(outside, join(d.blobs, sha('other'))); // a symlink to a file that exists
+  mkdirSync(join(d.blobs, sha(bytes('dir'))));
+  writeFileSync(join(d.blobs, sha(bytes('dir')), 'keep'), 'keep');
+  writeFileSync(join(d.root, 'outside'), bytes('link'));
+  symlinkSync(join(d.root, 'outside'), join(d.blobs, sha(bytes('link')))); // a symlink to a file that exists
+  writeFileSync(join(d.blobs, sha(bytes('short'))), 'sho'); // truncated
+  writeFileSync(join(d.blobs, sha(bytes('altered'))), 'XXXXXXXX'); // same size, other bytes
+  writeFileSync(join(d.blobs, sha(bytes('locked'))), bytes('locked'));
+  chmodSync(join(d.blobs, sha(bytes('locked'))), 0); // regular but unreadable
+  writeFileSync(join(d.blobs, sha(bytes('good'))), bytes('good'));
   const r = ingest(d.staging, d.blobs);
-  assert.equal(r.files.length, 2);
-  for (const s of ['same', 'other']) {
-    assert.ok(lstatSync(join(d.blobs, sha(s))).isFile());
-    assert.equal(readFileSync(join(d.blobs, sha(s)), 'utf8'), s);
+  assert.deepEqual(r.files.map((f) => f.name), ['altered.txt', 'good.txt', 'link.txt', 'locked.txt', 'short.txt']);
+  assert.deepEqual(r.skipped, [{ name: 'dir.txt', reason: 'blob path is a directory' }]);
+  for (const n of ['altered', 'good', 'link', 'locked', 'short']) {
+    assert.ok(lstatSync(join(d.blobs, sha(bytes(n)))).isFile());
+    assert.equal(readFileSync(join(d.blobs, sha(bytes(n))), 'utf8'), bytes(n));
   }
+  assert.equal(readFileSync(join(d.root, 'outside'), 'utf8'), bytes('link')); // not written through
+  assert.equal(readFileSync(join(d.blobs, sha(bytes('dir')), 'keep'), 'utf8'), 'keep'); // untouched
+  assert.deepEqual(readdirSync(d.blobs).filter((n) => n.endsWith('.tmp')), []);
 });
 
 test('an unreadable staged file is skipped and the others are still ingested', { skip: process.getuid?.() === 0 }, (t) => {

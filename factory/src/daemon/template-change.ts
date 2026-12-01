@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { publish } from './artifacts.ts';
 import { git, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
 import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
@@ -296,14 +295,13 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
       case 'open_merge_gate': {
         const i = item();
         k.cur = s.row ?? begin('merge_gate', s.iteration);
-        // The reviewable diff is itself an artifact, published over whatever the agent left under that name and ingested first so it always fits the caps.
+        // The reviewable diff is itself an artifact, ingested from memory (not through the agent's staging dir) so it always fits the caps and survives an unusable staging dir.
         // The marker counts toward the 2 MiB cap; the cut falls on a line boundary.
         const { data, truncated } = await gitBytes(w, ['diff', '--no-color', '--no-ext-diff', 'origin/main...HEAD'], MAX_DIFF);
         halt();
-        publish(k.stage(), 'changes.diff', truncated ? cutDiff(data) : data);
         const gate = k.attach(gates.some((g) => g.decision === 'override')
           ? 'judge the PR — failure gate overridden by the human; unresolved review findings are listed on it'
-          : `approve — tests pass, ${lastRow(rows, 'review')?.model} approved`, 'changes.diff');
+          : `approve — tests pass, ${lastRow(rows, 'review')?.model} approved`, { generated: { name: 'changes.diff', data: truncated ? cutDiff(data) : data } });
         atomic(() => {
           store.openGate({
             run_id: runId, node: 'merge_gate', kind: 'merge',

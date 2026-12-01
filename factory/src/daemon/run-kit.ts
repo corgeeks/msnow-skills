@@ -83,12 +83,13 @@ export function runKit(ctx: ChangeContext) {
   /** D-112: where the agent stages review material for the human; ingested right before each gate opens. */
   const runsDir = resolve(paths.artifactsDir, 'runs');
   const stagingDir = join(runsDir, String(runId)); // absolute: the session's cwd is the worktree
-  /** A filename as single-line literal Markdown text (names can hold line breaks and syntax). */
-  const literal = (s: string) => s.replace(/[\\`*_{}[\]()#+\-.!|<>~&]/g, '\\$&').replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
-  /** Ingests the staging dir; the result spreads into `store.openGate`, with skipped files appended to the recommendation. */
-  const attach = (recommendation: string, first?: string) => {
-    const { files, skipped } = ingest(stagingDir, resolve(paths.artifactsDir, 'blobs'), first);
-    return { artifacts: files, recommendation: [recommendation, ...skipped.map((s) => `Artifacts skipped: ${literal(s.name)} (${s.reason})`)].join('\n\n') };
+  /** A filename as single-line text: control and line-separator characters are shown as `\u{..}` (all gates); Markdown punctuation is backslash-escaped only where the recommendation renders as Markdown (plan gates). */
+  const literal = (s: string, markdown: boolean) =>
+    (markdown ? s.replace(/[\\`*_{}[\]()#+\-.!|<>~&]/g, '\\$&') : s).replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
+  /** Ingests the staging dir; the result spreads into `store.openGate`, with skipped files appended to the recommendation. `generated` is stored independently of the staging dir. */
+  const attach = (recommendation: string, o: { markdown?: boolean; generated?: { name: string; data: Buffer } } = {}) => {
+    const { files, skipped } = ingest(stagingDir, resolve(paths.artifactsDir, 'blobs'), o.generated);
+    return { artifacts: files, recommendation: [recommendation, ...skipped.map((s) => `Artifacts skipped: ${literal(s.name, !!o.markdown)} (${s.reason})`)].join('\n\n') };
   };
   return {
     stagingDir, attach,
