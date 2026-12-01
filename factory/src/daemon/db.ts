@@ -112,6 +112,16 @@ WHERE status IN ('done', 'cancelled');`,
 ALTER TABLE work_items ADD COLUMN project_key TEXT REFERENCES projects(key);
 ALTER TABLE work_items ADD COLUMN project_seq INTEGER;
 CREATE UNIQUE INDEX work_items_project_seq ON work_items(project_key, project_seq) WHERE project_key IS NOT NULL;`,
+  // v6: gate artifacts (D-112). Rows only; the bytes live in the gitignored blob store .factory/artifacts/blobs/<sha256>.
+  `CREATE TABLE gate_artifacts (
+  id      INTEGER PRIMARY KEY,
+  gate_id INTEGER NOT NULL REFERENCES gates(id) ON DELETE CASCADE,
+  name    TEXT NOT NULL,
+  mime    TEXT NOT NULL,
+  size    INTEGER NOT NULL,
+  sha256  TEXT NOT NULL,
+  UNIQUE (gate_id, name)
+);`,
 ];
 
 export function schemaVersion(db: DatabaseSync): number {

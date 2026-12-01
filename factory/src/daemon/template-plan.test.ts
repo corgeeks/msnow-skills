@@ -111,7 +111,7 @@ function setup(t: TestContext, vars: (n: number) => string[]) {
     store.updateRun(run.id, { branch: wt.branch, worktree: wt.path });
     store.transitionRun(run.id, 'pending', 'running');
     const ctx: ChangeContext = {
-      runId: run.id, stopped: () => false, store, bus: createBus(), config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions') },
+      runId: run.id, stopped: () => false, store, bus: createBus(), config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') },
       worktrees: wt_api, forge, committer: { flush: async () => {} },
       runSession: (prompt: string, opts: SessionOptions) => {
         assert.equal(opts.model, config.roles.executor.heavy);
@@ -128,7 +128,7 @@ function setup(t: TestContext, vars: (n: number) => string[]) {
 
 test('approve creates the children with mapped deps; item ready, run completed, no PR; planner edits are reverted', async (t) => {
   // The planner commits and leaves dirt; containment must undo both before the gate opens.
-  const f = setup(t, () => ['FAKE_OMP_SCENARIO=edit', 'FAKE_OMP_EDIT=echo x > junk.txt && git add -A && git -c user.name=p -c user.email=p@p -c commit.gpgsign=false commit -qm junk && echo y > dirt.txt', `FAKE_OMP_TEXT=${goodPlan}`]);
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=edit', 'FAKE_OMP_EDIT=echo x > junk.txt && git add -A && git -c user.name=p -c user.email=p@p -c commit.gpgsign=false commit -qm junk && echo y > dirt.txt && echo "graph LR; a-->b" > "$STAGE/flow.mmd"', `STAGE=${join(f.repos.dir, 'artifacts', 'runs', String(a.runId))}`, `FAKE_OMP_TEXT=${goodPlan}`]);
   const a = f.start(1);
   const base = worktrees.headSha(a.wt.path);
   await a.run();
@@ -146,6 +146,8 @@ test('approve creates the children with mapped deps; item ready, run completed, 
   assert.match(g.recommendation!, /^split in three\n\n1\. \*\*first\*\* \(tier: light, template: change, depends on: none\)\n\n {3}\*\*Do:\*\* a/);
   assert.match(g.recommendation!, /3\. \*\*third\*\* \(tier: standard, template: change, depends on: 1, 2, test: `npm test`\)/);
   assert.match(g.recommendation!, /changes were reverted/);
+  assert.ok(f.prompts[0].includes(join(f.repos.dir, 'artifacts', 'runs', String(a.runId))));
+  assert.deepEqual(g.artifacts.map((x) => [x.name, x.mime]), [['flow.mmd', 'text/vnd.mermaid']]);
   const planRow = f.store.listNodeRuns(a.runId).find((n) => n.node === 'plan')!;
   assert.equal(JSON.parse(planRow.output!).children.length, 3);
 
@@ -166,6 +168,7 @@ test('approve creates the children with mapped deps; item ready, run completed, 
   assert.equal(run.pr_number, null);
   assert.ok(!existsSync(a.wt.path));
   assert.throws(() => git(f.repos.root, ['rev-parse', '--verify', `refs/heads/${a.wt.branch}`]));
+  assert.equal(existsSync(join(f.repos.dir, 'artifacts', 'runs', String(a.runId))), false);
 });
 
 test('reject cancels the run; the next attempt\'s planner prompt carries the note', async (t) => {

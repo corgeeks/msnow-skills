@@ -43,6 +43,10 @@ The reviewer requested these changes. Address every one, except where a finding 
 
 Before committing, go through every reviewer finding and every instruction in the human notes one at a time and confirm the diff handles each. The commit message ends with one line per finding or instruction saying what changed (or why it is obsolete).
 {{/review_findings}}
+## Review material for the human
+
+Put material that helps the human review this work in `{{artifacts_dir}}` (outside the worktree): screenshots, recordings as `.gif`/`.webm`/`.mp4`, mockups, single-file self-contained HTML prototypes, mermaid `.mmd` diagrams, markdown. Use plain file names (letters, digits, `.`, `_`, `-`), directly in that directory. Never commit it; it is attached to the next gate.
+
 ## Process
 
 1. **Read the specification** — understand the objective, context, acceptance criteria, implementation notes, and technical constraints.

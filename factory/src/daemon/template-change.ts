@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { git, GitError, gitSigningOffEnv } from './git.ts';
+import { publish } from './artifacts.ts';
+import { git, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
 import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
 import { costGate, drive, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
@@ -14,7 +15,7 @@ import { isCostGate, type Config, type Gate, type NodeRun, type Run, type WorkIt
 
 export interface ChangeContext {
   runId: number; stopped: () => boolean;
-  store: Store; bus: Bus; config: Config; paths: { root: string; packageDir: string; sessionsDir: string };
+  store: Store; bus: Bus; config: Config; paths: { root: string; packageDir: string; sessionsDir: string; artifactsDir: string };
   runSession: typeof runSession;
   worktrees: Pick<typeof Worktrees, 'commitAll' | 'commitsAhead' | 'headSha' | 'isClean' | 'resetHard' | 'removeWorktree'>;
   forge: Forge; committer: { flush(reason?: string): Promise<void> };
@@ -24,6 +25,8 @@ export const INTERRUPTED = 'interrupted by daemon restart';
 export const REVERTED = 'reviewer modified the worktree (reverted)';
 export const RESTART_HINT = 'daemon code changed on main — restart the daemon to pick it up';
 const TEST_TIMEOUT_MS = 10 * 60_000;
+const MAX_DIFF = 2 << 20;
+const DIFF_MARKER = Buffer.from('# diff truncated\n');
 
 export type Step =
   | { kind: 'build'; iteration: number; row?: NodeRun; resume?: boolean }
@@ -211,6 +214,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
           failure_output: failureOutput,
           review_findings: findings.map((f) => `- ${f.text}`).join('\n'),
           resume: s.resume === true,
+          artifacts_dir: k.stage(),
         });
         const o = await session('build', prompt, model, w);
         wt.commitAll(w, `factory: #${i.id} ${i.title}`);
@@ -289,13 +293,20 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
       case 'open_merge_gate': {
         const i = item();
         k.cur = s.row ?? begin('merge_gate', s.iteration);
+        // The reviewable diff is itself an artifact, published over whatever the agent left under that name and ingested first so it always fits the caps.
+        // The marker counts toward the 2 MiB cap; the cut falls on a line boundary.
+        const { data, truncated } = await gitBytes(w, ['diff', '--no-color', '--no-ext-diff', 'origin/main...HEAD'], MAX_DIFF);
+        halt();
+        const cut = data.subarray(0, data.lastIndexOf('\n', MAX_DIFF - DIFF_MARKER.length) + 1);
+        publish(k.stage(), 'changes.diff', truncated ? Buffer.concat([cut, DIFF_MARKER]) : data);
+        const gate = k.attach(gates.some((g) => g.decision === 'override')
+          ? 'judge the PR — failure gate overridden by the human; unresolved review findings are listed on it'
+          : `approve — tests pass, ${lastRow(rows, 'review')?.model} approved`, 'changes.diff');
         atomic(() => {
           store.openGate({
             run_id: runId, node: 'merge_gate', kind: 'merge',
             question: `Merge PR #${r.pr_number} (${r.pr_url}) for #${i.id} ${i.title}?`,
-            recommendation: gates.some((g) => g.decision === 'override')
-              ? 'judge the PR — failure gate overridden by the human; unresolved review findings are listed on it'
-              : `approve — tests pass, ${lastRow(rows, 'review')?.model} approved`,
+            ...gate,
           });
           setRun('running', 'paused');
         });
@@ -322,7 +333,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
           store.openGate({
             run_id: runId, node: s.node, kind: 'failure',
             question: `#${i.id} ${i.title}: ${s.node} failed ${s.count} times. Retry?`,
-            recommendation: `reject — latest ${s.node} ${s.node === 'review' ? 'findings' : 'output'}:\n${why.join('\n') || '(none recorded)'}\n\ninspect worktree ${w}`,
+            ...k.attach(`reject — latest ${s.node} ${s.node === 'review' ? 'findings' : 'output'}:\n${why.join('\n') || '(none recorded)'}\n\ninspect worktree ${w}`),
           });
           setRun('running', 'paused');
         });
@@ -365,6 +376,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         halt();
         await forge.deleteRemoteBranch(r.branch!);
         halt();
+        k.unstage();
         if (existsSync(w)) wt.removeWorktree(paths.root, w, { deleteBranch: r.branch });
         return;
       }
@@ -388,6 +400,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         halt();
         await forge.deleteRemoteBranch(r.branch!);
         halt();
+        k.unstage();
         if (existsSync(w)) wt.removeWorktree(paths.root, w, { deleteBranch: r.branch });
         return;
       }
