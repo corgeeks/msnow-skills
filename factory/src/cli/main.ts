@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { loadConfig } from '../shared/config.ts';
 import { resolvePaths } from '../daemon/paths.ts';
-import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type RunDetail } from '../shared/types.ts';
+import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type RunDetail, type WorkItem } from '../shared/types.ts';
 import { ApiError, createClient, DaemonUnreachableError, type Client } from './client.ts';
 import { buildImportBatch } from './import.ts';
 
@@ -15,8 +15,11 @@ commands:
   status [--json]                         counts, active items, open gates, waiting items
   show <id> [--json]                      item detail with runs and gates
   brief <id>                              markdown brief: item, children, runs, gates, latest plan proposal, last retro
-  add --title T [--type task] [--parent id] [--body B] [--spec path]
+  add --title T [--type task] [--parent id] [--project KEY] [--body B] [--spec path]
       [--tier heavy|standard|light] [--template change|plan] [--test-cmd c] [--depends-on 1,2] [--ready]
+  project add KEY --name N [--description D]
+                                          create a project (KEY: A-Z then 1-9 of A-Z0-9)
+  projects                                projects with item counts by status
   undep <id> <depends-on-id>              remove a dependency
   import <prd-dir> [--dry-run]            import a PRD directory
   start <id...> | --all                   queue ready leaves (ready -> queued)
@@ -41,8 +44,10 @@ const COMMANDS: Record<string, Opts> = {
   add: {
     title: { type: 'string' }, type: { type: 'string' }, parent: { type: 'string' }, body: { type: 'string' },
     spec: { type: 'string' }, tier: { type: 'string' }, template: { type: 'string' }, 'test-cmd': { type: 'string' },
-    'depends-on': { type: 'string' }, ready: { type: 'boolean' },
+    'depends-on': { type: 'string' }, ready: { type: 'boolean' }, project: { type: 'string' },
   },
+  project: { name: { type: 'string' }, description: { type: 'string' } },
+  projects: {},
   undep: {},
   import: { 'dry-run': { type: 'boolean' } },
   start: { all: { type: 'boolean' } },
@@ -50,6 +55,9 @@ const COMMANDS: Record<string, Opts> = {
   reject: { note: { type: 'string' } },
   override: { note: { type: 'string' } },
 };
+
+/** `#id`, plus the `KEY-n` label when the item belongs to a project. */
+const ref = (i: Pick<WorkItem, 'id' | 'project_key' | 'project_seq'>) => `#${i.id}${i.project_key ? ` ${i.project_key}-${i.project_seq}` : ''}`;
 
 function int(s: string | undefined, what: string): number {
   if (s === undefined || !/^\d+$/.test(s)) throw new UsageError(`${what} must be an integer`);
@@ -84,15 +92,15 @@ export async function main(argv: string[]): Promise<number> {
         for (const r of d.runs) runs.push(await api.get(`/api/runs/${r.id}`));
         if (v.json) { out(JSON.stringify({ ...d, runs })); return 0; }
         const it = d.item;
-        out(`#${it.id} ${it.type} ${it.title} [${it.status}]`);
+        out(`${ref(it)} ${it.type} ${it.title} [${it.status}]`);
         out(`  parent: ${it.parent_id ?? '-'}  tier: ${it.tier ?? '-'}  template: ${it.template}  priority: ${it.priority}  source: ${it.source_ref ?? '-'}`);
         out(`  closed: ${it.closed_at ?? '-'}`);
         out(`  spent: $${runs.flatMap((r) => r.node_runs).reduce((sum, n) => sum + n.cost_usd, 0).toFixed(2)}`);
         if (it.spec_path) out(`  spec: ${it.spec_path}`);
         if (it.test_cmd) out(`  test: ${it.test_cmd}`);
         if (it.body) out(`  body: ${it.body.split('\n').join('\n        ')}`);
-        const list = (label: string, xs: { id: number; title: string; status: string }[]) =>
-          xs.length && out(`${label}:\n${xs.map((x) => `  #${x.id} ${x.title} [${x.status}]`).join('\n')}`);
+        const list = (label: string, xs: WorkItem[]) =>
+          xs.length && out(`${label}:\n${xs.map((x) => `  ${ref(x)} ${x.title} [${x.status}]`).join('\n')}`);
         list('children', d.children); list('deps', d.deps); list('dependents', d.dependents);
         for (const { run, node_runs, gates } of runs) {
           out(`run #${run.id} ${run.status} attempt ${run.attempt}${run.pr_url ? ` ${run.pr_url}` : ''}`);
@@ -118,9 +126,26 @@ export async function main(argv: string[]): Promise<number> {
         const item = await api.post('/api/items', {
           title: v.title, type: v.type, body: v.body, spec_path: v.spec, tier: v.tier, template: v.template, test_cmd: v['test-cmd'],
           parent_id: v.parent === undefined ? undefined : int(v.parent as string, '--parent'),
-          depends_on: deps, status: v.ready ? 'ready' : 'draft',
+          depends_on: deps, status: v.ready ? 'ready' : 'draft', project_key: v.project,
         });
         out(String(item.id));
+        return 0;
+      }
+      case 'project': {
+        if (pos[0] !== 'add' || pos.length !== 2) throw new UsageError('usage: project add KEY --name N [--description D]');
+        if (typeof v.name !== 'string' || !v.name) throw new UsageError('project add requires --name');
+        const p = await api.post('/api/projects', { key: pos[1], name: v.name, description: v.description });
+        out(p.key);
+        return 0;
+      }
+      case 'projects': {
+        if (pos.length) throw new UsageError('projects takes no positional arguments');
+        const ps: ProjectSummary[] = await api.get('/api/projects');
+        for (const p of ps) {
+          const counts = Object.entries(p.counts).map(([k, n]) => `${k}: ${n}`).join('  ') || 'no items';
+          out(`${p.key} ${p.name}  ${counts}`);
+        }
+        if (!ps.length) out('no projects');
         return 0;
       }
       case 'undep': {
@@ -170,25 +195,28 @@ async function status(api: Client, json: boolean, pos: string[]): Promise<number
     const last = d.runs.reduce<ItemDetail['runs'][number] | null>((a, r) => (!a || r.id > a.id ? r : a), null);
     const rd: RunDetail | null = last ? await api.get(`/api/runs/${last.id}`) : null;
     active.push({
-      id: i.id, title: i.title, run_id: last?.id ?? null, pr_url: last?.pr_url ?? null,
+      id: i.id, project_key: i.project_key, project_seq: i.project_seq, title: i.title, run_id: last?.id ?? null, pr_url: last?.pr_url ?? null,
       node: rd?.node_runs.find((n) => n.status === 'running')?.node ?? null,
     });
   }
-  const waiting = items.filter((i) => i.status === 'queued' && i.open_deps > 0).map((i) => ({ id: i.id, title: i.title, open_deps: i.open_deps }));
+  const waiting = items.filter((i) => i.status === 'queued' && i.open_deps > 0)
+    .map((i) => ({ id: i.id, project_key: i.project_key, project_seq: i.project_seq, title: i.title, open_deps: i.open_deps }));
   if (json) { out(JSON.stringify({ main, counts, active, gates, waiting })); return 0; }
   out(main ? `main: ${main.status} @ ${main.sha.slice(0, 7)}` : 'main: unchecked');
   out(Object.entries(counts).map(([k, n]) => `${k}: ${n}`).join('  ') || 'no items');
   if (active.length) out('active:');
-  for (const a of active) out(`  #${a.id} ${a.title} run ${a.run_id ?? '-'}${a.node ? ` node ${a.node}` : ''}${a.pr_url ? ` ${a.pr_url}` : ''}`);
+  for (const a of active) out(`  ${ref(a)} ${a.title} run ${a.run_id ?? '-'}${a.node ? ` node ${a.node}` : ''}${a.pr_url ? ` ${a.pr_url}` : ''}`);
+  const byId = new Map(items.map((i) => [i.id, i]));
   const runItem = new Map<number, number>();
   if (gates.length) out('open gates:');
   for (const g of gates) {
     if (!runItem.has(g.run_id)) runItem.set(g.run_id, ((await api.get(`/api/runs/${g.run_id}`)) as RunDetail).run.item_id);
-    out(`  gate #${g.id} item #${runItem.get(g.run_id)} ${g.kind}: ${g.question}`);
+    const itemId = runItem.get(g.run_id)!;
+    out(`  gate #${g.id} item ${byId.has(itemId) ? ref(byId.get(itemId)!) : `#${itemId}`} ${g.kind}: ${g.question}`);
     if (g.pr_url) out(`    pr: ${g.pr_url}`);
   }
   if (waiting.length) out('waiting on deps:');
-  for (const w of waiting) out(`  #${w.id} ${w.title} (${w.open_deps} open)`);
+  for (const w of waiting) out(`  ${ref(w)} ${w.title} (${w.open_deps} open)`);
   return 0;
 }
 
