@@ -166,3 +166,15 @@ test('closed_at is set on done or cancelled and cleared on any other transition;
   store.transitionItem(other.id, 'cancelled', 'ready');
   assert.equal(store.getItem(other.id).closed_at, null);
 });
+
+test('closed_at is set at creation when the initial status is done or cancelled, single and batch', () => {
+  const { store } = setup();
+  const done = store.createItem({ title: 'd', status: 'done' });
+  assert.notEqual(done.closed_at, null);
+  const res = store.createItemsBatch([
+    { ref: 'c', title: 'c', status: 'cancelled' },
+    { ref: 'r', title: 'r', status: 'ready' },
+  ]);
+  assert.notEqual(store.getItem(res.ids.c).closed_at, null);
+  assert.equal(store.getItem(res.ids.r).closed_at, null);
+});
