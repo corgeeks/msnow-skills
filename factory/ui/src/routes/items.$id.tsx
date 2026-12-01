@@ -12,8 +12,15 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 
 export const Route = createFileRoute('/items/$id')({ component: Page });
 
-// The acceptance criteria start at the first `**Done when:**` line or `Done when` heading.
-const DONE_WHEN = /^(?:[ \t]*\*\*done when\b|#{1,6}[ \t]+done when\b)/im;
+// The acceptance criteria start at the first `**Done when:**` line, `Done when` ATX heading, or `Done when` Setext heading.
+const DONE_WHEN = new RegExp(
+  [
+    String.raw`^[ \t]*\*\*done when:\*\*`,
+    String.raw`^ {0,3}#{1,6}[ \t]+done when[ \t]*(?:#+[ \t]*)?\r?$`,
+    String.raw`^ {0,3}done when[ \t]*\r?\n {0,3}(?:=+|-+)[ \t]*\r?$`,
+  ].join('|'),
+  'im',
+);
 
 function splitBody(body: string): [string, string] {
   const at = body.search(DONE_WHEN);

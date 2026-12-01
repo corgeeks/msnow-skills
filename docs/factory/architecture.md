@@ -270,7 +270,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `routes/__root.tsx` | App shell: sidebar layout, tooltip provider, sunken canvas. |
 | `routes/index.tsx` | Work-item tree with URL-held filters. |
 | `components/items/issue-table.tsx` | `IssueTable`: id, title link, type, status, template, updated; used for deps, dependents and children. |
-| `routes/items.$id.tsx` | Item detail: sunken page of `Surface`s (title, metadata, description, acceptance criteria split at the first `**Done when:**` line or `Done when` heading, deps, dependents, children, runs). |
+| `routes/items.$id.tsx` | Item detail: sunken page of `Surface`s (title, metadata, description, acceptance criteria, deps, dependents, children, runs). The body splits at the first line starting with `**Done when:**` or a `Done when` ATX (`## Done when`) or Setext (`Done when` over `---`/`===`) heading, case-insensitive; lines such as `**Done when ready**` do not match. |
 | `routes/runs.$id.tsx` | Run detail: header, node timeline, gates, live activity. |
 | `routes/gates.tsx` | Open and recently closed gates with selectable approve/reject commands. A `plan` gate's recommendation renders as scrollable markdown. |
 
