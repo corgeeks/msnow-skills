@@ -184,7 +184,30 @@ test('reject cancels the run; the next attempt\'s planner prompt carries the not
   const b = f.start(2);
   await b.run();
   assert.match(f.prompts[1], /- \(plan gate, reject\) fewer children please/);
+  assert.match(f.prompts[1], /## Previous proposal \(attempt 1\)\n\nGate decision: reject: fewer children please\n/);
+  assert.match(f.prompts[1], /split in three\n\n1\. \*\*first\*\*/);
+  assert.doesNotMatch(f.prompts[0], /Previous proposal/);
   assert.equal(f.store.listGates({ run_id: b.runId, open: true }).length, 1);
+});
+
+test('a re-plan carries only the latest earlier proposal, with its decision', async (t) => {
+  const proposals = [1, 2, 3].map((n) => plan([child({ title: `proposal ${n} child` })], `summary of attempt ${n}`));
+  const f = setup(t, (n) => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${proposals[n - 1]}`]);
+  const a = f.start(1);
+  await a.run();
+  f.decide(a.runId, 'reject', 'first note');
+  await a.run();
+  f.store.transitionItem(f.item.id, 'ready', 'active');
+  const b = f.start(2);
+  await b.run();
+  f.decide(b.runId, 'reject', 'second note');
+  await b.run();
+  f.store.transitionItem(f.item.id, 'ready', 'active');
+  await f.start(3).run();
+  assert.match(f.prompts[2], /## Previous proposal \(attempt 2\)\n\nGate decision: reject: second note\n/);
+  assert.equal(f.prompts[2].match(/## Previous proposal/g)!.length, 1);
+  assert.match(f.prompts[2], /summary of attempt 2\n\n1\. \*\*proposal 2 child\*\*/);
+  assert.doesNotMatch(f.prompts[2], /attempt 1\b[^\n]*\n\n1\. \*\*proposal 1|proposal 1 child|summary of attempt 1/);
 });
 
 test('a malformed plan fails the run (D-41) without opening a gate and leaves the item ready', async (t) => {
