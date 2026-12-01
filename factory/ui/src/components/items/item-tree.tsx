@@ -84,7 +84,7 @@ export function ItemTree({ items }: { items: ItemSummary[] }) {
       <Surface>
         <p className="text-muted-foreground">
           No items match.{' '}
-          <Link to="/" search={{}} className="underline">Clear filters</Link>
+          <Link to="/" search={{ parents, sort, dir }} className="underline">Clear filters</Link>
         </p>
       </Surface>
     );

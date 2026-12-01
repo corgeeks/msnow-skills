@@ -11,7 +11,7 @@ export function FilterCombobox<T extends string>({ label, options, value, onChan
           <ComboboxValue>
             {(vals: T[]) => (
               <>
-                {vals.map((v) => <ComboboxChip key={v}>{v}</ComboboxChip>)}
+                {vals.map((v) => <ComboboxChip key={v} removeLabel={`Remove ${v} from ${label}`}>{v}</ComboboxChip>)}
                 <ComboboxChipsInput aria-label={label} placeholder={vals.length ? '' : `Any ${label.toLowerCase()}`} />
               </>
             )}
