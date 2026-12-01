@@ -35,6 +35,8 @@ Rules for this round:
 - (c) Report anything else you newly notice as `advisory`, even if it would have been `blocking` in the first round.
 - (d) A previous `advisory` finding stays `advisory`.
 
+These rules override the severity definitions and rules in the Verdict section below: a defect that was already in the code before the changes since that review, including a false statement in the architecture doc or any problem that would have been `blocking` in the first round, is `advisory` when you first notice it in this round.
+
 {{/previous_findings}}
 ## Diff (`origin/main...HEAD`)
 
@@ -62,7 +64,7 @@ End your reply with exactly one fenced `json` block, and nothing after it:
 { "verdict": "approve" | "changes", "findings": [{ "severity": "blocking" | "advisory", "text": "..." }] }
 ```
 
-`findings` lists concrete, actionable problems and notes. Each has a severity:
+`findings` lists concrete, actionable problems and notes. Each has a severity{{#previous_findings}} (in this round, the "Rules for this round" above decide which findings may be `blocking`){{/previous_findings}}:
 
 - `blocking`: a correctness, security, data-loss, or spec-violation problem in code or docs that this diff adds or changes, fixable within this item's scope.
 - `advisory`: everything else: hardening, style, hypothetical threats outside the stated threat model, follow-ups. Advisory findings go to the human at the merge gate and never trigger rework.
