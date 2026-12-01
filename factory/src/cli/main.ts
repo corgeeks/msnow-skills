@@ -23,7 +23,7 @@ commands:
   reject <gate-id> [--note N]
   override <gate-id> [--note N]           failure gate only: skip to the merge gate with the last tested commit
 
-If \`factory\` is not on PATH: node factory/src/cli/main.ts <command>
+If \`factory\` is not on PATH: node <factory-checkout>/factory/src/cli/main.ts <command>
 `;
 
 class UsageError extends Error {}
@@ -84,6 +84,7 @@ export async function main(argv: string[]): Promise<number> {
         const it = d.item;
         out(`#${it.id} ${it.type} ${it.title} [${it.status}]`);
         out(`  parent: ${it.parent_id ?? '-'}  tier: ${it.tier ?? '-'}  template: ${it.template}  priority: ${it.priority}  source: ${it.source_ref ?? '-'}`);
+        out(`  closed: ${it.closed_at ?? '-'}`);
         out(`  spent: $${runs.flatMap((r) => r.node_runs).reduce((sum, n) => sum + n.cost_usd, 0).toFixed(2)}`);
         if (it.spec_path) out(`  spec: ${it.spec_path}`);
         if (it.test_cmd) out(`  test: ${it.test_cmd}`);

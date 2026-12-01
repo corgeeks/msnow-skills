@@ -50,3 +50,10 @@ test('committed .factory/config.json parses (user settings may differ from defau
   const path = join(import.meta.dirname, '../../../.factory/config.json');
   loadConfig(path);
 });
+
+test('architectureDoc: default, non-empty string or null accepted; anything else rejected', () => {
+  assert.equal(parseConfig({}).architectureDoc, 'docs/factory/architecture.md');
+  assert.equal(parseConfig({ architectureDoc: 'docs/arch.md' }).architectureDoc, 'docs/arch.md');
+  assert.equal(parseConfig({ architectureDoc: null }).architectureDoc, null);
+  for (const v of ['', 1, true, {}, []]) assert.throws(() => parseConfig({ architectureDoc: v }), /architectureDoc/);
+});

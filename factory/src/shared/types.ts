@@ -17,7 +17,7 @@ export type EventType =
 export interface WorkItem {
   id: number; parent_id: number | null; type: string; title: string; body: string;
   spec_path: string | null; tier: Tier | null; test_cmd: string | null; priority: number;
-  template: Template; status: ItemStatus; source_ref: string | null; created_at: string; updated_at: string;
+  template: Template; status: ItemStatus; source_ref: string | null; created_at: string; updated_at: string; closed_at: string | null;
 }
 export interface Run {
   id: number; item_id: number; template: string; attempt: number; status: RunStatus;
@@ -34,6 +34,9 @@ export interface Gate {
   recommendation: string | null; opened_at: string; closed_at: string | null;
   decision: GateDecision | null; note: string | null;
 }
+// Cost gates are failure gates told apart by this question prefix; they must not raise the build/review attempt budgets.
+export const costGatePrefix = (itemId: number) => `Item #${itemId} has spent $`;
+export const isCostGate = (g: Gate) => g.kind === 'failure' && /^Item #\d+ has spent \$/.test(g.question);
 /** A gate with its run's PR; pr_url is null until the run opens one. */
 export interface GateWithPr extends Gate { pr_number: number | null; pr_url: string | null }
 export interface FactoryEvent {
@@ -67,4 +70,6 @@ export interface Config {
   loop: { maxBuildAttempts: number; maxReviewRounds: number; maxParallel: number };
   git: { stateCommitPrefix: string; stateCommitDebounceSec: number; commitState: boolean };
   defaultTestCmd: string;
+  /** Repo-relative path of the architecture doc the prompts point agents at; null omits those references. */
+  architectureDoc: string | null;
 }

@@ -12,6 +12,7 @@ export const DEFAULT_CONFIG: Config = {
   loop: { maxBuildAttempts: 3, maxReviewRounds: 2, maxParallel: 2 },
   git: { stateCommitPrefix: 'factory: state', stateCommitDebounceSec: 60, commitState: true },
   defaultTestCmd: 'npm ci --prefix factory --prefer-offline --no-audit --no-fund && npm test --prefix factory && npm run typecheck --prefix factory',
+  architectureDoc: 'docs/factory/architecture.md',
 };
 
 // Maps whose keys are open (any string key, string value).
@@ -37,6 +38,10 @@ function merge(def: unknown, raw: unknown, path: string): unknown {
       }
     }
     return out;
+  }
+  if (path === 'architectureDoc') {
+    if (raw !== null && !(typeof raw === 'string' && raw !== '')) throw new Error(`config: ${at} must be a non-empty string or null`);
+    return raw;
   }
   if (typeof raw !== typeof def) throw new Error(`config: ${at} must be a ${typeof def}`);
   return raw;

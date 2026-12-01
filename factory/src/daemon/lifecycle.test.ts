@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
 import { git } from './git.ts';
@@ -74,4 +74,34 @@ test('seeds live DB from committed DB', async () => {
     child.kill('SIGTERM');
     await once(child, 'exit');
   }
+});
+
+test('personal mode refuses to start when origin/main tracks a snapshot this checkout lacks', async () => {
+  const { root } = makeRepos();
+  mkdirSync(join(root, '.factory'));
+  const db = openDb(join(root, '.factory/factory.db'));
+  createStore(db, createBus()).createItem({ title: 'tracked' });
+  db.close();
+  git(root, ['add', '-f', '.factory/factory.db']);
+  git(root, ['commit', '-m', 'snapshot']);
+  git(root, ['push', 'origin', 'main']);
+  rmSync(join(root, '.factory/factory.db'));
+  writeFileSync(join(root, '.factory/config.json'), JSON.stringify({ git: { commitState: false } }));
+  const child = spawn(process.execPath, [MAIN, '--root', root, '--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let err = '';
+  child.stderr!.on('data', (d) => { err += d; });
+  const [code] = await once(child, 'exit');
+  assert.equal(code, 1);
+  assert.match(err, /Pull it first/);
+  assert.equal(existsSync(join(root, '.factory/live/factory.db')), false);
+});
+
+test('personal mode starts with no snapshot anywhere', async () => {
+  const { root } = makeRepos();
+  mkdirSync(join(root, '.factory'));
+  writeFileSync(join(root, '.factory/config.json'), JSON.stringify({ git: { commitState: false } }));
+  const { child } = await startDaemon(root);
+  child.kill('SIGTERM');
+  const [code] = await once(child, 'exit');
+  assert.equal(code, 0);
 });
