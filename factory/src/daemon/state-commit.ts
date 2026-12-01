@@ -28,7 +28,7 @@ function milestones(e: FactoryEvent): string[] {
   }
 }
 
-/** Commits snapshots of the live DB to `main` at milestones (debounced) or on `flush`. `enabled: false` (personal mode, D-54) is a no-op. */
+/** Commits snapshots of the live DB to `main` at milestones (debounced) or on `flush`. `enabled: false` (personal mode, D-59) is a no-op. */
 export function createStateCommitter(o: {
   db: DatabaseSync; bus: Bus; queue: Queue; mainWorktree: string;
   prefix: string; debounceSec: number; enabled?: boolean;

@@ -6,7 +6,7 @@ import { createBus } from './bus.ts';
 import { openDb } from './db.ts';
 import { createForge } from './forge.ts';
 import { createEngine, validateReviewerMapping } from './engine.ts';
-import { createQueue, git, GitError } from './git.ts';
+import { createQueue, git } from './git.ts';
 import { createApiServer } from './http.ts';
 import { acquireInstanceLock, installSignalHandlers, onShutdown } from './lifecycle.ts';
 import { killAllSessions, runSession } from './omp.ts';
@@ -22,16 +22,18 @@ const port = values.port !== undefined ? Number(values.port) : config.port;
 
 // Personal mode never creates an empty DB over a snapshot the user hasn't pulled: that would be the only copy, silently forked.
 if (!config.git.commitState && !existsSync(paths.liveDb) && !existsSync(paths.committedDb)) {
+  let tracked: string;
   try {
+    // Inspect the commit just fetched (FETCH_HEAD), not the local origin/main ref, which a fetch refspec may leave stale. Empty output from a successful ls-tree means the path is absent.
     git(paths.root, ['fetch', 'origin', 'main']);
-    git(paths.root, ['cat-file', '-e', 'origin/main:.factory/factory.db']);
+    tracked = git(paths.root, ['ls-tree', '--name-only', 'FETCH_HEAD', '--', '.factory/factory.db']);
+  } catch (e) {
+    console.error(`factory: cannot check origin/main for .factory/factory.db: ${(e as Error).message}`);
+    process.exit(1);
+  }
+  if (tracked) {
     console.error('factory: git.commitState is false and origin/main has .factory/factory.db, but this checkout has none. Pull it first (git pull), then start again.');
     process.exit(1);
-  } catch (e) {
-    if (!(e instanceof GitError) || e.args[0] !== 'cat-file') {
-      console.error(`factory: cannot check origin/main for .factory/factory.db: ${(e as Error).message}`);
-      process.exit(1);
-    }
   }
 }
 
