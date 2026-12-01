@@ -7,7 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { IssueTable } from '@/components/items/issue-table';
 import { Stack, Inline, Surface } from '@/components/layout';
 import { Markdown } from '@/components/markdown';
-import { splitBody } from '../../../src/shared/done-when.ts';
+import { splitBody } from '@/lib/done-when';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
