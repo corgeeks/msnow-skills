@@ -84,6 +84,15 @@ const R4 = run(ids.t5, 'running', { ...pr(14), branch: `factory/${ids.t5}-1` });
 for (const n of ['build', 'test', 'review', 'pr']) node(R4, n, 'completed');
 const g4 = store.openGate({ run_id: R4, node: 'merge', kind: 'merge', question: 'Merge PR #14?', recommendation: 'Approve: docs only.' }).id;
 
+const planFlow = [
+  '```mermaid',
+  'flowchart LR',
+  '  store["store.ts: itemCostUsd"] --> route["GET /api/items/:id/cost"]',
+  '  route --> cli["factory cost CLI"]',
+  '  route --> ui["items view: Spend row"]',
+  '```',
+].join('\n');
+
 const R5 = run(ids.tp, 'paused', {}, 'plan');
 node(R5, 'plan', 'completed', 1, { model: 'anthropic/claude-opus-5-5', cost_usd: 0.42 });
 node(R5, 'plan_gate', 'running');
@@ -102,7 +111,7 @@ const g5 = store.openGate({
       { title: 'Show spend on the item detail page', tier: 'standard', template: 'change', depends_on: [1],
         body: 'Do:\n\n- add a `Spend` row to the item header `dl` in `items.$id.tsx`, fetched with `useResource`\n- show `—` while loading or on error, `$x.xx of $y.yy` otherwise\n- refetch on `run.updated`, like the runs table\n\nOut of scope: a spend chart or per-run breakdown.\n\nDone when: `npm run build:ui --prefix factory` passes and the row renders for an item with runs.' },
     ],
-  }),
+  }) + '\n\n' + planFlow,
 }).id;
 
 console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, g1, g3, g4, g5 }));

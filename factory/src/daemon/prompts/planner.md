@@ -29,6 +29,7 @@ This item is part of a larger plan. Each ancestor's body is context; plan only t
 5. Pick a `tier` per child: `heavy` for cross-cutting or subtle work, `standard` for ordinary changes, `light` for mechanical ones.
 6. `depends_on` (required on every child; `[]` for none) lists 0-based indexes of children in your list that must be done first. No cycles, no self-references.
 7. Set `test_cmd` only if the child needs a test command other than the repository default.
+8. If the plan changes data flow or architecture, add one small mermaid flowchart (a ` ```mermaid ` fenced block) in `summary` or in the relevant child body, showing only the components the plan touches. Inside the JSON, write it as a string with `\n` escapes.
 
 ## Output
 

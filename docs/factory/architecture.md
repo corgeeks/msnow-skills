@@ -530,6 +530,11 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 - Decision: `caps.itemCostUsd` is a map `{heavy: 8, standard: 3, light: 1}` that replaces the number; the gate uses the item's tier (null → standard). The effective cap is `spend at the latest approved cost gate + tier cap` (no approval: the tier cap). The spend at a gate is parsed from its question (`has spent $<x> (cap`), which already carries it exactly (whole micro-dollars), so no schema change. Comparison is in whole micro-dollars and the tier cap counts as at least 1 micro-dollar, so an accepted sub-micro-dollar cap (e.g. `1e-7`) still gives strictly positive headroom: approval always lets one more session start instead of reopening the gate on the same rounded spend.
 - Consequences: An approval always lets the next session start, whatever the overshoot; it stops being a fixed multiple of the cap. The question wording is now load-bearing (`costGateSpend` throws on an unreadable one). A tier cap below $0.000001 behaves as $0.000001. Per-session caps by tier remain out of scope.
 
+### D-54 Mermaid diagrams in markdown, lazy-loaded
+- Context: Plans that change data flow or architecture are easier to review as a diagram than as prose; item bodies and gate recommendations share one markdown renderer.
+- Decision: `components/markdown.tsx` renders fenced `mermaid` blocks with `mermaid` (`securityLevel: 'strict'`, theme follows the `dark` class), loaded with `import('mermaid')` so it is its own chunk and stays out of the main bundle. A failed render shows the source block with an error note. Raw HTML stays escaped (no rehype-raw). The planner prompt asks for a flowchart when a plan changes data flow or architecture.
+- Consequences: Diagram rendering needs the browser; the planner's JSON carries the diagram as an escaped string. Other diagram types and diagram editing are out of scope.
+
 ## 9. Open risks and v1 backlog
 
 **Open risks**
