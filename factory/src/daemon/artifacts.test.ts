@@ -163,3 +163,32 @@ test('an unreadable staged file is skipped and the others are still ingested', {
   assert.deepEqual(r.files.map((f) => f.name), ['a.txt', 'c.txt']);
   assert.deepEqual(r.skipped, [{ name: 'b.txt', reason: 'unreadable: EACCES' }]);
 });
+
+test('a symlinked runs or blobs dir is refused; outside targets are untouched', (t) => {
+  const d = dirs(t);
+  const outside = join(d.root, 'outside');
+  mkdirSync(outside);
+  writeFileSync(join(d.staging, 'a.txt'), 'a');
+  // blobs -> outside
+  symlinkSync(outside, d.blobs);
+  assert.deepEqual(ingest(d.staging, d.blobs), { files: [], skipped: [{ name: 'blobs', reason: 'symlinked store directory' }] });
+  assert.deepEqual(readdirSync(outside), []);
+  // runs -> a copy of the staging tree outside
+  const real = join(d.root, 'real');
+  mkdirSync(join(real, '1'), { recursive: true });
+  writeFileSync(join(real, '1', 'a.txt'), 'a');
+  rmSync(join(d.root, 'runs'), { recursive: true });
+  symlinkSync(real, join(d.root, 'runs'));
+  assert.deepEqual(ingest(join(d.root, 'runs', '1'), join(d.root, 'blobs2')), { files: [], skipped: [{ name: 'runs', reason: 'symlinked store directory' }] });
+  assert.equal(existsSync(join(d.root, 'blobs2')), false);
+});
+
+test('a staging dir that cannot be listed is reported, not thrown; one that vanished yields nothing', { skip: process.getuid?.() === 0 }, (t) => {
+  const d = dirs(t);
+  writeFileSync(join(d.staging, 'a.txt'), 'a');
+  chmodSync(d.staging, 0);
+  try { assert.deepEqual(ingest(d.staging, d.blobs), { files: [], skipped: [{ name: '(staging dir)', reason: 'unreadable: EACCES' }] }); }
+  finally { chmodSync(d.staging, 0o755); } // so the root's cleanup can delete it, even when the assertion fails
+  rmSync(d.staging, { recursive: true, force: true });
+  assert.deepEqual(ingest(d.staging, d.blobs), { files: [], skipped: [] });
+});

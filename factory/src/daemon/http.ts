@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
+import { symlinked } from './artifacts.ts';
 import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
 import { git } from './git.ts';
@@ -231,7 +232,8 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
   /** D-112: bytes come only from blobs/<sha256> (hash from the row, validated); the CSP sandbox keeps staged HTML/SVG from reaching the daemon's origin. */
   function serveArtifact(res: http.ServerResponse, id: number): void {
     const a = store.getArtifact(id);
-    const data = /^[0-9a-f]{64}$/.test(a.sha256) ? readBlob(join(artifactsDir, 'blobs', a.sha256)) : undefined;
+    const blobs = join(artifactsDir, 'blobs');
+    const data = /^[0-9a-f]{64}$/.test(a.sha256) && !symlinked(blobs) ? readBlob(join(blobs, a.sha256)) : undefined; // a symlinked blobs dir would serve files from outside the store
     if (!data) return sendErr(res, 404, 'not_found', 'artifact not on this clone');
     res.writeHead(200, {
       'Content-Type': a.mime,

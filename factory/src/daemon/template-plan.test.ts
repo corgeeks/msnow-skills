@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
@@ -273,3 +273,39 @@ for (const decision of ['approve', 'reject'] as const) {
     assert.ok(errors.mock.calls.some((c) => /plan cleanup failed: permission denied/.test(String(c.arguments[0]))));
   });
 }
+
+const symlinkedRuns = (t: TestContext) => {
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
+  const runs = join(f.repos.dir, 'artifacts', 'runs');
+  const outside = join(f.repos.dir, 'outside');
+  const keep = (runId: number) => {
+    mkdirSync(join(outside, String(runId)), { recursive: true });
+    writeFileSync(join(outside, String(runId), 'keep.txt'), 'keep');
+    return join(outside, String(runId));
+  };
+  const link = () => { mkdirSync(join(f.repos.dir, 'artifacts'), { recursive: true }); symlinkSync(outside, runs); };
+  return { f, runs, keep, link };
+};
+
+test('a symlinked runs dir is refused when staging; outside targets are untouched', async (t) => {
+  const { f, keep, link } = symlinkedRuns(t);
+  link();
+  const a = f.start(1);
+  const kept = keep(a.runId);
+  await a.run();
+  assert.equal(f.store.getRun(a.runId).status, 'failed');
+  assert.deepEqual(readdirSync(kept), ['keep.txt']);
+});
+
+test('cleanup never deletes through a symlinked runs dir', async (t) => {
+  const { f, runs, keep, link } = symlinkedRuns(t);
+  const a = f.start(1);
+  await a.run(); // gate opens with a real runs dir
+  rmSync(runs, { recursive: true });
+  link();
+  const kept = keep(a.runId);
+  f.decide(a.runId, 'approve');
+  await a.run();
+  assert.equal(f.store.getRun(a.runId).status, 'completed');
+  assert.deepEqual(readdirSync(kept), ['keep.txt']);
+});

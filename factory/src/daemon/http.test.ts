@@ -349,3 +349,16 @@ test('artifacts: a hash-named symlink in the blob store is a 404, not a read of 
   const r = await call('GET', `/api/artifacts/${a.id}`);
   assert.deepEqual([r.status, r.json.error.message], [404, 'artifact not on this clone']);
 });
+
+test('artifacts: a symlinked blobs dir is a 404, not a read of its target', async (t) => {
+  const { store, call, dir } = await setup(t);
+  const run = store.createRun({ item_id: store.createItem({ title: 'g' }).id, template: 't' });
+  mkdirSync(join(dir, 'outside'));
+  writeFileSync(join(dir, 'outside', 'a'.repeat(64)), 'secret');
+  mkdirSync(join(dir, 'artifacts'), { recursive: true });
+  symlinkSync(join(dir, 'outside'), join(dir, 'artifacts', 'blobs'));
+  const gate = store.openGate({ run_id: run.id, node: 'n', kind: 'k', question: 'q?', artifacts: [{ name: 'x.png', mime: 'image/png', size: 6, sha256: 'a'.repeat(64) }] });
+  const [a] = store.listGates({ run_id: run.id }).find((g) => g.id === gate.id)!.artifacts;
+  const r = await call('GET', `/api/artifacts/${a.id}`);
+  assert.deepEqual([r.status, r.json.error.message], [404, 'artifact not on this clone']);
+});

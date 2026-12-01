@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 
 // D-112: review material an agent stages in `runs/<run_id>/` is copied into a content-addressed blob store when a gate opens.
 
@@ -59,13 +59,25 @@ function storeBlob(blobsDir: string, sha256: string, data: Buffer): void {
   renameSync(tmp, blob);
 }
 
-/** Copies the staging dir's top-level regular files with an allowed name, type and size into `blobsDir/<sha256>`. `first` is ingested before the rest so a generated file always gets a slot. A missing staging dir yields nothing; a symlinked one is refused. */
+/** The first of `paths` that is a symlink. Store directories (`runs`, `blobs`) must be real: a write or recursive delete through a link would leave the store. */
+export const symlinked = (...paths: string[]): string | undefined => paths.find((p) => lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink());
+
+/** Copies the staging dir's top-level regular files with an allowed name, type and size into `blobsDir/<sha256>`. `first` is ingested before the rest so a generated file always gets a slot. A missing staging dir yields nothing; a symlinked staging dir, `runs` or `blobs` dir is refused; an unreadable staging dir is reported as skipped. */
 export function ingest(stagingDir: string, blobsDir: string, first?: string): Ingested {
   const out: Ingested = { files: [], skipped: [] };
-  const dir = lstatSync(stagingDir, { throwIfNoEntry: false });
-  if (!dir) return out;
-  if (!dir.isDirectory()) { out.skipped.push({ name: '(staging dir)', reason: 'not a directory' }); return out; }
-  const names = readdirSync(stagingDir).sort();
+  let names: string[];
+  try {
+    const dir = lstatSync(stagingDir, { throwIfNoEntry: false });
+    if (!dir) return out;
+    if (!dir.isDirectory()) { out.skipped.push({ name: '(staging dir)', reason: 'not a directory' }); return out; }
+    const link = symlinked(dirname(stagingDir), blobsDir);
+    if (link) { out.skipped.push({ name: basename(link), reason: 'symlinked store directory' }); return out; }
+    names = readdirSync(stagingDir).sort();
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT') out.skipped.push({ name: '(staging dir)', reason: `unreadable: ${code ?? 'error'}` }); // vanished after lstat = nothing staged
+    return out;
+  }
   if (first && names.includes(first)) names.unshift(...names.splice(names.indexOf(first), 1));
   let total = 0;
   for (const name of names) {
