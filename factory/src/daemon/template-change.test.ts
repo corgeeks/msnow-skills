@@ -624,8 +624,12 @@ test('touches_factory: false when the factory package is outside the repo, true 
   await runChange(outside.ctx);
   assert.deepEqual(JSON.parse(outside.row('merge', 1)!.output!), { touches_factory: false });
 
-  const inside = setup(t);
-  inside.ctx.paths.packageDir = join(inside.root, 'factory');
+  // non-default, non-ASCII location: git's quoted display paths would hide it
+  const edit = (c: { role: 'build' | 'review'; n: number }) => c.role === 'build'
+    ? ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p tools/fábrica && echo ${c.n} > tools/fábrica/f${c.n}.txt`]
+    : defaultScript(c);
+  const inside = setup(t, { script: edit });
+  inside.ctx.paths.packageDir = join(inside.root, 'tools', 'fábrica');
   await runChange(inside.ctx);
   inside.decide('approve');
   await runChange(inside.ctx);

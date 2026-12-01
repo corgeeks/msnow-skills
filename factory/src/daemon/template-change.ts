@@ -325,7 +325,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         if (mg?.status === 'running') close(mg, 'completed');
         const n = r.pr_number!;
         begin('merge', s.iteration, s.row);
-        const touches = pkgPrefix !== null && existsSync(w) && git(w, ['diff', '--name-only', 'origin/main...HEAD']).split('\n').some((l) => l.startsWith(pkgPrefix));
+        const touches = pkgPrefix !== null && existsSync(w) && git(w, ['diff', '--name-only', '-z', 'origin/main...HEAD']).split('\0').some((l) => l.startsWith(pkgPrefix));
         if ((await forge.prState(n)).state !== 'MERGED') {
           halt();
           await forge.mergePr(n, r.head_sha!);
