@@ -167,7 +167,7 @@ test('usage errors exit 64; --help exits 0', async () => {
   }
   assert.equal(await cli([]), 64);
   assert.equal(await cli(['--help']), 0);
-  assert.match(stdout, /node factory\/src\/cli\/main\.ts/);
+  assert.match(stdout, /node <factory-checkout>\/factory\/src\/cli\/main\.ts/);
 });
 
 test('stdout closed early exits 0 without an unhandled error', async () => {

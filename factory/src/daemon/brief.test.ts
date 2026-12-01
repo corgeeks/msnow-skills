@@ -11,18 +11,20 @@ import { renderBrief } from './brief.ts';
 const plan = { summary: 'SPLIT SUMMARY', children: [{ title: 'kid one', body: 'do it', tier: 'light', template: 'change', depends_on: [] }] };
 
 /** An item under a root with a rejected plan attempt (run 1), one child, and a retro. */
+const NOTE = '```\nnot closed here\n```\ntoo coarse\n\nsplit the UI';
+
 function seed(): { store: Store; root: number; item: number; kid: number } {
   const store = createStore(openDb(join(mkdtempSync(join(tmpdir(), 'factory-brief-')), 'f.db')), createBus());
   const root = store.createItem({ title: 'the root' });
   const item = store.createItem({ title: 'big thing', body: 'BIG BODY', template: 'plan', parent_id: root.id, status: 'ready' });
   const run = store.createRun({ item_id: item.id, template: 'plan', attempt: 1 });
-  store.updateRun(run.id, { cost_usd: 1.5 });
+  store.updateRun(run.id, { cost_usd: 0 }); // stale cache: spend lives on node_runs (a crash can leave the total behind)
   const pn = store.createNodeRun({ run_id: run.id, node: 'plan', iteration: 1 });
-  store.updateNodeRun(pn.id, { output: JSON.stringify(plan) });
+  store.updateNodeRun(pn.id, { output: JSON.stringify(plan), cost_usd: 1.5 });
   store.transitionNodeRun(pn.id, 'pending', 'running');
   store.transitionNodeRun(pn.id, 'running', 'completed');
   const gate = store.openGate({ run_id: run.id, node: 'plan_gate', kind: 'plan', question: 'Approve?' });
-  store.decideGate(gate.id, 'reject', 'too coarse\nsplit the UI');
+  store.decideGate(gate.id, 'reject', NOTE);
   store.recordRetro({ run_id: run.id, failures: [], findings: ['FINDING ONE'], rework_count: 0, cost_usd: 1.5, duration_s: 1, notes: 'RETRO NOTES' });
   const a = store.createItem({ title: 'kid a', parent_id: item.id });
   const b = store.createItem({ title: 'kid b', parent_id: item.id, status: 'ready' });
@@ -40,8 +42,10 @@ test('renderBrief: item, ancestors, children with deps, runs, gates, latest prop
   assert.match(md, /- #\d+ kid a \[draft\] \(deps: none\)/);
   assert.match(md, new RegExp(`- #${kid} kid b \\[ready\\] \\(deps: #${kid - 1}\\)`));
   assert.match(md, /- run #\d+: attempt 1, plan, pending, \$1\.50/);
-  assert.match(md, /- gate #\d+ plan \(run #\d+, node plan_gate\): reject; opened \S+, closed \S+\n {2}note: too coarse\n {8}split the UI/);
-  assert.match(md, /## Latest plan proposal \(run #\d+, attempt 1\)\n\nGate decision: reject: too coarse\nsplit the UI\n\nSPLIT SUMMARY\n\n1\. \*\*kid one\*\*/);
+  assert.match(md, /- gate #\d+ plan \(run #\d+, node plan_gate\): reject; opened \S+, closed \S+\n\n> ```\n> not closed here\n> ```\n> too coarse\n>\n> split the UI\n\n/);
+  assert.match(md, /## Latest plan proposal \(run #\d+, attempt 1\)\n\nGate decision: reject\n\n> ```\n> not closed here\n> ```\n> too coarse\n>\n> split the UI\n\nSPLIT SUMMARY\n\n1\. \*\*kid one\*\*/);
+  // no note line can open or close a fence in the surrounding document
+  assert.deepEqual(md.split('\n').filter((l) => l.includes('```') && !l.startsWith('> ')), []);
   assert.match(md, /## Last retro \(run #\d+\)\n\nnotes: RETRO NOTES\nfindings:\n- FINDING ONE/);
 });
 

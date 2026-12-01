@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { BatchItem, ItemStatus, Tier } from '../shared/types.ts';
 
 interface Entry {
@@ -19,12 +20,14 @@ export function buildImportBatch(prdDir: string, root: string): BatchItem[] {
   return items;
 }
 
-function readYaml(file: string, root: string): Entry[] {
-  const lib = path.join(root, 'skills/prd/scripts/lib/yq-compat.sh');
+// The prd skill ships with the factory checkout, not the target repo.
+const YQ_LIB = fileURLToPath(new URL('../../../skills/prd/scripts/lib/yq-compat.sh', import.meta.url));
+
+function readYaml(file: string): Entry[] {
   let json: string;
   try {
     json = execFileSync('bash',
-      ['-c', 'source "$1" && require_yaml_tools && yaml_to_json "$2"', '_', lib, file],
+      ['-c', 'source "$1" && require_yaml_tools && yaml_to_json "$2"', '_', YQ_LIB, file],
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (err) {
     const e = err as { stderr?: string; message: string };
@@ -62,7 +65,7 @@ function walkPrd(dir: string, root: string, parentRef: string | undefined, items
     items.push({ ...base, ref, parent_ref: parentRef, type: 'prd', status: 'draft' });
     return [ref];
   }
-  const entries = readYaml(tasksFile, root);
+  const entries = readYaml(tasksFile);
   const isChildPrd = (e: Entry) => (e.spec ?? '').endsWith('PRD.md');
   const umbrella = entries.some((e) => (e.subtasks ?? [e]).some(isChildPrd));
   const prd: BatchItem = { ...base, ref, type: umbrella ? 'umbrella' : 'prd', status: 'ready' };

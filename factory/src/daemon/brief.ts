@@ -1,6 +1,9 @@
 import type { Store } from './store.ts';
 import { lastProposal } from './template-plan.ts';
 
+/** A human note as a blockquote of its own: a fence or heading inside it cannot open or close a block in the surrounding text. */
+const quote = (text: string) => text.split('\n').map((l) => `> ${l}`.trimEnd());
+
 /** Markdown snapshot of everything the store knows about an item, so a human can resume a planning session in a harness days later. */
 export function renderBrief(store: Store, itemId: number): string {
   const item = store.getItem(itemId);
@@ -30,7 +33,11 @@ export function renderBrief(store: Store, itemId: number): string {
 
   if (detail.runs.length) {
     out.push('', '## Runs', '');
-    for (const r of detail.runs) out.push(`- run #${r.id}: attempt ${r.attempt}, ${r.template}, ${r.status}, $${r.cost_usd.toFixed(2)}`);
+    // Spend is the sum of node_runs.cost_usd (the source of truth, as in `factory show`); runs.cost_usd is a derived total that can lag after a crash.
+    for (const r of detail.runs) {
+      const spent = store.listNodeRuns(r.id).reduce((sum, n) => sum + n.cost_usd, 0);
+      out.push(`- run #${r.id}: attempt ${r.attempt}, ${r.template}, ${r.status}, $${spent.toFixed(2)}`);
+    }
   }
 
   const gates = store.listItemGates(itemId);
@@ -38,15 +45,16 @@ export function renderBrief(store: Store, itemId: number): string {
     out.push('', '## Gates', '');
     for (const g of gates) {
       out.push(`- gate #${g.id} ${g.kind} (run #${g.run_id}, node ${g.node}): ${g.decision ?? 'open'}; opened ${g.opened_at}, closed ${g.closed_at ?? '-'}`);
-      if (g.note) out.push(`  note: ${g.note.split('\n').join('\n        ')}`);
+      if (g.note) out.push('', ...quote(g.note), '');
     }
   }
 
   const prop = lastProposal(store, itemId);
   if (prop) {
     const g = prop.gate;
-    out.push('', `## Latest plan proposal (run #${prop.run.id}, attempt ${prop.run.attempt})`, '',
-      `Gate decision: ${g?.decision ? `${g.decision}${g.note ? `: ${g.note}` : ''}` : 'none'}`, '', prop.markdown);
+    out.push('', `## Latest plan proposal (run #${prop.run.id}, attempt ${prop.run.attempt})`, '', `Gate decision: ${g?.decision ?? 'none'}`);
+    if (g?.decision && g.note) out.push('', ...quote(g.note));
+    out.push('', prop.markdown);
   }
 
   for (const r of detail.runs.toReversed()) {

@@ -1,8 +1,8 @@
 import { buildPlannerPrompt } from './prompts.ts';
-import { costGate, drive, errorMessage, humanNotes, isCostGate, latest, runKit, type StepInput } from './run-kit.ts';
+import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
 import type { Store } from './store.ts';
-import { TEMPLATES, TIERS, type Gate, type NodeRun, type Run, type Template, type Tier } from '../shared/types.ts';
+import { TEMPLATES, TIERS, isCostGate, type Gate, type NodeRun, type Run, type Template, type Tier } from '../shared/types.ts';
 
 export interface PlanChild { title: string; body: string; tier: Tier; template: Template; test_cmd?: string; depends_on: number[] }
 export interface Plan { summary: string; children: PlanChild[] }
@@ -76,7 +76,7 @@ export function nextStep(i: StepInput): Step {
 function derive({ run, nodeRuns, gates, retro }: StepInput): Step {
   const terminal = run.status === 'completed' || run.status === 'cancelled' || run.status === 'failed';
   const last = latest(gates);
-  if (last && isCostGate(last, run.item_id) && last.decision === 'reject') return terminal ? { kind: retro ? 'done' : 'retro' } : { kind: 'failure_reject' };
+  if (last && isCostGate(last) && last.decision === 'reject') return terminal ? { kind: retro ? 'done' : 'retro' } : { kind: 'failure_reject' };
   const interrupted = nodeRuns.find((n) => n.status === 'failed' && n.output === INTERRUPTED);
   if (interrupted) return interrupted.node === 'plan_gate' ? { kind: 'revive', row: interrupted } : { kind: 'plan', row: interrupted };
   if (terminal) return { kind: retro ? 'done' : 'retro' };
@@ -141,7 +141,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
         }
         const prev = lastProposal(store, i.id, r.id);
         const prompt = buildPlannerPrompt({
-          item_id: i.id, title: i.title, body: i.body, ancestors: ancestors.join('\n\n'), human_notes: humanNotes(store.listItemGates(i.id)),
+          item_id: i.id, title: i.title, body: i.body, ancestors: ancestors.join('\n\n'), human_notes: humanNotes(store.listItemGates(i.id)), architecture_doc: config.architectureDoc,
           previous_proposal: prev?.markdown ?? '', previous_attempt: prev?.run.attempt ?? 0,
           previous_decision: prev?.gate?.decision ? `${prev.gate.decision}${prev.gate.note ? `: ${prev.gate.note}` : ''}` : 'no decision recorded',
         });

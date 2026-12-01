@@ -111,7 +111,7 @@ function setup(t: TestContext, vars: (n: number) => string[]) {
     store.updateRun(run.id, { branch: wt.branch, worktree: wt.path });
     store.transitionRun(run.id, 'pending', 'running');
     const ctx: ChangeContext = {
-      runId: run.id, stopped: () => false, store, bus: createBus(), config, paths: { root: repos.root, sessionsDir: join(repos.dir, 'sessions') },
+      runId: run.id, stopped: () => false, store, bus: createBus(), config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions') },
       worktrees: wt_api, forge, committer: { flush: async () => {} },
       runSession: (prompt: string, opts: SessionOptions) => {
         assert.equal(opts.model, config.roles.executor.heavy);
@@ -191,7 +191,8 @@ test('reject cancels the run; the next attempt\'s planner prompt carries the not
 });
 
 test('a re-plan carries only the latest earlier proposal, with its decision', async (t) => {
-  const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
+  const proposals = [1, 2, 3].map((n) => plan([child({ title: `proposal ${n} child` })], `summary of attempt ${n}`));
+  const f = setup(t, (n) => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${proposals[n - 1]}`]);
   const a = f.start(1);
   await a.run();
   f.decide(a.runId, 'reject', 'first note');
@@ -205,6 +206,8 @@ test('a re-plan carries only the latest earlier proposal, with its decision', as
   await f.start(3).run();
   assert.match(f.prompts[2], /## Previous proposal \(attempt 2\)\n\nGate decision: reject: second note\n/);
   assert.equal(f.prompts[2].match(/## Previous proposal/g)!.length, 1);
+  assert.match(f.prompts[2], /summary of attempt 2\n\n1\. \*\*proposal 2 child\*\*/);
+  assert.doesNotMatch(f.prompts[2], /attempt 1\b[^\n]*\n\n1\. \*\*proposal 1|proposal 1 child|summary of attempt 1/);
 });
 
 test('a malformed plan fails the run (D-41) without opening a gate and leaves the item ready', async (t) => {
