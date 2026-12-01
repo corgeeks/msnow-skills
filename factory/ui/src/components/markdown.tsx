@@ -1,6 +1,7 @@
 import { useEffect, useId, useState, useSyncExternalStore } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { remarkDoneWhen } from '@/lib/done-when';
 
 // Raw HTML is escaped by react-markdown by default; never add rehype-raw here.
 
@@ -73,11 +74,12 @@ function MermaidBlock({ code }: { code: string }) {
   return <div className="my-4 overflow-x-auto [&_svg]:mx-auto" dangerouslySetInnerHTML={{ __html: out.svg }} />;
 }
 
-export function Markdown({ text }: { text: string }) {
+/** `acceptance` (item page only): wrap the body from its `Done when` marker on in an acceptance-criteria section. */
+export function Markdown({ text, acceptance = false }: { text: string; acceptance?: boolean }) {
   return (
     <div className="prose prose-sm dark:prose-invert max-w-none">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={acceptance ? [remarkGfm, remarkDoneWhen] : [remarkGfm]}
         components={{
           a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
           pre: ({ node, ...props }) => {
