@@ -95,7 +95,7 @@ export function createEngine(deps: EngineDeps) {
         mainResults.set(sha, r);
         if (r.status === 'red') store.recordEvent('main.red', { sha, exit_code: r.exit_code, output: r.output });
       }
-      if (main?.status === 'red' && r.status === 'green') store.recordEvent('main.green', { sha });
+      if (main?.status !== 'green' && r.status === 'green') store.recordEvent('main.green', { sha });
       main = { sha, status: r.status, checked_at: r.checked_at };
     }, due);
     return green();

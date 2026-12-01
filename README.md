@@ -146,7 +146,7 @@ A local daemon that runs **build → test → review → PR → merge gate → m
 **Layout**
 
 - `factory/` — daemon, CLI, shared types, and tests.
-- `factory/ui` — read-only React UI, its own devDependency-only package.
+- `factory/ui` — React UI (reads, and decides gates), its own devDependency-only package.
 
 **Requirements:** Node ≥ 24.15, omp, `gh` (authenticated), `git`. `yq` and `jq` are also needed for `factory import`.
 
@@ -164,6 +164,7 @@ Without the link, use `node factory/src/cli/main.ts <command>` in place of `fact
 - `daemon [--port n]` — run the daemon in the foreground.
 - `status [--json]` — counts, active items, open gates, waiting items.
 - `show <id> [--json]` — item detail with runs and gates.
+- `brief <id>` — markdown brief of an item (children, runs, gates, latest plan proposal, last retro) to resume planning in a harness session.
 - `add --title T [...]` — create an item (`--type`, `--parent`, `--body`, `--spec`, `--tier`, `--test-cmd`, `--depends-on`, `--ready`).
 - `import <prd-dir> [--dry-run]` — import a PRD directory as a work-item tree.
 - `start <id...> | --all` — queue ready leaves (`ready` → `queued`).
@@ -171,7 +172,7 @@ Without the link, use `node factory/src/cli/main.ts <command>` in place of `fact
 - `undep <id> <depends-on-id>` — remove a dependency edge.
 - `reject <gate-id> [--note N]` — reject an open gate.
 
-**UI:** build it once with `npm run build:ui --prefix factory`, then open http://127.0.0.1:7317 while the daemon runs.
+**UI:** build it once with `npm run build:ui --prefix factory`, then open http://127.0.0.1:7317 while the daemon runs. Gate decisions from the UI work only on the daemon-served UI, not the Vite dev server (the daemon refuses its cross-origin requests, D-54).
 
 **Configuration:** `.factory/config.json` (defaults in `factory/src/shared/config.ts`; unknown keys are rejected):
 
@@ -217,7 +218,7 @@ msnow-skills/
 │       ├── SKILL.md
 │       └── reference/      # heuristics
 ├── factory/                # software factory: daemon, CLI, shared types, tests
-│   └── ui/                 # read-only React UI (devDependency-only package)
+│   └── ui/                 # React UI (devDependency-only package)
 ├── .factory/               # config.json, factory.db (committed); main/, live/, worktrees/ (gitignored)
 └── docs/factory/
     └── architecture.md     # software factory design and decision log

@@ -14,6 +14,7 @@ commands:
   daemon [--port n]                       run the daemon in the foreground
   status [--json]                         counts, active items, open gates, waiting items
   show <id> [--json]                      item detail with runs and gates
+  brief <id>                              markdown brief: item, children, runs, gates, latest plan proposal, last retro
   add --title T [--type task] [--parent id] [--body B] [--spec path]
       [--tier heavy|standard|light] [--template change|plan] [--test-cmd c] [--depends-on 1,2] [--ready]
   undep <id> <depends-on-id>              remove a dependency
@@ -23,7 +24,7 @@ commands:
   reject <gate-id> [--note N]
   override <gate-id> [--note N]           failure gate only: skip to the merge gate with the last tested commit
 
-If \`factory\` is not on PATH: node factory/src/cli/main.ts <command>
+If \`factory\` is not on PATH: node <factory-checkout>/factory/src/cli/main.ts <command>
 `;
 
 class UsageError extends Error {}
@@ -36,6 +37,7 @@ const COMMANDS: Record<string, Opts> = {
   daemon: {},
   status: { json: { type: 'boolean' } },
   show: { json: { type: 'boolean' } },
+  brief: {},
   add: {
     title: { type: 'string' }, type: { type: 'string' }, parent: { type: 'string' }, body: { type: 'string' },
     spec: { type: 'string' }, tier: { type: 'string' }, template: { type: 'string' }, 'test-cmd': { type: 'string' },
@@ -84,6 +86,7 @@ export async function main(argv: string[]): Promise<number> {
         const it = d.item;
         out(`#${it.id} ${it.type} ${it.title} [${it.status}]`);
         out(`  parent: ${it.parent_id ?? '-'}  tier: ${it.tier ?? '-'}  template: ${it.template}  priority: ${it.priority}  source: ${it.source_ref ?? '-'}`);
+        out(`  closed: ${it.closed_at ?? '-'}`);
         out(`  spent: $${runs.flatMap((r) => r.node_runs).reduce((sum, n) => sum + n.cost_usd, 0).toFixed(2)}`);
         if (it.spec_path) out(`  spec: ${it.spec_path}`);
         if (it.test_cmd) out(`  test: ${it.test_cmd}`);
@@ -99,6 +102,11 @@ export async function main(argv: string[]): Promise<number> {
             if (g.pr_url) out(`    pr: ${g.pr_url}`);
           }
         }
+        return 0;
+      }
+      case 'brief': {
+        const md = await api.text(`/api/items/${int(one('id'), 'id')}/brief`);
+        process.stdout.write(md.endsWith('\n') ? md : md + '\n');
         return 0;
       }
       case 'add': {
