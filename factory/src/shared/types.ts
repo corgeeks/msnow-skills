@@ -17,7 +17,7 @@ export type EventType =
 export interface WorkItem {
   id: number; parent_id: number | null; type: string; title: string; body: string;
   spec_path: string | null; tier: Tier | null; test_cmd: string | null; priority: number;
-  template: Template; status: ItemStatus; source_ref: string | null; created_at: string; updated_at: string;
+  template: Template; status: ItemStatus; source_ref: string | null; created_at: string; updated_at: string; closed_at: string | null;
 }
 export interface Run {
   id: number; item_id: number; template: string; attempt: number; status: RunStatus;
