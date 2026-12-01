@@ -8,7 +8,7 @@ import { createStore } from './store.ts';
 import { runSession, type SessionOptions } from './omp.ts';
 import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
-import { INTERRUPTED, nextStep, RESTART_HINT, REVERTED, runChange, type ChangeContext } from './template-change.ts';
+import { cutDiff, INTERRUPTED, nextStep, RESTART_HINT, REVERTED, runChange, type ChangeContext } from './template-change.ts';
 import { costGateSpend, type StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { testText } from './retro.ts';
@@ -206,14 +206,14 @@ test('merge gate carries changes.diff and the build\'s staged files; skipped fil
   const staging = () => join(f.dir, 'artifacts', 'runs', String(f.runId));
   const f: ReturnType<typeof setup> = setup(t, {
     script: ({ role }) => role === 'build'
-      ? ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p factory && echo 1 > factory/f1.txt && echo '<p>hi</p>' > '${staging()}/mock.html' && echo x > '${staging()}/tool.exe'`]
+      ? ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p factory && echo 1 > factory/f1.txt && echo '<p>hi</p>' > '${staging()}/mock.html' && echo x > '${staging()}/tool.exe' && echo x > '${staging()}/*b*.exe'`]
       : ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`],
   });
   await runChange(f.ctx);
   assert.ok(f.prompts[0].prompt.includes(staging()));
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.deepEqual(g.artifacts.map((a) => [a.name, a.mime]), [['changes.diff', 'text/x-diff'], ['mock.html', 'text/html']]);
-  assert.match(g.recommendation!, /^approve — tests pass[\s\S]*\n\nArtifacts skipped: tool\.exe \(unsupported type\)$/);
+  assert.match(g.recommendation!, /^approve — tests pass[\s\S]*\n\nArtifacts skipped: \\\*b\\\*\\\.exe \(invalid name\)\n\nArtifacts skipped: tool\\\.exe \(unsupported type\)$/);
   const diff = readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[0].sha256), 'utf8');
   assert.match(diff, /^diff --git a\/factory\/f1\.txt/m);
   assert.equal(readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[1].sha256), 'utf8'), '<p>hi</p>\n');
@@ -239,6 +239,18 @@ test('merge gate diff over 2 MiB is cut within the cap; an agent-planted changes
   assert.match(text, /\n# diff truncated\n$/);
   assert.equal(statSync(join(f.dir, 'artifacts', 'blobs', diff.sha256)).size, diff.size);
   assert.equal(readFileSync(join(f.dir, 'victim.txt'), 'utf8'), 'keep\n');
+});
+
+test('cutDiff: the result never exceeds 2 MiB, including a newline exactly at the marker boundary', () => {
+  const MAX = 2 << 20, marker = '# diff truncated\n';
+  for (const nl of [MAX - marker.length - 1, MAX - marker.length, MAX - marker.length + 1]) {
+    const data = Buffer.alloc(MAX, 'a');
+    data[100] = 10;
+    data[nl] = 10;
+    const out = cutDiff(data);
+    assert.ok(out.length <= MAX, `newline at ${nl}: ${out.length}`);
+    assert.ok(out.toString().endsWith(`\n${marker}`));
+  }
 });
 
 test('happy path: merge gate, approve, merge, retro', async (t) => {

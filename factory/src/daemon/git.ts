@@ -38,13 +38,13 @@ export class GitError extends Error {
   }
 }
 
-export function git(cwd: string, args: string[], o?: { env?: NodeJS.ProcessEnv }): string {
+export function git(cwd: string, args: string[], o?: { env?: NodeJS.ProcessEnv; maxBuffer?: number }): string {
   try {
     return execFileSync('git', args, {
       cwd,
       env: o?.env ?? { ...process.env, ...gitRemoteEnv() },
       encoding: 'utf8',
-      maxBuffer: 256 << 20, // node's 1 MiB default fails any command printing a large diff (the review prompt's included)
+      ...(o?.maxBuffer ? { maxBuffer: o.maxBuffer } : {}),
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
   } catch (e) {

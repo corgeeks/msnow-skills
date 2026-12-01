@@ -82,10 +82,12 @@ export function runKit(ctx: ChangeContext) {
   };
   /** D-112: where the agent stages review material for the human; ingested right before each gate opens. */
   const stagingDir = resolve(paths.artifactsDir, 'runs', String(runId)); // absolute: the session's cwd is the worktree
+  /** A filename as single-line literal Markdown text (names can hold line breaks and syntax). */
+  const literal = (s: string) => s.replace(/[\\`*_{}[\]()#+\-.!|<>~&]/g, '\\$&').replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
   /** Ingests the staging dir; the result spreads into `store.openGate`, with skipped files appended to the recommendation. */
   const attach = (recommendation: string, first?: string) => {
     const { files, skipped } = ingest(stagingDir, resolve(paths.artifactsDir, 'blobs'), first);
-    return { artifacts: files, recommendation: [recommendation, ...skipped.map((s) => `Artifacts skipped: ${s.name} (${s.reason})`)].join('\n\n') };
+    return { artifacts: files, recommendation: [recommendation, ...skipped.map((s) => `Artifacts skipped: ${literal(s.name)} (${s.reason})`)].join('\n\n') };
   };
   return {
     stagingDir, attach,

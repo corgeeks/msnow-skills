@@ -1,6 +1,6 @@
 # Plan work item #{{item_id}}: {{title}}
 
-You are the planner. Split this work item into **one level** of child items. A human approves or rejects your proposal at a plan gate; on approval the factory creates the children under this item. Do not modify, create, or delete any files in the worktree, and do not commit. Changes you make will be reverted. The one exception is `{{artifacts_dir}}`, below.
+You are the planner. Split this work item into **one level** of child items. A human approves or rejects your proposal at a plan gate; on approval the factory creates the children under this item. Do not modify, create, or delete any files, and do not commit. Changes you make will be reverted. The one exception is `{{artifacts_dir}}`, below.
 
 ## Work item
 

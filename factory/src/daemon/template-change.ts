@@ -27,6 +27,9 @@ export const RESTART_HINT = 'daemon code changed on main — restart the daemon 
 const TEST_TIMEOUT_MS = 10 * 60_000;
 const MAX_DIFF = 2 << 20;
 const DIFF_MARKER = Buffer.from('# diff truncated\n');
+/** `data` (at most MAX_DIFF bytes) cut at its last line boundary that leaves room for the marker, so the result is at most MAX_DIFF. */
+export const cutDiff = (data: Buffer) =>
+  Buffer.concat([data.subarray(0, data.lastIndexOf('\n', MAX_DIFF - DIFF_MARKER.length - 1) + 1), DIFF_MARKER]);
 
 export type Step =
   | { kind: 'build'; iteration: number; row?: NodeRun; resume?: boolean }
@@ -248,7 +251,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         store.updateNodeRun(k.cur!.id, { output: JSON.stringify({ pre_sha: pre }) });
         let reverted = s.row ? k.contain(w, pre) : false;
         const prompt = buildReviewerPrompt({
-          ...common(i, w), diff: git(w, ['diff', 'origin/main...HEAD']), test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(gates),
+          ...common(i, w), diff: git(w, ['diff', 'origin/main...HEAD'], { maxBuffer: 256 << 20 }) /* node's 1 MiB default fails a large diff */, test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(gates),
         });
         const o = await session('review', prompt, model, w);
         const v: Verdict = o.status === 'completed' ? parseVerdict(o.finalText) : { verdict: 'changes', findings: [{ severity: 'blocking', text: `reviewer session ${o.status}` }] };
@@ -297,8 +300,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         // The marker counts toward the 2 MiB cap; the cut falls on a line boundary.
         const { data, truncated } = await gitBytes(w, ['diff', '--no-color', '--no-ext-diff', 'origin/main...HEAD'], MAX_DIFF);
         halt();
-        const cut = data.subarray(0, data.lastIndexOf('\n', MAX_DIFF - DIFF_MARKER.length) + 1);
-        publish(k.stage(), 'changes.diff', truncated ? Buffer.concat([cut, DIFF_MARKER]) : data);
+        publish(k.stage(), 'changes.diff', truncated ? cutDiff(data) : data);
         const gate = k.attach(gates.some((g) => g.decision === 'override')
           ? 'judge the PR — failure gate overridden by the human; unresolved review findings are listed on it'
           : `approve — tests pass, ${lastRow(rows, 'review')?.model} approved`, 'changes.diff');

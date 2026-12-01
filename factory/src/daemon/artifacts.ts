@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 
 // D-112: review material an agent stages in `runs/<run_id>/` is copied into a content-addressed blob store when a gate opens.
@@ -48,6 +48,17 @@ export function publish(stagingDir: string, name: string, data: Buffer): void {
   renameSync(tmp, join(stagingDir, name));
 }
 
+/** Writes `data` to `blobsDir/<sha256>` unless a regular file is already there; anything else at that path (directory, symlink) is replaced. */
+function storeBlob(blobsDir: string, sha256: string, data: Buffer): void {
+  const blob = join(blobsDir, sha256);
+  if (lstatSync(blob, { throwIfNoEntry: false })?.isFile()) return;
+  mkdirSync(blobsDir, { recursive: true });
+  const tmp = `${blob}.${process.pid}.tmp`;
+  writeFileSync(tmp, data);
+  rmSync(blob, { recursive: true, force: true });
+  renameSync(tmp, blob);
+}
+
 /** Copies the staging dir's top-level regular files with an allowed name, type and size into `blobsDir/<sha256>`. `first` is ingested before the rest so a generated file always gets a slot. A missing staging dir yields nothing; a symlinked one is refused. */
 export function ingest(stagingDir: string, blobsDir: string, first?: string): Ingested {
   const out: Ingested = { files: [], skipped: [] };
@@ -60,27 +71,23 @@ export function ingest(stagingDir: string, blobsDir: string, first?: string): In
   for (const name of names) {
     const skip = (reason: string) => out.skipped.push({ name, reason });
     if (!NAME.test(name)) { skip('invalid name'); continue; }
-    const path = join(stagingDir, name);
-    const st = lstatSync(path);
-    if (!st.isFile()) { skip('not a regular file'); continue; }
-    const mime = MIME[extname(name).toLowerCase()];
-    if (!mime) { skip('unsupported type'); continue; }
-    if (st.size > MAX_FILE) { skip('over 20 MiB'); continue; }
-    if (out.files.length >= MAX_FILES) { skip('over 50 files'); continue; }
-    if (total + st.size > MAX_TOTAL) { skip('over 100 MiB total'); continue; }
-    const data = readRegular(path, MAX_FILE);
-    if (!data) { skip('not a regular file'); continue; }
-    if (total + data.length > MAX_TOTAL) { skip('over 100 MiB total'); continue; } // the file may have grown since lstat
-    const sha256 = createHash('sha256').update(data).digest('hex');
-    const blob = join(blobsDir, sha256);
-    if (!existsSync(blob)) {
-      mkdirSync(blobsDir, { recursive: true });
-      const tmp = `${blob}.${process.pid}.tmp`;
-      writeFileSync(tmp, data);
-      renameSync(tmp, blob);
-    }
-    total += data.length;
-    out.files.push({ name, mime, size: data.length, sha256 });
+    try {
+      const path = join(stagingDir, name);
+      const st = lstatSync(path);
+      if (!st.isFile()) { skip('not a regular file'); continue; }
+      const mime = MIME[extname(name).toLowerCase()];
+      if (!mime) { skip('unsupported type'); continue; }
+      if (st.size > MAX_FILE) { skip('over 20 MiB'); continue; }
+      if (out.files.length >= MAX_FILES) { skip('over 50 files'); continue; }
+      if (total + st.size > MAX_TOTAL) { skip('over 100 MiB total'); continue; }
+      const data = readRegular(path, MAX_FILE);
+      if (!data) { skip('not a regular file'); continue; }
+      if (total + data.length > MAX_TOTAL) { skip('over 100 MiB total'); continue; } // the file may have grown since lstat
+      const sha256 = createHash('sha256').update(data).digest('hex');
+      storeBlob(blobsDir, sha256, data);
+      total += data.length;
+      out.files.push({ name, mime, size: data.length, sha256 });
+    } catch (e) { skip(`unreadable: ${(e as NodeJS.ErrnoException).code ?? 'error'}`); } // one bad file never aborts the gate
   }
   return out;
 }
