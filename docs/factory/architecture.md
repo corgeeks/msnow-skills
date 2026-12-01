@@ -532,7 +532,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 
 ### D-54 Mermaid diagrams in markdown, lazy-loaded
 - Context: Plans that change data flow or architecture are easier to review as a diagram than as prose; item bodies and gate recommendations share one markdown renderer.
-- Decision: `components/markdown.tsx` renders fenced `mermaid` blocks with `mermaid` (`securityLevel: 'strict'`, theme follows the `dark` class), loaded with `import('mermaid')` so it is its own chunk and stays out of the main bundle. A failed render shows the source block with an error note. Raw HTML stays escaped (no rehype-raw). The planner prompt asks for a flowchart when a plan changes data flow or architecture.
+- Decision: `components/markdown.tsx` renders fenced `mermaid` flowcharts with `mermaid` (`securityLevel: 'strict'`, theme follows the `dark` class and cannot be overridden by a diagram's frontmatter), loaded with `import('mermaid')` so it is its own chunk and stays out of the main bundle. Other diagram types stay plain code. Sources over Mermaid's `maxTextSize` are rejected up front (Mermaid would otherwise draw its own error diagram). A parse or render failure shows the source block with an error note. Raw HTML stays escaped (no rehype-raw). The planner prompt asks for a flowchart when a plan changes data flow or architecture.
 - Consequences: Diagram rendering needs the browser; the planner's JSON carries the diagram as an escaped string. Other diagram types and diagram editing are out of scope.
 
 ## 9. Open risks and v1 backlog

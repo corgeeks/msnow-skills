@@ -14,7 +14,9 @@ const isDark = () => document.documentElement.classList.contains('dark');
 
 let renderSeq = 0; // mermaid.render needs a fresh id per call; a re-render can overlap an unfinished one
 
-type Rendered = { svg: string } | { error: string };
+const MAX_TEXT_SIZE = 50000;
+
+type Rendered = { svg: string } | { error: string } | { plain: true };
 
 function MermaidBlock({ code }: { code: string }) {
   const dark = useSyncExternalStore(subscribeTheme, isDark);
@@ -28,11 +30,26 @@ function MermaidBlock({ code }: { code: string }) {
       try {
         // Lazy: mermaid is large, so it stays out of the main bundle until a diagram renders.
         const { default: mermaid } = await import('mermaid');
-        mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'default' });
+        mermaid.initialize({
+          startOnLoad: false,
+          securityLevel: 'strict',
+          theme: dark ? 'dark' : 'default',
+          // Merged into Mermaid's default secure keys: a diagram's frontmatter cannot override the app theme.
+          secure: ['theme', 'themeVariables'],
+        });
+        // Mermaid swaps oversized source for its own error diagram instead of throwing, so check the limit here.
+        // 50000 is Mermaid's default maxTextSize; it is a secure key, so a diagram cannot raise it.
+        if (code.length > MAX_TEXT_SIZE) throw new Error(`source is over ${MAX_TEXT_SIZE} characters`);
+        const { diagramType } = await mermaid.parse(code);
+        // D-54: only flowcharts render; other diagram types stay plain code.
+        if (diagramType !== 'flowchart' && diagramType !== 'flowchart-v2') {
+          if (live) setOut({ plain: true });
+          return;
+        }
         const { svg } = await mermaid.render(id, code);
         if (live) setOut({ svg });
       } catch (e) {
-        document.getElementById(`d${id}`)?.remove(); // a parse failure leaves mermaid's error element in the body
+        document.getElementById(`d${id}`)?.remove(); // a failed render can leave mermaid's temp element in the body
         if (live) setOut({ error: e instanceof Error ? e.message : String(e) });
       }
     })();
@@ -40,6 +57,7 @@ function MermaidBlock({ code }: { code: string }) {
   }, [code, dark, uid]);
 
   if (!out) return <p className="text-xs text-muted-foreground">Rendering diagram…</p>;
+  if ('plain' in out) return <pre><code>{code}</code></pre>;
   if ('error' in out) {
     return (
       <>
