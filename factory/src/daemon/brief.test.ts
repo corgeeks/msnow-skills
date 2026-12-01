@@ -43,9 +43,11 @@ test('renderBrief: item, ancestors, children with deps, runs, gates, latest prop
   assert.match(md, new RegExp(`- #${kid} kid b \\[ready\\] \\(deps: #${kid - 1}\\)`));
   assert.match(md, /- run #\d+: attempt 1, plan, pending, \$1\.50/);
   assert.match(md, /- gate #\d+ plan \(run #\d+, node plan_gate\): reject; opened \S+, closed \S+\n\n> ```\n> not closed here\n> ```\n> too coarse\n>\n> split the UI\n\n/);
-  assert.match(md, /## Latest plan proposal \(run #\d+, attempt 1\)\n\nGate decision: reject\n\n> ```\n> not closed here\n> ```\n> too coarse\n>\n> split the UI\n\nSPLIT SUMMARY\n\n1\. \*\*kid one\*\*/);
+  assert.match(md, /## Latest plan proposal \(run #\d+, attempt 1\)\n\nGate decision: reject\n\n> ```\n> not closed here\n> ```\n> too coarse\n>\n> split the UI\n\n> SPLIT SUMMARY\n>\n> 1\. \*\*kid one\*\*/);
   // no note line can open or close a fence in the surrounding document
   assert.deepEqual(md.split('\n').filter((l) => l.includes('```') && !l.startsWith('> ')), []);
+  // every line of the body and proposal is inside a quote
+  assert.match(md, /\n> BIG BODY\n/);
   assert.match(md, /## Last retro \(run #\d+\)\n\nnotes: RETRO NOTES\nfindings:\n- FINDING ONE/);
 });
 
@@ -56,4 +58,32 @@ test('renderBrief: a bare item has no optional sections; missing item throws', (
   assert.match(md, /\(no body\)/);
   assert.doesNotMatch(md, /## (Ancestors|Children|Runs|Gates|Latest plan|Last retro)/);
   assert.throws(() => renderBrief(store, 999), /not found/);
+});
+
+test('renderBrief: unclosed fences and CR line breaks in body, note and proposal cannot swallow later sections', () => {
+  const store = createStore(openDb(join(mkdtempSync(join(tmpdir(), 'factory-brief-')), 'f.db')), createBus());
+  const item = store.createItem({ title: 'fenced', body: 'intro\n```\nunclosed body', template: 'plan' });
+  const run = store.createRun({ item_id: item.id, template: 'plan', attempt: 1 });
+  const pn = store.createNodeRun({ run_id: run.id, node: 'plan', iteration: 1 });
+  store.updateNodeRun(pn.id, { output: JSON.stringify({ ...plan, summary: 'S\r```\runclosed proposal' }), cost_usd: 0 });
+  store.transitionNodeRun(pn.id, 'pending', 'running');
+  store.transitionNodeRun(pn.id, 'running', 'completed');
+  const gate = store.openGate({ run_id: run.id, node: 'plan_gate', kind: 'plan', question: 'Approve?' });
+  store.decideGate(gate.id, 'reject', 'a\r```\rb\r\nc');
+  store.recordRetro({ run_id: run.id, failures: [], findings: ['F'], rework_count: 0, cost_usd: 0, duration_s: 1, notes: 'N' });
+  store.createItem({ title: 'kid', parent_id: item.id });
+  const md = renderBrief(store, item.id);
+  assert.doesNotMatch(md, /\r/);
+  // outside quotes there is no fence, so every later heading renders as a heading
+  assert.deepEqual(md.split('\n').filter((l) => l.includes('```') && !l.startsWith('>')), []);
+  for (const h of ['## Children', '## Runs', '## Gates', '## Latest plan proposal', '## Last retro']) assert.match(md, new RegExp(`\n${h}`));
+});
+
+test('renderBrief: a note of half a million lines renders without exceeding the argument limit', () => {
+  const store = createStore(openDb(join(mkdtempSync(join(tmpdir(), 'factory-brief-')), 'f.db')), createBus());
+  const item = store.createItem({ title: 'huge', template: 'plan' });
+  const run = store.createRun({ item_id: item.id, template: 'plan', attempt: 1 });
+  const gate = store.openGate({ run_id: run.id, node: 'plan_gate', kind: 'plan', question: 'Approve?' });
+  store.decideGate(gate.id, 'reject', '\n'.repeat(500_000));
+  assert.match(renderBrief(store, item.id), /## Gates/);
 });

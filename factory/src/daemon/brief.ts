@@ -1,8 +1,8 @@
 import type { Store } from './store.ts';
 import { lastProposal } from './template-plan.ts';
 
-/** A human note as a blockquote of its own: a fence or heading inside it cannot open or close a block in the surrounding text. */
-const quote = (text: string) => text.split('\n').map((l) => `> ${l}`.trimEnd());
+/** Free text (note, body, proposal) as one blockquote: a fence or heading inside it cannot open or close a block in the surrounding text. CRLF and bare CR are line breaks to Markdown, so they are normalized first; one joined string keeps huge inputs off the argument list. */
+const quote = (text: string) => text.replace(/\r\n?/g, '\n').split('\n').map((l) => `> ${l}`.trimEnd()).join('\n');
 
 /** Markdown snapshot of everything the store knows about an item, so a human can resume a planning session in a harness days later. */
 export function renderBrief(store: Store, itemId: number): string {
@@ -11,7 +11,7 @@ export function renderBrief(store: Store, itemId: number): string {
   const out: string[] = [];
 
   out.push(`# Brief: #${item.id} ${item.title}`, '', '## Item', '',
-    `- status: ${item.status}`, `- template: ${item.template}`, `- tier: ${item.tier ?? '-'}`, '', item.body || '(no body)');
+    `- status: ${item.status}`, `- template: ${item.template}`, `- tier: ${item.tier ?? '-'}`, '', item.body ? quote(item.body) : '(no body)');
 
   const ancestors: string[] = [];
   const seen = new Set([item.id]);
@@ -45,7 +45,7 @@ export function renderBrief(store: Store, itemId: number): string {
     out.push('', '## Gates', '');
     for (const g of gates) {
       out.push(`- gate #${g.id} ${g.kind} (run #${g.run_id}, node ${g.node}): ${g.decision ?? 'open'}; opened ${g.opened_at}, closed ${g.closed_at ?? '-'}`);
-      if (g.note) out.push('', ...quote(g.note), '');
+      if (g.note) out.push('', quote(g.note), '');
     }
   }
 
@@ -53,8 +53,8 @@ export function renderBrief(store: Store, itemId: number): string {
   if (prop) {
     const g = prop.gate;
     out.push('', `## Latest plan proposal (run #${prop.run.id}, attempt ${prop.run.attempt})`, '', `Gate decision: ${g?.decision ?? 'none'}`);
-    if (g?.decision && g.note) out.push('', ...quote(g.note));
-    out.push('', prop.markdown);
+    if (g?.decision && g.note) out.push('', quote(g.note));
+    out.push('', quote(prop.markdown));
   }
 
   for (const r of detail.runs.toReversed()) {
