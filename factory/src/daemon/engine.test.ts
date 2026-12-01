@@ -205,7 +205,7 @@ test('an unexpected node error frees the slot', async (t) => {
   assert.equal(store.getRetro(1)?.notes, 'node build errored: boom');
 });
 
-test('red main blocks dispatch and emits main.red once per SHA', async (t) => {
+test('red main blocks dispatch; rechecking an already-red SHA emits no duplicate main.red', async (t) => {
   const { store, engine, calls, testRuns, pushMain, mainEvents } = setup(t);
   const sha = pushMain({ BROKEN: 'x' });
   const item = store.createItem({ title: 'a', status: 'queued' });

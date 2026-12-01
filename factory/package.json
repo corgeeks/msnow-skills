@@ -12,7 +12,7 @@
     "test": "node --import ./test/git-isolation.ts --test 'src/**/*.test.ts'",
     "typecheck": "tsc -p tsconfig.json",
     "daemon": "node src/daemon/main.ts",
-    "build:ui": "npm --prefix ui ci && npm --prefix ui run build"
+    "build:ui": "npm --prefix ui ci && npm --prefix ui test && npm --prefix ui run build"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
