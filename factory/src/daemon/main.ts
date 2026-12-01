@@ -44,7 +44,7 @@ const db = openDb(paths.liveDb);
 const bus = createBus();
 const store = createStore(db, bus);
 let engine: ReturnType<typeof createEngine> | undefined; // the server is up (instance lock) before the engine exists
-const server = createApiServer({ store, bus, uiDir: paths.uiDir, root: paths.root, mainHealth: () => engine?.mainHealth() });
+const server = createApiServer({ store, bus, uiDir: paths.uiDir, root: paths.root, artifactsDir: paths.artifactsDir, mainHealth: () => engine?.mainHealth() });
 
 // Take the instance lock before touching shared state: a losing second daemon must not reset .factory/main.
 try {

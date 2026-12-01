@@ -17,7 +17,7 @@ async function setup(t: { after: (fn: () => unknown) => void }, withIndex = true
   if (withIndex) writeFileSync(join(uiDir, 'index.html'), '<p>INDEX</p>');
   const bus = createBus();
   const store = createStore(openDb(join(dir, 'f.db')), bus);
-  const server = createApiServer({ store, bus, uiDir, root: dir });
+  const server = createApiServer({ store, bus, uiDir, root: dir, artifactsDir: join(dir, 'artifacts') });
   assert.equal(server.listening, false);
   server.listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
@@ -290,4 +290,50 @@ test('projects: create, list with counts, 400 bad key, 409 duplicate; items carr
   assert.deepEqual((await call('GET', '/api/projects')).json.map((x: any) => [x.key, x.counts]),
     [['FAC', { draft: 1 }], ['WEB2', { ready: 1 }]]);
   assert.ok((await call('GET', '/api/events')).json.some((e: any) => e.type === 'project.created' && e.data.key === 'FAC'));
+});
+
+test('artifacts: served from the blob store with MIME, nosniff and a CSP sandbox; listed on gates and runs', async (t) => {
+  const { store, base, call, dir } = await setup(t);
+  const item = store.createItem({ title: 'g' });
+  const run = store.createRun({ item_id: item.id, template: 't' });
+  const sha = (n: number) => String(n).repeat(64);
+  mkdirSync(join(dir, 'artifacts', 'blobs'), { recursive: true });
+  writeFileSync(join(dir, 'artifacts', 'blobs', sha(1)), '<script>1</script>');
+  writeFileSync(join(dir, 'artifacts', 'blobs', sha(2)), '<svg onload="1"/>');
+  const gate = store.openGate({
+    run_id: run.id, node: 'n', kind: 'k', question: 'q?',
+    artifacts: [
+      { name: 'p.html', mime: 'text/html', size: 18, sha256: sha(1) },
+      { name: 'i.svg', mime: 'image/svg+xml', size: 17, sha256: sha(2) },
+      { name: 'gone.png', mime: 'image/png', size: 1, sha256: sha(3) },
+    ],
+  });
+  store.openGate({ run_id: run.id, node: 'n2', kind: 'k', question: 'q2?' });
+
+  const [html, svg, gone] = store.listGates({ run_id: run.id })[0].artifacts;
+  const h = await fetch(`${base}/api/artifacts/${html.id}`);
+  assert.equal(h.status, 200);
+  assert.equal(await h.text(), '<script>1</script>');
+  assert.equal(h.headers.get('content-type'), 'text/html');
+  assert.equal(h.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(h.headers.get('content-disposition'), 'inline; filename="p.html"');
+  assert.equal(h.headers.get('cache-control'), 'private, max-age=31536000, immutable');
+  assert.equal(h.headers.get('content-security-policy'),
+    "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:");
+
+  const s = await fetch(`${base}/api/artifacts/${svg.id}`);
+  assert.equal(s.headers.get('content-type'), 'image/svg+xml');
+  assert.equal(s.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(s.headers.get('content-security-policy'), "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'");
+  assert.doesNotMatch(s.headers.get('content-security-policy')!, /allow-scripts/);
+
+  const missing = await call('GET', `/api/artifacts/${gone.id}`);
+  assert.deepEqual([missing.status, missing.json.error.message], [404, 'artifact not on this clone']);
+  assert.equal((await call('GET', '/api/artifacts/999')).status, 404);
+
+  const rd = await call('GET', `/api/runs/${run.id}`);
+  assert.deepEqual(rd.json.gates.map((g: any) => g.artifacts.map((a: any) => a.name)), [['p.html', 'i.svg', 'gone.png'], []]);
+  assert.deepEqual(rd.json.gates[0].artifacts[0], { id: html.id, gate_id: gate.id, name: 'p.html', mime: 'text/html', size: 18, sha256: sha(1) });
+  const open = await call('GET', '/api/gates?open=1');
+  assert.deepEqual(open.json.map((g: any) => g.artifacts.length), [3, 0]);
 });

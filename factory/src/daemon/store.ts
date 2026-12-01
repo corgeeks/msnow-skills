@@ -3,7 +3,7 @@ import { tx } from './db.ts';
 import type { Bus } from './bus.ts';
 import type {
   ActiveRun,
-  BatchItem, BatchResult, EventType, FactoryEvent, Gate, GateDecision, GateWithPr, ItemDetail, ItemStatus,
+  BatchItem, BatchResult, EventType, FactoryEvent, Gate, GateArtifact, GateDecision, GateWithPr, ItemDetail, ItemStatus,
   ItemSummary, NodeRun, NodeStatus, Project, ProjectSummary, Retro, Run, RunStatus, WorkItem,
 } from '../shared/types.ts';
 
@@ -25,7 +25,10 @@ export interface NewRun { item_id: number; template: string; attempt?: number }
 export type RunPatch = Partial<Pick<Run, 'branch' | 'worktree' | 'pr_number' | 'pr_url' | 'head_sha' | 'cost_usd' | 'started_at' | 'ended_at'>>;
 export interface NewNodeRun { run_id: number; node: string; iteration?: number; model?: string | null; session_file?: string | null }
 export type NodeRunPatch = Partial<Pick<NodeRun, 'model' | 'session_file' | 'cost_usd' | 'output' | 'started_at' | 'ended_at'>>;
-export interface NewGate { run_id: number; node: string; kind: string; question: string; recommendation?: string | null }
+export interface NewGate {
+  run_id: number; node: string; kind: string; question: string; recommendation?: string | null;
+  artifacts?: Omit<GateArtifact, 'id' | 'gate_id'>[];
+}
 
 const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 const CLOSED: Record<ItemStatus, boolean> = { draft: false, ready: false, queued: false, active: false, blocked: false, done: true, cancelled: true };
@@ -128,6 +131,7 @@ export function createStore(db: DatabaseSync, bus: Bus) {
   const getItem = (id: number): WorkItem => must(one<WorkItem>(`SELECT * FROM work_items WHERE id = ?`, id), `item ${id}`);
   const getRun = (id: number): Run => must(one<Run>(`SELECT * FROM runs WHERE id = ?`, id), `run ${id}`);
   const getNodeRun = (id: number): NodeRun => must(one<NodeRun>(`SELECT * FROM node_runs WHERE id = ?`, id), `node run ${id}`);
+  const getArtifact = (id: number): GateArtifact => must(one<GateArtifact>(`SELECT * FROM gate_artifacts WHERE id = ?`, id), `artifact ${id}`);
   const getGate = (id: number): Gate => must(one<Gate>(`SELECT * FROM gates WHERE id = ?`, id), `gate ${id}`);
 
   function emitCreated(id: number, depends_on: number[]): WorkItem {
@@ -140,11 +144,17 @@ export function createStore(db: DatabaseSync, bus: Bus) {
 
   /** open=true: open gates only. Otherwise open first, then closed by closed_at desc, max 100. */
   function listGates(f: { open?: boolean; run_id?: number } = {}): GateWithPr[] {
-    return all<GateWithPr>(
+    const gates = all<Omit<GateWithPr, 'artifacts'>>(
       `SELECT g.*, r.pr_number, r.pr_url FROM gates g JOIN runs r ON r.id = g.run_id
        WHERE (?1 IS NULL OR g.run_id = ?1) AND (?2 = 0 OR g.closed_at IS NULL)
        ORDER BY g.closed_at IS NOT NULL, g.closed_at DESC, g.id LIMIT 100`,
       f.run_id ?? null, f.open ? 1 : 0);
+    const by = new Map<number, GateArtifact[]>();
+    // One query for every listed gate; json_each keeps the id list a single bound parameter.
+    for (const a of all<GateArtifact>(`SELECT * FROM gate_artifacts WHERE gate_id IN (SELECT value FROM json_each(?)) ORDER BY id`, JSON.stringify(gates.map((g) => g.id)))) {
+      (by.get(a.gate_id) ?? by.set(a.gate_id, []).get(a.gate_id)!).push(a);
+    }
+    return gates.map((g) => ({ ...g, artifacts: by.get(g.id) ?? [] }));
   }
 
   return {
@@ -387,11 +397,15 @@ export function createStore(db: DatabaseSync, bus: Bus) {
 
     // ── gates ──
     getGate,
+    getArtifact,
     openGate(g: NewGate): Gate {
       return mutate(() => {
         const gate = one<Gate>(
           `INSERT INTO gates (run_id, node, kind, question, recommendation) VALUES (?, ?, ?, ?, ?) RETURNING *`,
           g.run_id, g.node, g.kind, g.question, g.recommendation ?? null)!;
+        for (const a of g.artifacts ?? []) {
+          db.prepare(`INSERT INTO gate_artifacts (gate_id, name, mime, size, sha256) VALUES (?, ?, ?, ?, ?)`).run(gate.id, a.name, a.mime, a.size, a.sha256);
+        }
         emit('gate.opened', { item_id: getRun(g.run_id).item_id, run_id: g.run_id, node: g.node }, { ...gate });
         return gate;
       });

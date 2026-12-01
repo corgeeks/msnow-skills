@@ -5,7 +5,7 @@ import { buildExecutorPrompt, buildPlannerPrompt, buildReviewerPrompt, parseVerd
 const exec: ExecutorVars = {
   item_id: 7, title: 'Do thing', body: 'item body', spec: 'SPEC TEXT', spec_path: 'docs/prd/x/specs/a.md',
   prd_path: 'docs/prd/x/PRD.md', test_cmd: 'npm test', iteration: 1, failure_output: '', review_findings: '',
-  human_notes: '', resume: false, architecture_doc: 'docs/factory/architecture.md',
+  human_notes: '', resume: false, architecture_doc: 'docs/factory/architecture.md', artifacts_dir: '/tmp/art',
 };
 
 test('executor: no conditional sections when empty', () => {
@@ -64,7 +64,7 @@ test('reviewer render', () => {
 
 test('architecture doc: configured path appears in all three prompts; null omits every reference', () => {
   const rev = { item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'd', test_output: 'ok', human_notes: '' };
-  const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', previous_proposal: '', previous_attempt: 0, previous_decision: '' };
+  const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/tmp/art' };
   const withDoc = [buildExecutorPrompt({ ...exec, architecture_doc: 'notes/arch.md' }), buildReviewerPrompt({ ...rev, architecture_doc: 'notes/arch.md' }), buildPlannerPrompt({ ...plan, architecture_doc: 'notes/arch.md' })];
   for (const out of withDoc) assert.ok(out.includes('notes/arch.md') && !out.includes('docs/factory/architecture.md') && !/\{\{/.test(out));
   const without = [buildExecutorPrompt({ ...exec, architecture_doc: null }), buildReviewerPrompt({ ...rev, architecture_doc: null }), buildPlannerPrompt({ ...plan, architecture_doc: null })];

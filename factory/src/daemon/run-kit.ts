@@ -1,3 +1,6 @@
+import { mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { ingest } from './artifacts.ts';
 import { git } from './git.ts';
 import { computeRetro } from './retro.ts';
 import { ConflictError, type NodeRunPatch, type Store } from './store.ts';
@@ -77,7 +80,19 @@ export function runKit(ctx: ChangeContext) {
     const saved = cur;
     try { return store.atomic(fn); } catch (e) { cur = saved; throw e; }
   };
+  /** D-112: where the agent stages review material for the human; ingested right before each gate opens. */
+  const stagingDir = join(paths.artifactsDir, 'runs', String(runId));
+  /** Ingests the staging dir; the result spreads into `store.openGate`, with skipped files appended to the recommendation. */
+  const attach = (recommendation: string) => {
+    const { files, skipped } = ingest(stagingDir, join(paths.artifactsDir, 'blobs'));
+    return { artifacts: files, recommendation: [recommendation, ...skipped.map((s) => `Artifacts skipped: ${s.name} (${s.reason})`)].join('\n\n') };
+  };
   return {
+    stagingDir, attach,
+    /** Creates the staging dir (before a build or plan session) and returns its absolute path. */
+    stage: () => { mkdirSync(stagingDir, { recursive: true }); return stagingDir; },
+    /** Best-effort cleanup after the outcome is committed; blobs stay. */
+    unstage: () => rmSync(stagingDir, { recursive: true, force: true }),
     get cur() { return cur; },
     set cur(v: NodeRun | undefined) { cur = v; },
     halt, run, item, setItem, setRun, close, begin, end, atomic,
@@ -116,7 +131,7 @@ export function runKit(ctx: ChangeContext) {
         setItem('active', 'blocked');
         store.openGate({
           run_id: runId, node: s.node, kind: 'failure',
-          question: `${costGatePrefix(i.id)}${spent(s.spent)} (cap $${spent(s.cap)}). Continue?`, recommendation,
+          question: `${costGatePrefix(i.id)}${spent(s.spent)} (cap $${spent(s.cap)}). Continue?`, ...attach(recommendation),
         });
         setRun('running', 'paused');
       });

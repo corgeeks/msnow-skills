@@ -17,6 +17,7 @@ export function resolvePaths(root?: string) {
     mainWorktree: join(factoryDir, 'main'),
     worktreesDir: join(factoryDir, 'worktrees'),
     sessionsDir: join(factoryDir, 'sessions'),
+    artifactsDir: join(factoryDir, 'artifacts'),
     uiDir: fileURLToPath(new URL('../../ui/dist', import.meta.url)),
   };
 }
