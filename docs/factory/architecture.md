@@ -39,8 +39,8 @@ flowchart LR
 
 | Process | What it is |
 |---------|-----------|
-| `factory daemon` | One Node process per target repo (`npm run daemon --prefix factory` or `factory daemon`, run from the target repo; the factory package may live in that repo or elsewhere, D-56). Binding `127.0.0.1:<port>` (default 7317) **is** the single-instance lock; there is no pidfile. Serves `/api/*` JSON, `/events` SSE, and the factory package's `ui/dist` (resolved from the package, not the repo root) with SPA fallback. The only process that opens the live DB. |
-| `factory` CLI | Thin HTTP client: `daemon`, `status`, `show`, `add`, `import`, `start`, `approve`, `reject`. Never touches the DB or git. Exit codes: 1 API or import error, 2 daemon unreachable, 64 usage. |
+| `factory daemon` | One Node process per target repo (`npm run daemon --prefix factory` or `factory daemon`, run from the target repo; the factory package may live in that repo or elsewhere, D-56). Binding `127.0.0.1:<port>` (default 7317) **is** the single-instance lock; there is no pidfile. Serves `/api/*` JSON (one exception: `GET /api/items/:id/brief` is `text/markdown`), `/events` SSE, and the factory package's `ui/dist` (resolved from the package, not the repo root) with SPA fallback. The only process that opens the live DB. |
+| `factory` CLI | Thin HTTP client: `daemon`, `status`, `show`, `brief`, `add`, `import`, `start`, `approve`, `reject`. Never touches the DB or git. Exit codes: 1 API or import error, 2 daemon unreachable, 64 usage. |
 | UI | Vite + React SPA in `factory/ui`. Reads REST snapshots, then follows one shared `EventSource('/events')`. Its only mutating request is the gate decision (`POST /api/gates/:id/decision`, D-54). |
 | omp sessions | `omp --mode rpc` children of the daemon, one per build, review, or plan node, in the item's worktree. Spawned `detached` so a process-group kill reaches grandchildren. |
 
@@ -50,7 +50,7 @@ flowchart LR
 
 **SSE**: each persisted event's `id:` is its `seq`; `Last-Event-ID` (or `?after=<seq>`) replays missed events. Executor tool calls stream as `event: activity` frames with no `id`; they are never persisted.
 
-**HTTP API** (`http.ts`): `GET /api/health` (`{ok, pid, schemaVersion, main}`; `main` is `{sha, status: green|red, checked_at}` or `null` before the first check), `GET|POST /api/items`, `POST /api/items/batch` (idempotent on `source_ref`), `GET|PATCH /api/items/:id`, `POST /api/items/:id/deps` (cycle-checked), `DELETE /api/items/:id/deps/:depends_on_id` (404 if the edge is absent), `GET /api/runs`, `GET /api/runs/:id`, `GET /api/gates`, `POST /api/gates/:id/decision`, `GET /api/events`. Bodies over 1 MiB get `413 too_large` and the connection is closed. PATCH applies field updates, then the CAS status transition; the two are not atomic.
+**HTTP API** (`http.ts`): `GET /api/health` (`{ok, pid, schemaVersion, main}`; `main` is `{sha, status: green|red, checked_at}` or `null` before the first check), `GET|POST /api/items`, `POST /api/items/batch` (idempotent on `source_ref`), `GET|PATCH /api/items/:id`, `POST /api/items/:id/deps` (cycle-checked), `DELETE /api/items/:id/deps/:depends_on_id` (404 if the edge is absent), `GET /api/runs`, `GET /api/runs/:id`, `GET /api/gates`, `POST /api/gates/:id/decision`, `GET /api/events`, and `GET /api/items/:id/brief` (the one non-JSON response: `text/markdown`, D-59). Bodies over 1 MiB get `413 too_large` and the connection is closed. PATCH applies field updates, then the CAS status transition; the two are not atomic.
 
 ## 3. Git topology
 
@@ -192,7 +192,9 @@ flowchart LR
 
 **Plan gate.** Approve → one transaction (the outcome commits first): the `plan_gate` node completes, the children are created under the item via `createItemsBatch(items, parentId)` (status `ready`, refs `"0".."n-1"`, deps mapped from indexes to the new ids), item `blocked → ready` (a container now; roll-up takes over), run `paused → completed`, retro. Reject → one transaction: `plan_gate` node `failed`, run `cancelled`, item `ready`, retro. Only then are the worktree and local branch removed, best-effort (nothing is pushed and no PR is opened; D-50, D-52): a cleanup failure is logged and ignored, and a crash before cleanup finishes may leave a worktree or branch, but the committed run is terminal and is not relaunched. A stop before the commit leaves the run `paused` behind its closed gate, so recovery finishes it; children are only ever created by the one transaction. If that transaction fails, the run fails (D-41) and the item, `blocked` behind a closed gate, goes back to `ready`. Re-planning is a new attempt (`factory start`); its prompt carries the rejected gate's note. `override` is a 400 (not a `failure` gate). Children are not queued automatically.
 
-**Data flow.** Item (+ ancestors, + all gate notes) → planner prompt → final text → `parsePlan` → `node_runs.output` (plan JSON) → gate recommendation (markdown) → on approve, `work_items` + `item_deps` rows under the item.
+**Re-plans and the brief.** A re-plan prompt also gets a `Previous proposal (attempt N)` section: the markdown of the most recent completed `plan` node on an *earlier* run of the item (`lastProposal`), with that run's plan-gate decision and note. Only that one proposal is included, to bound context; older ones stay reachable through `GET /api/runs/:id` (the brief renders only the latest proposal). The planner revises rather than restarts; D-50 re-plan semantics are unchanged. `renderBrief` (`brief.ts`) renders a selection of the item's context as markdown: item, ancestors' titles, children with status and deps, runs (attempt, template, status, cost), every gate on the item (kind, decision, note, times), the latest plan proposal with its gate decision, and the last retro's notes and findings. `GET /api/items/:id/brief` returns it as `text/markdown`; `factory brief <id>` prints it, so a human can resume a planning session in a harness days later. The brief carries no transcripts; omp still writes those to `.factory/sessions/` (section 3), and the DB stores only the path.
+
+**Data flow.** Item (+ ancestors, + all gate notes, + previous proposal) → planner prompt → final text → `parsePlan` → `node_runs.output` (plan JSON) → gate recommendation (markdown) → on approve, `work_items` + `item_deps` rows under the item.
 
 ## 6. Execution facts
 
@@ -231,6 +233,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `db.ts` | Schema migrations, `openDb`, `tx` (savepoint nesting), `snapshot` (`VACUUM INTO`). |
 | `store.ts` | Typed data access: CAS transitions, cycle-checked deps, dispatch query, batch import, one event per mutation after commit. |
 | `bus.ts` | In-process pub/sub for persisted events plus the transient activity channel. |
+| `brief.ts` | `renderBrief(store, itemId)`: the item's markdown brief (item, ancestors, children + deps, runs, every gate, latest plan proposal, last retro); served by `GET /api/items/:id/brief`, printed by `factory brief`. |
 | `http.ts` | `node:http` API routes with hand validation, error mapping, SSE with replay, static UI with SPA fallback. |
 | `git.ts` | `git()` exec helper with `GitError`, the FIFO `Queue`, `DAEMON_COMMIT_FLAGS`. |
 | `worktrees.ts` | Executor worktree create/remove/prune/list and per-worktree commit, HEAD, ahead-count, clean, reset helpers. |
@@ -252,7 +255,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | File | Owns |
 |------|------|
 | `main.ts` | The `factory` bin: argument parsing, commands, usage, exit codes; `daemon` spawns the daemon. |
-| `client.ts` | Fetch-based API client with `ApiError` / `DaemonUnreachableError`. |
+| `client.ts` | Fetch-based API client (`get` JSON, `text` for the brief) with `ApiError` / `DaemonUnreachableError`. |
 | `import.ts` | `buildImportBatch`: YAML PRD (ordinary or umbrella) → ordered `BatchItem[]` via the prd skill's `yq-compat.sh`. |
 
 `factory/ui/src/`
@@ -560,6 +563,11 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 - Context: Plans that change data flow or architecture are easier to review as a diagram than as prose. The planner's diagram reaches the UI in the plan gate's recommendation. The shared `Markdown` component (`components/markdown.tsx`) also renders item bodies, so a diagram there renders the same way.
 - Decision: `components/markdown.tsx` renders fenced `mermaid` flowcharts (`flowchart`, `flowchart-v2`, `flowchart-elk`) with `mermaid` (`securityLevel: 'strict'`; theme follows the `dark` class and cannot be overridden by a diagram's frontmatter), loaded with `import('mermaid')` so it is its own chunk and stays out of the main bundle. Other diagram types stay plain code. Mermaid's internal `error` type (what it draws for unrecognized input) counts as a failure. Sources over Mermaid's `maxTextSize` are rejected up front (Mermaid would otherwise draw its own error diagram). A parse or render failure shows the source block with the fixed note `Diagram could not be rendered; showing source.`; Mermaid's error text is never shown, since it can echo the whole source. Raw HTML stays escaped (no rehype-raw). The planner prompt asks for a flowchart when a plan changes data flow or architecture. Only plan-gate recommendations render through the shared `Markdown` renderer; merge and failure gate recommendations stay plain text (`gate-card.tsx`).
 - Consequences: Diagram rendering needs the browser; the planner's JSON carries the diagram as an escaped string. Other diagram types and diagram editing are out of scope.
+
+### D-59 Item brief and previous proposal in re-plans
+- Context: Planning is iterative across sessions, but a re-plan started from the item body and bare gate notes, and a human resuming in a harness had to reassemble state from several endpoints.
+- Decision: `renderBrief` builds one markdown document from the store (no new state); `GET /api/items/:id/brief` serves it and `factory brief <id>` prints it. The planner prompt gets the most recent earlier proposal and its gate decision/note (`lastProposal`), latest only. D-50 semantics are untouched.
+- Consequences: No transcript storage or model summaries; the brief is derived on demand, so it never goes stale. A plan node that failed before completing contributes no proposal. Free text in the brief (item body, gate notes, the proposal) is rendered as a blockquote, with CR/CRLF normalized to LF, so an unclosed code fence in any of them cannot swallow later sections.
 
 ## 9. Open risks and v1 backlog
 

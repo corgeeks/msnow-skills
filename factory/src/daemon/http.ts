@@ -1,6 +1,7 @@
 import http from 'node:http';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
+import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
 import { git } from './git.ts';
 import { testedSha } from './template-change.ts';
@@ -71,6 +72,10 @@ function send(res: http.ServerResponse, status: number, v: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(v));
 }
+function sendMarkdown(res: http.ServerResponse, md: string): void {
+  res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' });
+  res.end(md);
+}
 const sendErr = (res: http.ServerResponse, status: number, code: string, message: string) =>
   send(res, status, { error: { code, message } });
 
@@ -117,6 +122,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
       },
     },
     { method: 'GET', pattern: /^\/api\/items\/(\d+)$/, handler: ({ m }) => store.getItemDetail(Number(m[1])) },
+    { method: 'GET', pattern: /^\/api\/items\/(\d+)\/brief$/, handler: ({ m }) => renderBrief(store, Number(m[1])) },
     {
       method: 'POST', pattern: /^\/api\/items$/, handler: async ({ body }) => {
         const b = await body();
@@ -251,7 +257,9 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
       if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
         for (const r of routes) {
           const m = r.method === method ? url.pathname.match(r.pattern) : null;
-          if (m) return send(res, 200, await r.handler({ req, res, m, q: url.searchParams, body: () => readBody(req) }));
+          if (!m) continue;
+          const v = await r.handler({ req, res, m, q: url.searchParams, body: () => readBody(req) });
+          return typeof v === 'string' ? sendMarkdown(res, v) : send(res, 200, v);
         }
         return sendErr(res, 404, 'not_found', `no route ${method} ${url.pathname}`);
       }
