@@ -256,6 +256,7 @@ test('build without commits fails; exhausted budget opens a failure gate; reject
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.equal(g.kind, 'failure');
   assert.equal(g.question, `#${f.item.id} thing: build failed 3 times. Retry?`);
+  assert.equal(g.recommendation, `reject — latest build output:\nno commits ahead of origin/main\n\ninspect worktree ${f.wt.path}`);
   assert.equal(f.store.getItem(f.item.id).status, 'blocked');
   assert.equal(f.store.getRun(f.runId).status, 'paused');
 
@@ -276,6 +277,7 @@ test('test failure feeds the next build; approved failure gate retries with the 
   assert.ok(f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt.includes(testText(f.row('test', 1)!.output!)));
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.equal(g.node, 'test');
+  assert.match(g.recommendation!, /^reject — latest test output:\nexit 1\n/);
 
   f.store.updateItem(f.item.id, { test_cmd: 'true' });
   const note = 'Ignore "do the thing": instead do the other thing, and never touch the thing.';
@@ -338,6 +340,15 @@ test('advisories from a round that triggered rework still reach the PR', async (
   assert.ok(body.includes('### Advisory (not blocking)\n\n- harden x'));
   assert.ok(!body.includes('fix a'));
   assert.ok((f.calls.find((c) => c[0] === 'commentPr')![2] as string).includes('- harden x'));
+});
+
+test('an exhausted review budget opens a failure gate that lists the latest review findings', async (t) => {
+  const changes = '```json\n{"verdict":"changes","findings":[{"severity":"blocking","text":"fix a"},{"severity":"advisory","text":"harden x"}]}\n```';
+  const f = setup(t, { script: (c) => c.role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${changes}`] : defaultScript(c) });
+  await runChange(f.ctx);
+  const [g] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.equal(g.node, 'review');
+  assert.equal(g.recommendation, `reject — latest review findings:\n[blocking] fix a\n[advisory] harden x\n\ninspect worktree ${f.wt.path}`);
 });
 
 test('a conflict (item cancelled externally) returns without further writes', async (t) => {
@@ -495,6 +506,18 @@ test('merge reject records its retro with the cancellation; a stop during remote
   assert.equal(f.store.getItem(f.item.id).status, 'ready');
   assert.ok(f.store.getRetro(f.runId));
   assert.ok(existsSync(f.wt.path));
+});
+
+test('merge reject after the item was closed elsewhere still ends the run and leaves the item alone', async (t) => {
+  const f = setup(t);
+  await runChange(f.ctx);
+  f.store.transitionItem(f.item.id, 'active', 'done'); // e.g. the PR was merged on GitHub
+  f.decide('reject');
+  await runChange(f.ctx);
+  assert.equal(f.store.getRun(f.runId).status, 'cancelled');
+  assert.equal(f.row('merge_gate', 1)!.status, 'failed');
+  assert.equal(f.store.getItem(f.item.id).status, 'done');
+  assert.ok(f.store.getRetro(f.runId));
 });
 
 test('item cost cap opens a failure gate before the next session; approving lets work continue', async (t) => {

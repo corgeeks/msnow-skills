@@ -311,12 +311,18 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
       }
       case 'open_failure_gate': {
         const i = item();
+        // Why: the latest review's findings, the test's exit line plus output tail, or the build's error.
+        const last = lastRow(rows, s.node)!;
+        const test = testText(last.output).split('\n');
+        const why = s.node === 'review' ? reviewFindings([last])
+          : s.node === 'test' ? [test[0], ...test.slice(1).slice(-20)]
+          : [last.output ?? ''];
         atomic(() => {
           setItem('active', 'blocked');
           store.openGate({
             run_id: runId, node: s.node, kind: 'failure',
             question: `#${i.id} ${i.title}: ${s.node} failed ${s.count} times. Retry?`,
-            recommendation: `reject — inspect worktree ${w}`,
+            recommendation: `reject — latest ${s.node} ${s.node === 'review' ? 'findings' : 'output'}:\n${why.join('\n') || '(none recorded)'}\n\ninspect worktree ${w}`,
           });
           setRun('running', 'paused');
         });
@@ -375,7 +381,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         atomic(() => {
           if (mg?.status === 'running') end('failed');
           setRun('paused', 'cancelled');
-          setItem('active', 'ready');
+          if (item().status === 'active') setItem('active', 'ready'); // the item may already be closed, e.g. `done` after its PR was merged on GitHub
           writeRetro(); // terminalization includes the retro: a stop during cleanup must not lose it
         });
         // Destructive cleanup after the outcome is committed, each step only if not stopped.
