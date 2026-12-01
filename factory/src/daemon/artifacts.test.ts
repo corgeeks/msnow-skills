@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ingest, MAX_FILE, MAX_FILES } from './artifacts.ts';
+import { ingest, MAX_FILE, MAX_FILES, publish } from './artifacts.ts';
 
 const dirs = () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-art-'));
@@ -90,4 +90,46 @@ test('a missing staging dir yields nothing and creates no blob dir', () => {
   const d = dirs();
   assert.deepEqual(ingest(join(d.root, 'nope'), d.blobs), { files: [], skipped: [] });
   assert.equal(existsSync(d.blobs), false);
+});
+
+test('a symlinked staging dir is refused, never followed', () => {
+  const d = dirs();
+  const outside = join(d.root, 'outside');
+  mkdirSync(outside);
+  writeFileSync(join(outside, 'secret.txt'), 'secret');
+  const link = join(d.root, 'runs', '2');
+  symlinkSync(outside, link);
+  assert.deepEqual(ingest(link, d.blobs), { files: [], skipped: [{ name: '(staging dir)', reason: 'not a directory' }] });
+  assert.equal(existsSync(d.blobs), false);
+});
+
+test('`first` is ingested ahead of the caps: it fits even when 50 files sort before it', () => {
+  const d = dirs();
+  for (let i = 0; i < MAX_FILES; i++) writeFileSync(join(d.staging, `a${String(i).padStart(2, '0')}.txt`), String(i));
+  writeFileSync(join(d.staging, 'changes.diff'), 'diff');
+  const r = ingest(d.staging, d.blobs, 'changes.diff');
+  assert.equal(r.files.length, MAX_FILES);
+  assert.equal(r.files[0].name, 'changes.diff');
+  assert.deepEqual(r.skipped, [{ name: 'a49.txt', reason: 'over 50 files' }]);
+
+  const big = dirs();
+  for (let i = 0; i < 5; i++) writeFileSync(join(big.staging, `a${i}.mp4`), Buffer.alloc(MAX_FILE, i));
+  writeFileSync(join(big.staging, 'changes.diff'), Buffer.alloc(MAX_FILE, 9));
+  const b = ingest(big.staging, big.blobs, 'changes.diff');
+  assert.deepEqual(b.files.map((f) => f.name), ['changes.diff', 'a0.mp4', 'a1.mp4', 'a2.mp4', 'a3.mp4']);
+  assert.deepEqual(b.skipped, [{ name: 'a4.mp4', reason: 'over 100 MiB total' }]);
+});
+
+test('publish replaces a symlink, hard link or directory by rename; targets stay untouched', () => {
+  const d = dirs();
+  const target = join(d.root, 'target.txt');
+  writeFileSync(target, 'original');
+  symlinkSync(target, join(d.staging, 'a.diff'));
+  linkSync(target, join(d.staging, 'b.diff'));
+  mkdirSync(join(d.staging, 'c.diff'));
+  writeFileSync(join(d.staging, 'c.diff', 'x'), 'x');
+  for (const n of ['a.diff', 'b.diff', 'c.diff']) publish(d.staging, n, Buffer.from('new'));
+  assert.equal(readFileSync(target, 'utf8'), 'original');
+  assert.deepEqual(readdirSync(d.staging).sort(), ['a.diff', 'b.diff', 'c.diff']);
+  assert.deepEqual(ingest(d.staging, d.blobs).files.map((f) => [f.name, f.size]), [['a.diff', 3], ['b.diff', 3], ['c.diff', 3]]);
 });

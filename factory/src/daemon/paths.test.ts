@@ -14,3 +14,9 @@ test('uiDir and packageDir come from the factory package, not the target repo', 
   assert.equal(p.packageDir, pkg);
   assert.equal(p.uiDir, join(pkg, 'ui', 'dist'));
 });
+
+test('a relative root resolves to an absolute artifacts dir (sessions run in other cwds)', () => {
+  const p = resolvePaths('.');
+  assert.equal(p.root, process.cwd());
+  assert.equal(p.artifactsDir, join(process.cwd(), '.factory', 'artifacts'));
+});

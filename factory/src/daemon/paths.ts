@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export function resolvePaths(root?: string) {
-  root ??= execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+  root = resolve(root ?? execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()); // absolute: sessions run in other cwds
   const factoryDir = join(root, '.factory');
   const liveDir = join(factoryDir, 'live');
   return {

@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
@@ -222,6 +222,23 @@ test('merge gate carries changes.diff and the build\'s staged files; skipped fil
   await runChange(f.ctx);
   assert.equal(existsSync(staging()), false);
   assert.ok(existsSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[1].sha256)));
+});
+
+test('merge gate diff over 2 MiB is cut within the cap; an agent-planted changes.diff symlink is replaced, not written through', async (t) => {
+  const staging = () => join(f.dir, 'artifacts', 'runs', String(f.runId));
+  const f: ReturnType<typeof setup> = setup(t, {
+    script: ({ role }) => role === 'build'
+      ? ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p factory && seq 1 400000 > factory/big.txt && echo keep > '${f.dir}/victim.txt' && ln -s '${f.dir}/victim.txt' '${staging()}/changes.diff'`]
+      : ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`],
+  });
+  await runChange(f.ctx);
+  const [g] = f.store.listGates({ run_id: f.runId, open: true });
+  const diff = g.artifacts.find((a) => a.name === 'changes.diff')!;
+  assert.ok(diff.size <= 2 << 20 && diff.size > (2 << 20) - 4096, `size ${diff.size}`);
+  const text = readFileSync(join(f.dir, 'artifacts', 'blobs', diff.sha256), 'utf8');
+  assert.match(text, /\n# diff truncated\n$/);
+  assert.equal(statSync(join(f.dir, 'artifacts', 'blobs', diff.sha256)).size, diff.size);
+  assert.equal(readFileSync(join(f.dir, 'victim.txt'), 'utf8'), 'keep\n');
 });
 
 test('happy path: merge gate, approve, merge, retro', async (t) => {

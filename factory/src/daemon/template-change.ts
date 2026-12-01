@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { git, GitError, gitSigningOffEnv } from './git.ts';
+import { publish } from './artifacts.ts';
+import { git, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
 import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
 import { costGate, drive, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
@@ -25,6 +26,7 @@ export const REVERTED = 'reviewer modified the worktree (reverted)';
 export const RESTART_HINT = 'daemon code changed on main — restart the daemon to pick it up';
 const TEST_TIMEOUT_MS = 10 * 60_000;
 const MAX_DIFF = 2 << 20;
+const DIFF_MARKER = Buffer.from('# diff truncated\n');
 
 export type Step =
   | { kind: 'build'; iteration: number; row?: NodeRun; resume?: boolean }
@@ -291,12 +293,15 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
       case 'open_merge_gate': {
         const i = item();
         k.cur = s.row ?? begin('merge_gate', s.iteration);
-        // The reviewable diff is itself an artifact; written over whatever the agent staged under that name.
-        const diff = Buffer.from(git(w, ['diff', 'origin/main...HEAD']));
-        writeFileSync(join(k.stage(), 'changes.diff'), diff.length > MAX_DIFF ? `${diff.subarray(0, MAX_DIFF).toString()}\n# diff truncated\n` : diff);
+        // The reviewable diff is itself an artifact, published over whatever the agent left under that name and ingested first so it always fits the caps.
+        // The marker counts toward the 2 MiB cap; the cut falls on a line boundary.
+        const { data, truncated } = await gitBytes(w, ['diff', '--no-color', '--no-ext-diff', 'origin/main...HEAD'], MAX_DIFF);
+        halt();
+        const cut = data.subarray(0, data.lastIndexOf('\n', MAX_DIFF - DIFF_MARKER.length) + 1);
+        publish(k.stage(), 'changes.diff', truncated ? Buffer.concat([cut, DIFF_MARKER]) : data);
         const gate = k.attach(gates.some((g) => g.decision === 'override')
           ? 'judge the PR — failure gate overridden by the human; unresolved review findings are listed on it'
-          : `approve — tests pass, ${lastRow(rows, 'review')?.model} approved`);
+          : `approve — tests pass, ${lastRow(rows, 'review')?.model} approved`, 'changes.diff');
         atomic(() => {
           store.openGate({
             run_id: runId, node: 'merge_gate', kind: 'merge',

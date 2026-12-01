@@ -1,5 +1,5 @@
 import http from 'node:http';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
@@ -218,11 +218,21 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     { method: 'GET', pattern: /^\/api\/events$/, handler: ({ q }) => store.listEvents({ after: intParam(q, 'after'), limit: intParam(q, 'limit') }) },
   ];
 
+  /** A regular blob file read through one fd, never following a symlink; undefined if absent (or not a regular file). */
+  function readBlob(path: string): Buffer | undefined {
+    let fd: number;
+    try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (e) {
+      if (['ENOENT', 'ELOOP', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return undefined;
+      throw e;
+    }
+    try { return fstatSync(fd).isFile() ? readFileSync(fd) : undefined; } finally { closeSync(fd); }
+  }
+
   /** D-112: bytes come only from blobs/<sha256> (hash from the row, validated); the CSP sandbox keeps staged HTML/SVG from reaching the daemon's origin. */
   function serveArtifact(res: http.ServerResponse, id: number): void {
     const a = store.getArtifact(id);
-    const blob = join(artifactsDir, 'blobs', a.sha256);
-    if (!/^[0-9a-f]{64}$/.test(a.sha256) || !existsSync(blob)) return sendErr(res, 404, 'not_found', 'artifact not on this clone');
+    const data = /^[0-9a-f]{64}$/.test(a.sha256) ? readBlob(join(artifactsDir, 'blobs', a.sha256)) : undefined;
+    if (!data) return sendErr(res, 404, 'not_found', 'artifact not on this clone');
     res.writeHead(200, {
       'Content-Type': a.mime,
       'X-Content-Type-Options': 'nosniff',
@@ -232,7 +242,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         ? "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:"
         : "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
     });
-    res.end(readFileSync(blob));
+    res.end(data);
   }
 
   function events(req: http.IncomingMessage, res: http.ServerResponse, q: URLSearchParams): void {

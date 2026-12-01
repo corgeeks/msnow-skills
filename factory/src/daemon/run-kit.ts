@@ -1,5 +1,5 @@
-import { mkdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, mkdirSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { ingest } from './artifacts.ts';
 import { git } from './git.ts';
 import { computeRetro } from './retro.ts';
@@ -81,18 +81,25 @@ export function runKit(ctx: ChangeContext) {
     try { return store.atomic(fn); } catch (e) { cur = saved; throw e; }
   };
   /** D-112: where the agent stages review material for the human; ingested right before each gate opens. */
-  const stagingDir = join(paths.artifactsDir, 'runs', String(runId));
+  const stagingDir = resolve(paths.artifactsDir, 'runs', String(runId)); // absolute: the session's cwd is the worktree
   /** Ingests the staging dir; the result spreads into `store.openGate`, with skipped files appended to the recommendation. */
-  const attach = (recommendation: string) => {
-    const { files, skipped } = ingest(stagingDir, join(paths.artifactsDir, 'blobs'));
+  const attach = (recommendation: string, first?: string) => {
+    const { files, skipped } = ingest(stagingDir, resolve(paths.artifactsDir, 'blobs'), first);
     return { artifacts: files, recommendation: [recommendation, ...skipped.map((s) => `Artifacts skipped: ${s.name} (${s.reason})`)].join('\n\n') };
   };
   return {
     stagingDir, attach,
-    /** Creates the staging dir (before a build or plan session) and returns its absolute path. */
-    stage: () => { mkdirSync(stagingDir, { recursive: true }); return stagingDir; },
-    /** Best-effort cleanup after the outcome is committed; blobs stay. */
-    unstage: () => rmSync(stagingDir, { recursive: true, force: true }),
+    /** Creates the staging dir (before a build or plan session, and before writing into it) and returns its absolute path. A symlink left in its place is unlinked first. */
+    stage: () => {
+      if (lstatSync(stagingDir, { throwIfNoEntry: false })?.isSymbolicLink()) rmSync(stagingDir);
+      mkdirSync(stagingDir, { recursive: true });
+      return stagingDir;
+    },
+    /** Best-effort cleanup after the outcome is committed; blobs stay. A failure is logged, never thrown, so worktree cleanup still runs. */
+    unstage: () => {
+      try { rmSync(stagingDir, { recursive: true, force: true }); }
+      catch (e) { console.error(`factory: run ${runId}: staging cleanup failed: ${errorMessage(e)}`); }
+    },
     get cur() { return cur; },
     set cur(v: NodeRun | undefined) { cur = v; },
     halt, run, item, setItem, setRun, close, begin, end, atomic,

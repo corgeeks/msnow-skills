@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 
 // D-112: review material an agent stages in `runs/<run_id>/` is copied into a content-addressed blob store when a gate opens.
@@ -18,14 +18,44 @@ const MIME: Record<string, string> = {
 export interface IngestedFile { name: string; mime: string; size: number; sha256: string }
 export interface Ingested { files: IngestedFile[]; skipped: { name: string; reason: string }[] }
 
-/** Copies the staging dir's top-level regular files with an allowed name, type and size into `blobsDir/<sha256>`. A missing staging dir yields nothing. */
-export function ingest(stagingDir: string, blobsDir: string): Ingested {
-  const out: Ingested = { files: [], skipped: [] };
-  let names: string[];
-  try { names = readdirSync(stagingDir).sort(); } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return out;
+/** Reads at most `limit` bytes of a regular file without following a final symlink; undefined if it is not one (or changed since lstat). */
+function readRegular(path: string, limit: number): Buffer | undefined {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (e) {
+    if (['ELOOP', 'ENOENT', 'ENXIO'].includes((e as NodeJS.ErrnoException).code ?? '')) return undefined;
     throw e;
   }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > limit) return undefined;
+    const buf = Buffer.alloc(st.size); // a file that grows after fstat is cut at this size; one that shrinks yields fewer bytes
+    let n = 0;
+    while (n < buf.length) {
+      const r = readSync(fd, buf, n, buf.length - n, n);
+      if (r === 0) break;
+      n += r;
+    }
+    return buf.subarray(0, n);
+  } finally { closeSync(fd); }
+}
+
+/** Replaces `stagingDir/name` with `data` by rename, never opening the existing entry (a symlink or hard link the agent left there is unlinked, not written through; a directory is removed). */
+export function publish(stagingDir: string, name: string, data: Buffer): void {
+  const tmp = join(stagingDir, `.${name}.tmp`); // starts with "." so it can never be ingested
+  rmSync(tmp, { recursive: true, force: true });
+  writeFileSync(tmp, data, { flag: 'wx' });
+  rmSync(join(stagingDir, name), { recursive: true, force: true });
+  renameSync(tmp, join(stagingDir, name));
+}
+
+/** Copies the staging dir's top-level regular files with an allowed name, type and size into `blobsDir/<sha256>`. `first` is ingested before the rest so a generated file always gets a slot. A missing staging dir yields nothing; a symlinked one is refused. */
+export function ingest(stagingDir: string, blobsDir: string, first?: string): Ingested {
+  const out: Ingested = { files: [], skipped: [] };
+  const dir = lstatSync(stagingDir, { throwIfNoEntry: false });
+  if (!dir) return out;
+  if (!dir.isDirectory()) { out.skipped.push({ name: '(staging dir)', reason: 'not a directory' }); return out; }
+  const names = readdirSync(stagingDir).sort();
+  if (first && names.includes(first)) names.unshift(...names.splice(names.indexOf(first), 1));
   let total = 0;
   for (const name of names) {
     const skip = (reason: string) => out.skipped.push({ name, reason });
@@ -38,7 +68,9 @@ export function ingest(stagingDir: string, blobsDir: string): Ingested {
     if (st.size > MAX_FILE) { skip('over 20 MiB'); continue; }
     if (out.files.length >= MAX_FILES) { skip('over 50 files'); continue; }
     if (total + st.size > MAX_TOTAL) { skip('over 100 MiB total'); continue; }
-    const data = readFileSync(path);
+    const data = readRegular(path, MAX_FILE);
+    if (!data) { skip('not a regular file'); continue; }
+    if (total + data.length > MAX_TOTAL) { skip('over 100 MiB total'); continue; } // the file may have grown since lstat
     const sha256 = createHash('sha256').update(data).digest('hex');
     const blob = join(blobsDir, sha256);
     if (!existsSync(blob)) {
