@@ -44,7 +44,7 @@ function MermaidBlock({ code }: { code: string }) {
         const { diagramType } = await mermaid.parse(code);
         // Mermaid's internal 'error' type is what it draws for unrecognized input: report it as a failure.
         if (diagramType === 'error') throw new Error('unrecognized diagram');
-        // D-57: only flowchart variants render; other diagram types stay plain code.
+        // D-58: only flowchart variants render; other diagram types stay plain code.
         if (!Object.hasOwn(FLOWCHART_TYPES, diagramType)) {
           if (live) setOut({ plain: true });
           return;
