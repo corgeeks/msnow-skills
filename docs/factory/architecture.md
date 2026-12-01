@@ -260,7 +260,11 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `lib/events.ts` | Shared `EventSource` and `useResource` / activity hooks that refetch on events. |
 | `lib/format.ts` | Cost and time formatting. |
 | `lib/utils.ts` | shadcn `cn` re-export. |
-| `routes/__root.tsx` | App shell: sidebar layout, tooltip provider. |
+| `components/layout.tsx` | `Stack`, `Inline` (fixed `space` scale) and `Surface` (titled container); see `ui-design.md`. |
+| `components/main-health.tsx` | Header indicator, shown only while `main` is red in `GET /api/health`: abnormal tone, labeled `main red · dispatch blocked`. |
+| `components/status-badge.tsx` | `StatusBadge` and the HMI `TONE` palette, shared with gate decision badges. |
+| `index.css` | Theme tokens, including the `surface-sunken` / `surface` / `surface-raised` / `surface-overlay` elevation colors. |
+| `routes/__root.tsx` | App shell: sidebar layout, tooltip provider, sunken canvas. |
 | `routes/index.tsx` | Work-item tree with URL-held filters. |
 | `routes/items.$id.tsx` | Item detail: fields, template badge, deps, dependents, children, runs. |
 | `routes/runs.$id.tsx` | Run detail: header, node timeline, gates, live activity. |
@@ -534,6 +538,11 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 - Context: #80: gates could only be decided from the CLI, so the UI was a place to see a pending gate but not act on it. A browser that can POST to `127.0.0.1` can also be driven by any web page the user visits (a cross-site form or `fetch` with `text/plain` needs no CORS preflight), so enabling UI mutations without a guard would allow drive-by approval.
 - Decision: The gate card (`/gates`, `/runs/:id`) shows a note box with Approve and Reject (inline confirmation), plus Override on `failure` gates at `review` or `test` (not cost gates: `isCostGate`; the daemon refuses it); the CLI commands stay in a collapsed disclosure. It posts to the existing decision endpoint, shows the server's error message inline, and updates through the existing SSE refetch. The daemon rejects every `POST`/`PATCH`/`DELETE` request (the guard runs before path dispatch, so it covers every path, not just `/api`) unless `Content-Type` is `application/json` (415 `unsupported_media_type`) and, when an `Origin` header is present, it equals `http://127.0.0.1:<port>` or `http://localhost:<port>` for the daemon's own port, built with `new URL(...).origin` (port 80 is omitted, as browsers do) (403 `forbidden_origin`). Requests without `Origin` (the CLI, harness) pass.
 - Consequences: Any local process without a browser can still call the API (single-user localhost, D-02). A page served from another local port is refused. Clients must send JSON content-type even on bodiless `DELETE`. Gate options, artifacts, approver kinds, plan editing in the gate, and other UI mutations stay out of scope.
+
+### D-55 UI elevation surfaces and HMI status palette
+- Context: The UI was white-on-white with many status hues, so nothing stood out.
+- Decision: Four elevation tokens (`surface-sunken`, `surface`, `surface-raised`, `surface-overlay`) with a grey canvas; `Stack`/`Inline`/`Surface` primitives on a fixed spacing scale; status colors follow HP-HMI: grey normal, blue-grey in progress, amber needs a human (`blocked`, `paused`, open gate), red abnormal (`failed`, red `main`, shown in the header as a labeled indicator because it blocks dispatch). Details in [ui-design.md](ui-design.md).
+- Consequences: `blocked` changes from red to amber. `--card` maps to `surface-raised`, `--popover` to `surface-overlay`. Light `--destructive` darkens to red-700 so API error text meets AA on the grey canvas. The UI now reads `GET /api/health` (refetched on `main.red`/`main.green`).
 
 ## 9. Open risks and v1 backlog
 

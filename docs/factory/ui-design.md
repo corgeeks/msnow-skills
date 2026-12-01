@@ -1,0 +1,57 @@
+# Factory UI design
+
+Foundations for the factory UI (`factory/ui`). Tokens live in `src/index.css`, primitives in `src/components/layout.tsx`, the status palette in `src/components/status-badge.tsx`.
+
+## Elevation
+
+Four surface levels after [Atlassian elevation](https://atlassian.design/foundations/elevation). Higher means closer to the user: lighter in dark mode, with a ring (and shadow where a component adds one) in light mode. Each is a Tailwind color (`bg-surface-sunken`, `bg-surface`, `bg-surface-raised`, `bg-surface-overlay`).
+
+| Level | Use | Light | Dark |
+|-------|-----|-------|------|
+| `surface-sunken` | App canvas behind everything | grey | darkest |
+| `surface` | Default container (`Surface`) | white | dark grey |
+| `surface-raised` | Cards on a surface or canvas (`--card`) | white | lighter |
+| `surface-overlay` | Popovers, menus, dialogs (`--popover`) | white | lightest |
+
+Rule: a container sits one level above what it is placed on.
+
+## Spacing and layout primitives
+
+`Space` is a fixed scale after [Atlassian spacing](https://atlassian.design/foundations/spacing) (token names are Atlassian's; 100 = 8px).
+
+| `space` | px | Tailwind |
+|---------|----|----------|
+| `050` | 4 | `gap-1` |
+| `100` | 8 | `gap-2` |
+| `150` | 12 | `gap-3` |
+| `200` | 16 | `gap-4` |
+| `300` | 24 | `gap-6` |
+| `400` | 32 | `gap-8` |
+
+- `Stack`: vertical flex column; `space` (default `100`).
+- `Inline`: horizontal flex row; `space`, `align` (`start | center | end | baseline`, default `center`), `wrap` (default `true`).
+- `Surface`: rounded container on `surface` with padding and an optional `title` rendered as an `h2`; children are stacked with `space` (default `150`).
+
+Use these instead of ad-hoc `space-y-*` / `gap-*` on pages.
+
+## Status at a glance (HMI)
+
+The design follows the high-performance HMI approach used for process-control screens, restated for this app:
+
+- **Grey canvas.** The default look is quiet. Most things on screen are normal and should not compete for attention.
+- **Color means something.** Color is reserved for states that need a person: amber for attention, red for abnormal. Nothing decorative is colored.
+- **Consistent placement.** A status always appears in the same place and form (the badge), so scanning finds it without reading.
+- **Glanceable.** A screen answers "is anything wrong, does anything need me?" without clicking. Color never carries meaning alone; the status text stays in every badge.
+
+Palette (`TONE` in `status-badge.tsx`):
+
+| Tone | Statuses |
+|------|----------|
+| Normal, neutral grey | `draft`, `pending`, `ready`, `queued`, `done`, `completed`, `cancelled`, `skipped`; gate decisions `approve`, `reject`, `override` |
+| In progress, subtle blue-grey | `active`, `running` |
+| Needs a human, amber | `blocked`, `paused`, open gate |
+| Abnormal, red | `failed`; red `main` (`main red · dispatch blocked` indicator in the header, from `GET /api/health`) |
+
+Text contrast must be at least WCAG AA (4.5:1) in light and dark mode; `--muted-foreground` and `--destructive` (API error text) are tuned for it on `surface-sunken`.
+
+The main-health indicator (`main-health.tsx`) appears only while `origin/main` is red, because red main blocks all dispatch (D-46) and would otherwise look like an idle factory. It uses the abnormal tone with a text label and refreshes on `main.red`/`main.green` events.
