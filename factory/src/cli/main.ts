@@ -23,7 +23,7 @@ commands:
   reject <gate-id> [--note N]
   override <gate-id> [--note N]           failure gate only: skip to the merge gate with the last tested commit
 
-If \`factory\` is not on PATH: node factory/src/cli/main.ts <command>
+If \`factory\` is not on PATH: node <factory-checkout>/factory/src/cli/main.ts <command>
 `;
 
 class UsageError extends Error {}

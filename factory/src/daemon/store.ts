@@ -26,6 +26,7 @@ export type NodeRunPatch = Partial<Pick<NodeRun, 'model' | 'session_file' | 'cos
 export interface NewGate { run_id: number; node: string; kind: string; question: string; recommendation?: string | null }
 
 const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
+const CLOSED: Record<ItemStatus, boolean> = { draft: false, ready: false, queued: false, active: false, blocked: false, done: true, cancelled: true };
 const ITEM_COLS = ['type', 'title', 'body', 'spec_path', 'tier', 'test_cmd', 'priority', 'template'] as const;
 const RUN_COLS = ['branch', 'worktree', 'pr_number', 'pr_url', 'head_sha', 'cost_usd', 'started_at', 'ended_at'] as const;
 const NODE_COLS = ['model', 'session_file', 'cost_usd', 'output', 'started_at', 'ended_at'] as const;
@@ -196,8 +197,9 @@ export function createStore(db: DatabaseSync, bus: Bus) {
 
     transitionItem(id: number, from: ItemStatus, to: ItemStatus): WorkItem {
       return mutate(() => {
-        // Same-status writes keep closed_at; a real transition sets it (done/cancelled) or clears it.
-        const closedAt = from === to ? 'closed_at' : (to === 'done' || to === 'cancelled') ? NOW : 'NULL';
+        // Same-status writes keep closed_at. A real transition into done/cancelled stamps it (done↔cancelled re-stamps);
+        // a transition from done/cancelled to a non-closed status clears it; other transitions leave it (already NULL).
+        const closedAt = from === to ? 'closed_at' : CLOSED[to] ? NOW : CLOSED[from] ? 'NULL' : 'closed_at';
         cas('work_items', id, from, to, `updated_at = ${NOW}, closed_at = ${closedAt}`);
         emit('item.updated', { item_id: id }, { status: to, from });
         return getItem(id);

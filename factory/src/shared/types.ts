@@ -70,4 +70,6 @@ export interface Config {
   loop: { maxBuildAttempts: number; maxReviewRounds: number; maxParallel: number };
   git: { stateCommitPrefix: string; stateCommitDebounceSec: number };
   defaultTestCmd: string;
+  /** Repo-relative path of the architecture doc the prompts point agents at; null omits those references. */
+  architectureDoc: string | null;
 }

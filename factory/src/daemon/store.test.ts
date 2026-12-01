@@ -149,7 +149,7 @@ test('events publish in sequence order even when a subscriber writes re-entrantl
   assert.equal(seen.length, 3);
 });
 
-test('closed_at is set on done or cancelled and cleared on any other transition; same-status writes keep it', () => {
+test('closed_at is stamped on entering done or cancelled, re-stamped on done↔cancelled, cleared only on leaving a closed status; same-status writes keep it', () => {
   const { store, db } = setup();
   const kid = store.createItem({ title: 'k', status: 'active' });
   const other = store.createItem({ title: 'o', status: 'ready' });
@@ -159,7 +159,10 @@ test('closed_at is set on done or cancelled and cleared on any other transition;
   db.prepare(`UPDATE work_items SET closed_at = 'closed' WHERE id = ?`).run(kid.id);
   store.transitionItem(kid.id, 'done', 'done');
   assert.equal(store.getItem(kid.id).closed_at, 'closed');
-  store.transitionItem(kid.id, 'done', 'ready');
+  store.transitionItem(kid.id, 'done', 'cancelled');
+  assert.notEqual(store.getItem(kid.id).closed_at, 'closed');
+  assert.notEqual(store.getItem(kid.id).closed_at, null);
+  store.transitionItem(kid.id, 'cancelled', 'ready');
   assert.equal(store.getItem(kid.id).closed_at, null);
   store.transitionItem(other.id, 'ready', 'cancelled');
   assert.notEqual(store.getItem(other.id).closed_at, null);
