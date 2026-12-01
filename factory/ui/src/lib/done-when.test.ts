@@ -48,11 +48,14 @@ test('a fenced example before the real marker does not split', () => {
   assert.match(c, /<li>real<\/li>/);
 });
 
-test('the first marker in document order wins, including inside a list', () => {
-  const [d, c] = split('Intro\n\n- a\n\n  ## Done when\n\n  - nested\n\n**Done when:** later');
+test('markers nested in lists, quotes or footnotes are not boundaries', () => {
+  const md = 'Intro[^n]\n\n- a\n\n  ## Done when\n\n> **Done when:** quoted\n\nMore description.\n\n## Done when\n\n- real\n\n[^n]: **Done when:** note\n';
+  const [d, c] = split(md);
   assert.match(d, /Intro/);
-  assert.match(c, /nested/);
-  assert.match(c, /later/);
+  assert.match(d, /quoted/);
+  assert.match(d, /More description/);
+  assert.match(c, /<li>real<\/li>/);
+  assert.doesNotMatch(c, /More description/);
 });
 
 test('a reference link and a footnote defined after the marker resolve on both sides', () => {
