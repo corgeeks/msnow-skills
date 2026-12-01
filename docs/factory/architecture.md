@@ -287,6 +287,8 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 
 ## 8. Decision log
 
+Decision-log entries are named after the work item that makes them: `D-<item id>`, or `D-<item id>a`, `D-<item id>b` when one item makes several. Existing entries D-01…D-63 keep their numbers.
+
 ### D-01 Build, don't adopt Archon
 - Context: Archon has DAG workflows, SQLite, worktrees, GitHub flow.
 - Decision: Build our own; Archon (and ai-software-factory) are idea references only.
@@ -502,7 +504,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 
 ### D-44 Executor and reviewer keep this doc in sync
 - Context: The executor changed prompt behavior described here without updating the doc, which cost a review round (#52, gate 8).
-- Decision: `prompts/executor.md` requires a change that alters behavior, interfaces, data model, or decisions in this doc to update the relevant section in the same change, plus a D-NN entry for any design decision. `prompts/reviewer.md` flags changes that make this doc inaccurate.
+- Decision: `prompts/executor.md` requires a change that alters behavior, interfaces, data model, or decisions in this doc to update the relevant section in the same change, plus a decision-log entry named `D-<item id>` for any design decision. `prompts/reviewer.md` flags changes that make this doc inaccurate.
 - Consequences: The doc is checked by prompt rule, not by a tool; a reviewer can miss drift.
 
 ### D-45 Daemon reaches GitHub over HTTPS with the gh token
@@ -597,6 +599,11 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 - Context: Items from different efforts share one integer sequence, so a number says nothing about what it belongs to. JIRA-style keys were rejected in D-26 as the identity.
 - Decision: `projects(key, name, description, last_seq)` (migration v5) and `work_items.project_key`/`project_seq`. `KEY-n` is a label only: `project_seq` is the project's `last_seq` + 1, bumped in the creating transaction, so keys are never reused (after `FAC-1` moves out of an otherwise empty project the next item is `FAC-2`; a `COALESCE(MAX(project_seq), 0) + 1` rule, as first specified, would reissue `FAC-1` and was dropped); a child without a project inherits its parent's; moving an item assigns the next seq in the target project; null clears both. Keys match `^[A-Z][A-Z0-9]{1,9}$`, checked in app code.
 - Consequences: Ids, API paths, branches (`factory/<id>-<attempt>`) and PR titles (`#<id> <title>`) are unchanged. `factory status` and `show` print `KEY-n` beside `#id`. A project's labels can have gaps where items moved away. Renaming or deleting projects, UI and JIRA sync are out of scope.
+
+### D-101 Decision ids name their work item
+- Context: Parallel items branched from the same `main` and each picked the next number, so every decision log merge after the first conflicted in this doc and needed a renumber.
+- Decision: New entries are `D-<item id>` (`D-<item id>a`, `D-<item id>b` for several); `prompts/executor.md` renders the item's own id. Existing D-01…D-63 are unchanged.
+- Consequences: Every open item's id is above 63, so new ids cannot collide with existing entries, and no entry needs renumbering. Parallel branches can still conflict where they append entries. No tool or lint enforces the scheme.
 
 ## 9. Open risks and v1 backlog
 
