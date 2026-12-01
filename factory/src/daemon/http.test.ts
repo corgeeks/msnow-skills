@@ -119,6 +119,17 @@ test('runs and gates; deciding twice → 409', async (t) => {
   assert.ok((await call('GET', '/api/events?after=0&limit=2')).json.length === 2);
 });
 
+test('GET /api/items/:id/brief is markdown; unknown item → 404 json', async (t) => {
+  const { base, call, store } = await setup(t);
+  const item = store.createItem({ title: 'briefed', body: 'BODY' });
+  const res = await fetch(`${base}/api/items/${item.id}/brief`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'text/markdown; charset=utf-8');
+  assert.match(await res.text(), /^# Brief: #\d+ briefed\n[\s\S]*BODY/);
+  const missing = await call('GET', '/api/items/999/brief');
+  assert.deepEqual([missing.status, missing.json.error.code], [404, 'not_found']);
+});
+
 test('override is a 400 on a cost gate and on a plan gate', async (t) => {
   const { call, store } = await setup(t);
   const item = store.createItem({ title: 'g' });

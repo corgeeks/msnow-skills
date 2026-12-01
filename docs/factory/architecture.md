@@ -40,7 +40,7 @@ flowchart LR
 | Process | What it is |
 |---------|-----------|
 | `factory daemon` | One Node process per repo (`npm run daemon --prefix factory` or `factory daemon`). Binding `127.0.0.1:<port>` (default 7317) **is** the single-instance lock; there is no pidfile. Serves `/api/*` JSON, `/events` SSE, and `factory/ui/dist` with SPA fallback. The only process that opens the live DB. |
-| `factory` CLI | Thin HTTP client: `daemon`, `status`, `show`, `add`, `import`, `start`, `approve`, `reject`. Never touches the DB or git. Exit codes: 1 API or import error, 2 daemon unreachable, 64 usage. |
+| `factory` CLI | Thin HTTP client: `daemon`, `status`, `show`, `brief`, `add`, `import`, `start`, `approve`, `reject`. Never touches the DB or git. Exit codes: 1 API or import error, 2 daemon unreachable, 64 usage. |
 | UI | Vite + React SPA in `factory/ui`. Reads REST snapshots, then follows one shared `EventSource('/events')`. Read-only: no mutating requests. |
 | omp sessions | `omp --mode rpc` children of the daemon, one per build, review, or plan node, in the item's worktree. Spawned `detached` so a process-group kill reaches grandchildren. |
 
@@ -189,7 +189,9 @@ flowchart LR
 
 **Plan gate.** Approve → one transaction (the outcome commits first): the `plan_gate` node completes, the children are created under the item via `createItemsBatch(items, parentId)` (status `ready`, refs `"0".."n-1"`, deps mapped from indexes to the new ids), item `blocked → ready` (a container now; roll-up takes over), run `paused → completed`, retro. Reject → one transaction: `plan_gate` node `failed`, run `cancelled`, item `ready`, retro. Only then are the worktree and local branch removed, best-effort (nothing is pushed and no PR is opened; D-50, D-52): a cleanup failure is logged and ignored, and a crash before cleanup finishes may leave a worktree or branch, but the committed run is terminal and is not relaunched. A stop before the commit leaves the run `paused` behind its closed gate, so recovery finishes it; children are only ever created by the one transaction. If that transaction fails, the run fails (D-41) and the item, `blocked` behind a closed gate, goes back to `ready`. Re-planning is a new attempt (`factory start`); its prompt carries the rejected gate's note. `override` is a 400 (not a `failure` gate). Children are not queued automatically.
 
-**Data flow.** Item (+ ancestors, + all gate notes) → planner prompt → final text → `parsePlan` → `node_runs.output` (plan JSON) → gate recommendation (markdown) → on approve, `work_items` + `item_deps` rows under the item.
+**Re-plans and the brief.** A re-plan prompt also gets a `Previous proposal (attempt N)` section: the markdown of the most recent completed `plan` node on an *earlier* run of the item (`lastProposal`), with that run's plan-gate decision and note. Only that one proposal is included, to bound context; older ones stay reachable through the brief. The planner revises rather than restarts; D-50 re-plan semantics are unchanged. `renderBrief` (`brief.ts`) renders everything the store holds about the item as markdown: item, ancestors' titles, children with status and deps, runs (attempt, template, status, cost), every gate on the item (kind, decision, note, times), the latest plan proposal with its gate decision, and the last retro's notes and findings. `GET /api/items/:id/brief` returns it as `text/markdown`; `factory brief <id>` prints it, so a human can resume a planning session in a harness days later. Transcripts are not stored.
+
+**Data flow.** Item (+ ancestors, + all gate notes, + previous proposal) → planner prompt → final text → `parsePlan` → `node_runs.output` (plan JSON) → gate recommendation (markdown) → on approve, `work_items` + `item_deps` rows under the item.
 
 ## 6. Execution facts
 
@@ -228,6 +230,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `db.ts` | Schema migrations, `openDb`, `tx` (savepoint nesting), `snapshot` (`VACUUM INTO`). |
 | `store.ts` | Typed data access: CAS transitions, cycle-checked deps, dispatch query, batch import, one event per mutation after commit. |
 | `bus.ts` | In-process pub/sub for persisted events plus the transient activity channel. |
+| `brief.ts` | `renderBrief(store, itemId)`: the item's markdown brief (item, ancestors, children + deps, runs, every gate, latest plan proposal, last retro); served by `GET /api/items/:id/brief`, printed by `factory brief`. |
 | `http.ts` | `node:http` API routes with hand validation, error mapping, SSE with replay, static UI with SPA fallback. |
 | `git.ts` | `git()` exec helper with `GitError`, the FIFO `Queue`, `DAEMON_COMMIT_FLAGS`. |
 | `worktrees.ts` | Executor worktree create/remove/prune/list and per-worktree commit, HEAD, ahead-count, clean, reset helpers. |
@@ -249,7 +252,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | File | Owns |
 |------|------|
 | `main.ts` | The `factory` bin: argument parsing, commands, usage, exit codes; `daemon` spawns the daemon. |
-| `client.ts` | Fetch-based API client with `ApiError` / `DaemonUnreachableError`. |
+| `client.ts` | Fetch-based API client (`get` JSON, `text` for the brief) with `ApiError` / `DaemonUnreachableError`. |
 | `import.ts` | `buildImportBatch`: YAML PRD (ordinary or umbrella) → ordered `BatchItem[]` via the prd skill's `yq-compat.sh`. |
 
 `factory/ui/src/`
@@ -529,6 +532,11 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 - Context: #68: one heavy (opus) session cost $4.00 against the single $2 `caps.itemCostUsd`, so the gate opened before review; spend ($4.0009) already exceeded cap × 2, so approving opened a second gate immediately. `caps.sessionCostUsd` ($5) above the item cap made every heavy item gate before review.
 - Decision: `caps.itemCostUsd` is a map `{heavy: 8, standard: 3, light: 1}` that replaces the number; the gate uses the item's tier (null → standard). The effective cap is `spend at the latest approved cost gate + tier cap` (no approval: the tier cap). The spend at a gate is parsed from its question (`has spent $<x> (cap`), which already carries it exactly (whole micro-dollars), so no schema change. Comparison is in whole micro-dollars and the tier cap counts as at least 1 micro-dollar, so an accepted sub-micro-dollar cap (e.g. `1e-7`) still gives strictly positive headroom: approval always lets one more session start instead of reopening the gate on the same rounded spend.
 - Consequences: An approval always lets the next session start, whatever the overshoot; it stops being a fixed multiple of the cap. The question wording is now load-bearing (`costGateSpend` throws on an unreadable one). A tier cap below $0.000001 behaves as $0.000001. Per-session caps by tier remain out of scope.
+
+### D-54 Item brief and previous proposal in re-plans
+- Context: Planning is iterative across sessions, but a re-plan started from the item body and bare gate notes, and a human resuming in a harness had to reassemble state from several endpoints.
+- Decision: `renderBrief` builds one markdown document from the store (no new state); `GET /api/items/:id/brief` serves it and `factory brief <id>` prints it. The planner prompt gets the most recent earlier proposal and its gate decision/note (`lastProposal`), latest only. D-50 semantics are untouched.
+- Consequences: No transcript storage or model summaries; the brief is derived on demand, so it never goes stale. A plan node that failed before completing contributes no proposal.
 
 ## 9. Open risks and v1 backlog
 

@@ -9,8 +9,14 @@ export interface ReviewerVars {
   item_id: number; title: string; body: string; spec: string; spec_path: string;
   test_cmd: string; diff: string; test_output: string; human_notes: string;
 }
-/** ancestors: rendered ancestor titles/bodies, root first; human_notes: closed gates' notes across all of the item's runs. */
-export interface PlannerVars { item_id: number; title: string; body: string; ancestors: string; human_notes: string }
+/**
+ * ancestors: rendered ancestor titles/bodies, root first; human_notes: closed gates' notes across all of the item's runs;
+ * previous_*: the latest earlier proposal (markdown, its attempt, its gate decision and note); '' on a first plan.
+ */
+export interface PlannerVars {
+  item_id: number; title: string; body: string; ancestors: string; human_notes: string;
+  previous_proposal: string; previous_attempt: number; previous_decision: string;
+}
 export interface Finding { severity: 'blocking' | 'advisory'; text: string }
 export interface Verdict { verdict: 'approve' | 'changes'; findings: Finding[] }
 export const NO_VERDICT_FINDING: Finding = { severity: 'blocking', text: 'reviewer returned no parseable verdict' };

@@ -1,7 +1,8 @@
 import { buildPlannerPrompt } from './prompts.ts';
 import { costGate, drive, errorMessage, humanNotes, isCostGate, latest, runKit, type StepInput } from './run-kit.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
-import { TEMPLATES, TIERS, type NodeRun, type Run, type Template, type Tier } from '../shared/types.ts';
+import type { Store } from './store.ts';
+import { TEMPLATES, TIERS, type Gate, type NodeRun, type Run, type Template, type Tier } from '../shared/types.ts';
 
 export interface PlanChild { title: string; body: string; tier: Tier; template: Template; test_cmd?: string; depends_on: number[] }
 export interface Plan { summary: string; children: PlanChild[] }
@@ -92,6 +93,17 @@ function derive({ run, nodeRuns, gates, retro }: StepInput): Step {
   throw new Error(`no next step (plan ${plan.status})`);
 }
 
+export interface Proposal { run: Run; markdown: string; gate: Gate | undefined }
+
+/** The item's most recent completed plan proposal from a run before `beforeRunId` (default: any run), with that run's last plan-gate decision. Only one, to bound prompt/brief size. */
+export function lastProposal(store: Store, itemId: number, beforeRunId = Infinity): Proposal | undefined {
+  for (const run of store.listRuns({ item_id: itemId }).filter((r) => r.id < beforeRunId).reverse()) {
+    const rows = store.listNodeRuns(run.id);
+    const p = rows.findLast((n) => n.node === 'plan' && n.status === 'completed');
+    if (p) return { run, markdown: planMarkdown(JSON.parse(p.output!)), gate: latest(store.listRunGates(run.id).filter((g) => g.node === 'plan_gate')) };
+  }
+}
+
 const planOf = (rows: NodeRun[]): Plan & { reverted?: boolean } => JSON.parse(rows.findLast((n) => n.node === 'plan' && n.status === 'completed')!.output!);
 
 /** Drives one `plan` run: planner session → plan gate → children on approve. Re-entrant: state lives in the store. */
@@ -127,8 +139,11 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
           ancestors.unshift(`### #${a.id} ${a.title}\n\n${a.body}`);
           id = a.parent_id;
         }
+        const prev = lastProposal(store, i.id, r.id);
         const prompt = buildPlannerPrompt({
           item_id: i.id, title: i.title, body: i.body, ancestors: ancestors.join('\n\n'), human_notes: humanNotes(store.listItemGates(i.id)),
+          previous_proposal: prev?.markdown ?? '', previous_attempt: prev?.run.attempt ?? 0,
+          previous_decision: prev?.gate?.decision ? `${prev.gate.decision}${prev.gate.note ? `: ${prev.gate.note}` : ''}` : 'no decision recorded',
         });
         const o = await k.session('plan', prompt, model, w);
         if (k.contain(w, pre)) reverted = true;
