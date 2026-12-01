@@ -4,15 +4,16 @@ export type Kind = 'running' | 'waiting' | 'stalled';
 
 /**
  * One rule for the Running page and the sidebar count. Stalled: the item is closed, or the run has neither an open gate nor a running node.
- * Waiting: paused behind an open gate. Otherwise a running node means the run is executing: status `running`, or `paused` with its gate
- * just decided and the node still finishing the decision (e.g. closing the PR on a merge rejection).
+ * Waiting: paused behind an open gate. Running: status `running` with a running node, the same runs the engine counts toward maxParallel.
+ * A `paused` run with a running node but no open gate (merge rejection: gate decided, daemon still closing the PR) is none of the three
+ * by status, so it falls to stalled for those moments rather than inflating the running count.
  */
 export function classify({ run, item, node_runs, gates }: ActiveRun): Kind {
   const live = node_runs.some((n) => n.status === 'running');
   const gated = gates.some((g) => g.closed_at === null);
   if (item.status === 'done' || item.status === 'cancelled' || (!gated && !live)) return 'stalled';
   if (run.status === 'paused' && gated) return 'waiting';
-  return live ? 'running' : 'stalled'; // a non-paused run with an open gate and no running node is neither executing nor waiting
+  return run.status === 'running' && live ? 'running' : 'stalled';
 }
 
 /** Why a queued item is not dispatching, mirroring the engine: leaf, no open deps, main not red, then priority order into the free slots. */
