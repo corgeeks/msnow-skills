@@ -84,9 +84,13 @@ export function runKit(ctx: ChangeContext) {
   /** D-112: where the agent stages review material for the human; ingested right before each gate opens. */
   const runsDir = resolve(paths.artifactsDir, 'runs');
   const stagingDir = join(runsDir, String(runId)); // absolute: the session's cwd is the worktree
-  /** A filename as single-line text: control and line-separator characters are shown as `\u{..}` (all gates); Markdown punctuation is backslash-escaped only where the recommendation renders as Markdown (plan gates). */
-  const literal = (s: string, markdown: boolean) =>
-    (markdown ? s.replace(/[\\`*_{}[\]()#+\-.!|<>~&]/g, '\\$&') : s).replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
+  /** A filename as single-line text: control and line-separator characters are shown as `\u{..}` (all gates). Where the recommendation renders as Markdown (plan gates) the name is a code span, whose delimiter is longer than any backtick run in it and which is padded with spaces; code spans are never interpreted (no autolinks, emphasis, entities). */
+  const literal = (s: string, markdown: boolean) => {
+    const t = s.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
+    if (!markdown) return t;
+    const fence = '`'.repeat(Math.max(0, ...(t.match(/`+/g) ?? []).map((r) => r.length)) + 1);
+    return `${fence} ${t} ${fence}`;
+  };
   /** Ingests the staging dir; the result spreads into `store.openGate`, with skipped files appended to the recommendation. `generated` is stored independently of the staging dir. */
   const attach = (recommendation: string, o: { markdown?: boolean; generated?: { name: string; data: Buffer } } = {}) => {
     const { files, skipped } = ingest(stagingDir, resolve(paths.artifactsDir, 'blobs'), o.generated);

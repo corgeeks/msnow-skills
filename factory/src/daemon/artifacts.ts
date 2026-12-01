@@ -85,11 +85,11 @@ export function ingest(stagingDir: string, blobsDir: string, generated?: { name:
   }
   let names: string[];
   try {
+    const link = symlinked(dirname(stagingDir)); // `runs` first: lstat of the run dir would traverse it
+    if (link) { out.skipped.push({ name: basename(link), reason: 'symlinked store directory' }); return out; }
     const dir = lstatSync(stagingDir, { throwIfNoEntry: false });
     if (!dir) return out;
     if (!dir.isDirectory()) { out.skipped.push({ name: '(staging dir)', reason: 'not a directory' }); return out; }
-    const link = symlinked(dirname(stagingDir));
-    if (link) { out.skipped.push({ name: basename(link), reason: 'symlinked store directory' }); return out; }
     names = readdirSync(stagingDir).sort();
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code;

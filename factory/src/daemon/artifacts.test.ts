@@ -194,6 +194,11 @@ test('a symlinked runs or blobs dir is refused; outside targets are untouched', 
   symlinkSync(real, join(d.root, 'runs'));
   assert.deepEqual(ingest(join(d.root, 'runs', '1'), join(d.root, 'blobs2')), { files: [], skipped: [{ name: 'runs', reason: 'symlinked store directory' }] });
   assert.equal(existsSync(join(d.root, 'blobs2')), false);
+  // runs -> a dir that lacks the run dir: still reported, not "nothing staged"
+  rmSync(join(d.root, 'runs'));
+  mkdirSync(join(d.root, 'empty'));
+  symlinkSync(join(d.root, 'empty'), join(d.root, 'runs'));
+  assert.deepEqual(ingest(join(d.root, 'runs', '2'), join(d.root, 'blobs2')), { files: [], skipped: [{ name: 'runs', reason: 'symlinked store directory' }] });
 });
 
 test('a symlinked store root is refused; outside targets are untouched', (t) => {
