@@ -109,12 +109,12 @@ function checkOverride(store: Store, root: string, gateId: number): void {
   if (tip !== sha) bad(`branch ${run.branch} is at ${tip ?? 'nothing'}, not the tested commit ${sha}`);
 }
 
-export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; root: string; mainHealth?: () => MainHealth | undefined }): http.Server {
+export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; root: string; maxParallel: number; mainHealth?: () => MainHealth | undefined }): http.Server {
   const { store, bus, root } = opts;
   const uiDir = resolve(opts.uiDir);
 
   const routes: Route[] = [
-    { method: 'GET', pattern: /^\/api\/health$/, handler: () => ({ ok: true, pid: process.pid, schemaVersion: MIGRATIONS.length, main: opts.mainHealth?.() ?? null }) },
+    { method: 'GET', pattern: /^\/api\/health$/, handler: () => ({ ok: true, pid: process.pid, schemaVersion: MIGRATIONS.length, maxParallel: opts.maxParallel, main: opts.mainHealth?.() ?? null }) },
     { method: 'GET', pattern: /^\/api\/projects$/, handler: () => store.listProjects() },
     {
       method: 'POST', pattern: /^\/api\/projects$/, handler: async ({ body }) => {

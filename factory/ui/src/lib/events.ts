@@ -40,3 +40,18 @@ export function useActivity(runId: number): Activity[] {
   }, [runId]);
   return lines;
 }
+
+/** Latest `activity` frame per run since mount. */
+export function useLatestActivity(): Record<number, Activity> {
+  const [latest, setLatest] = useState<Record<number, Activity>>({});
+  useEffect(() => {
+    const es = events();
+    const onActivity = (e: MessageEvent<string>) => {
+      const a = JSON.parse(e.data) as Activity;
+      setLatest((l) => ({ ...l, [a.run_id]: a }));
+    };
+    es.addEventListener('activity', onActivity);
+    return () => es.removeEventListener('activity', onActivity);
+  }, []);
+  return latest;
+}

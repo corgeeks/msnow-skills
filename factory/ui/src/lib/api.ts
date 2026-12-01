@@ -11,7 +11,7 @@ export const api = {
   runs: () => path<Run[]>('/api/runs'),
   run: (id: number) => path<RunDetail>(`/api/runs/${id}`),
   activeRuns: () => path<ActiveRun[]>('/api/runs/active'),
-  health: () => path<{ main: MainHealth | null }>('/api/health'), // main is null until the daemon first checks origin/main
+  health: () => path<{ main: MainHealth | null; maxParallel: number }>('/api/health'), // main is null until the daemon first checks origin/main
   gates: () => path<GateWithPr[]>('/api/gates'), // open first, then closed by closed_at desc (server limit 100)
 };
 

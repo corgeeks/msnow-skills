@@ -18,7 +18,7 @@ const db = openDb(join(dir, 'factory.db'));
 const bus = createBus();
 const store = createStore(db, bus);
 const mainHealth = values['main-red'] ? () => ({ sha: 'deadbeefcafe', status: 'red' as const, checked_at: new Date().toISOString() }) : undefined;
-const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), root: import.meta.dirname, mainHealth });
+const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), root: import.meta.dirname, maxParallel: 2, mainHealth });
 await new Promise<void>((r) => server.listen(port, '127.0.0.1', r));
 const base = `http://127.0.0.1:${port}`;
 
@@ -83,7 +83,7 @@ store.decideGate(g1, 'approve', 'lgtm');
 const R2 = run(ids.t2, 'running', { ...pr(12), branch: `factory/${ids.t2}-1` });
 node(R2, 'build', 'completed', 1, { model: 'anthropic/claude-sonnet-5-5', cost_usd: 0.3, secs: 40 });
 node(R2, 'test', 'failed', 1, { secs: 20 });
-const liveNode = node(R2, 'build', 'running', 2);
+const liveNode = node(R2, 'build', 'running', 2, { model: 'anthropic/claude-sonnet-5-5' });
 
 const R3 = run(ids.t4, 'paused', { branch: `factory/${ids.t4}-1` });
 for (const i of [1, 2, 3]) node(R3, 'build', 'failed', i);
@@ -133,7 +133,11 @@ node(R6, 'build', 'completed');
 node(R6, 'test', 'failed');
 const g6 = store.openGate({ run_id: R6, node: 'review', kind: 'failure', question: 'Review requested changes twice. Override and merge anyway?' }).id;
 
-console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, R6, g1, g3, g4, g5, g6 }));
+// Stalled: a paused run of an already-done item, no open gate, no running node (the #110 shape).
+const R7 = run(ids.t1, 'paused', { branch: `factory/${ids.t1}-2` });
+node(R7, 'build', 'completed');
+
+console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, R6, R7, g1, g3, g4, g5, g6 }));
 
 let n = 0;
 const timer = setInterval(() => {

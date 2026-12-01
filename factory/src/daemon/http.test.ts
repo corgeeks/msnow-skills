@@ -17,7 +17,7 @@ async function setup(t: { after: (fn: () => unknown) => void }, withIndex = true
   if (withIndex) writeFileSync(join(uiDir, 'index.html'), '<p>INDEX</p>');
   const bus = createBus();
   const store = createStore(openDb(join(dir, 'f.db')), bus);
-  const server = createApiServer({ store, bus, uiDir, root: dir });
+  const server = createApiServer({ store, bus, uiDir, root: dir, maxParallel: 3 });
   assert.equal(server.listening, false);
   server.listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
@@ -49,6 +49,7 @@ test('health, items CRUD, PATCH CAS, validation, unknown route', async (t) => {
   const h = await call('GET', '/api/health');
   assert.equal(h.json.ok, true);
   assert.equal(h.json.pid, process.pid);
+  assert.equal(h.json.maxParallel, 3);
   assert.ok(h.json.schemaVersion >= 1);
 
   const a = await call('POST', '/api/items', { title: 'a', status: 'ready', tier: 'light' });
