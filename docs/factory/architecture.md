@@ -267,6 +267,10 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `lib/api.ts` | Typed GET paths and `fetchJson`; `postJson` and `decideGate` (the UI's only mutation, D-54); re-exports shared types and, at runtime, `isCostGate`. |
 | `lib/events.ts` | Shared `EventSource` and `useResource` / activity hooks that refetch on events. |
 | `lib/format.ts` | Cost and time formatting. |
+| `lib/templates.ts` | Static workflow graphs per template, mirroring sections 5 and 5a; an unknown template has none. |
+| `lib/status-colors.ts` | Node status colors shared by the graph and the trace; `awaiting` (amber) marks a node with an open gate. |
+| `components/flow/flow-graph.tsx` | Read-only `@xyflow/react` DAG: own longest-path layered layout (back edges dashed, ignored by layout), optional per-node `href`. |
+| `components/runs/trace.tsx` | Run waterfall: one row per node run, bar offset/width relative to the run's start..end (or now), clamping rows outside it; running rows ignore `ended_at` and tick each second. |
 | `lib/utils.ts` | shadcn `cn` re-export. |
 | `components/layout.tsx` | `Stack`, `Inline` (fixed `space` scale) and `Surface` (titled container); see `ui-design.md`. |
 | `components/main-health.tsx` | Header indicator, shown only while `main` is red in `GET /api/health`: abnormal tone, labeled `main red · dispatch blocked`. |
@@ -275,7 +279,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `routes/__root.tsx` | App shell: sidebar layout, tooltip provider, sunken canvas. |
 | `routes/index.tsx` | Work-item tree with URL-held filters. |
 | `routes/items.$id.tsx` | Item detail: fields, template badge, deps, dependents, children, runs. |
-| `routes/runs.$id.tsx` | Run detail: header, node timeline, gates, live activity. |
+| `routes/runs.$id.tsx` | Run detail: header, workflow graph (latest node status, `×n` = number of node runs of that node, amber `awaiting decision` on a node with an open gate), trace, gates, live activity. |
 | `routes/gates.tsx` | Open and recently closed gates with selectable approve/reject commands. A `plan` gate's recommendation renders as scrollable markdown. |
 
 ## 8. Decision log
@@ -575,6 +579,11 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 - Context: D-04 commits the DB to `main`; a user who wants the factory's history private, or who has several clones, cannot opt out.
 - Decision: `git.commitState` (boolean, default `true`). When `false`, the state committer is a no-op (no commit, no push on milestone, merge or shutdown flushes); no new snapshot is written, so the only up-to-date copy of the DB is `.factory/live/factory.db`. A snapshot already tracked on `origin/main` stays tracked and in Git history (and checked out in `.factory/main`); it just goes stale. Startup seeds the live DB from the user's checkout `.factory/factory.db` when `live/factory.db` is missing (the committed→personal migration path). If both are missing but `origin/main` tracks the snapshot, startup refuses with a "pull first" message instead of creating an empty DB. `.factory/main` is still maintained.
 - Consequences: The live DB is the only up-to-date copy: back it up yourself (no backup is provided). Adding `.factory/factory.db` to `.gitignore` is the user's job; it only keeps a stray copy from being committed by hand and does not untrack an already tracked file (`git rm --cached`) or purge history. Learnings are not routed between personal and committed stores (learn-loop plan). D-04's "source of truth shared by clones" and D-30's cadence apply only when `commitState` is `true`.
+
+### D-61 Run page graph and trace without extra layout dependencies
+- Context: the run page needs the workflow DAG and per-node timing; a graph library normally brings a layout engine.
+- Decision: `@xyflow/react` renders the graph; layout is our own longest-path layering (back edges ignored, drawn dashed). Template graphs are static in `lib/templates.ts`, mirroring sections 5 and 5a. The shadcn registry has no trace component, so `Trace` is a hand-built waterfall. Status is always text (a badge in the trace, a label in each graph node), never color alone; below `lg` trace rows stack so model and iteration stay visible at 320px, and model IDs wrap in their cell rather than clip; the graph keeps node text at about 1x and scrolls inside its own region on narrow screens; node output scrolls locally.
+- Consequences: a changed template must be updated in `lib/templates.ts` too; an unknown template shows no graph.
 
 ## 9. Open risks and v1 backlog
 
