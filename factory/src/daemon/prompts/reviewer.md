@@ -45,7 +45,14 @@ End your reply with exactly one fenced `json` block, and nothing after it:
 
 `findings` lists concrete, actionable problems and notes. Each has a severity:
 
-- `blocking`: a correctness, security, data-loss, or spec-violation problem in this change.
+- `blocking`: a correctness, security, data-loss, or spec-violation problem in code or docs that this diff adds or changes, fixable within this item's scope.
 - `advisory`: everything else: hardening, style, hypothetical threats outside the stated threat model, follow-ups. Advisory findings go to the human at the merge gate and never trigger rework.
+
+Rules:
+
+- Out of scope is `advisory`, with text starting `Follow-up: `. This covers defects in code the diff does not touch, problems the change exposes elsewhere, and fixes that need work outside the item (another subsystem, anything the item's Out of scope excludes). Example: an engine event-contract change requested of a UI styling item.
+{{#architecture_doc}}- A statement in {{architecture_doc}} that this diff makes false, about behavior, an interface, the data model, or a decision the diff changes, is `blocking`. Wording that is imprecise or incomplete but not false, docs about behavior the diff does not change, and backlog or module-map polish are `advisory`.
+{{/architecture_doc}}- Not findings at all: the branch being behind `origin/main`, decision numbers or other text taken on main since the branch was cut, and merge conflicts. The diff is `origin/main...HEAD`; mergeability is handled at merge.
+- Report every blocking problem you find in this round, one finding per root cause.
 
 Use `changes` only if at least one finding is blocking; otherwise `approve`, listing any advisory findings.

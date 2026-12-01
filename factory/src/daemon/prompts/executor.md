@@ -40,6 +40,8 @@ The previous iteration failed with this output. Fix the cause:
 The reviewer requested these changes. Address every one, except where a finding conflicts with the human's additional requirements above (those take precedence; a finding they supersede is obsolete):
 
 {{review_findings}}
+
+Before committing, go through every reviewer finding and every instruction in the human notes one at a time and confirm the diff handles each. The commit message ends with one line per finding or instruction saying what changed (or why it is obsolete).
 {{/review_findings}}
 ## Process
 
