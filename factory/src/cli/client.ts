@@ -25,7 +25,7 @@ export function createClient(port: number): Client {
     try {
       res = await fetch(`http://127.0.0.1:${port}${path}`, {
         method,
-        headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch (e) {

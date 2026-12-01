@@ -15,6 +15,7 @@ const isDark = () => document.documentElement.classList.contains('dark');
 let renderSeq = 0; // mermaid.render needs a fresh id per call; a re-render can overlap an unfinished one
 
 const MAX_TEXT_SIZE = 50000;
+const FLOWCHART_TYPES: Record<string, true> = { flowchart: true, 'flowchart-v2': true, 'flowchart-elk': true };
 
 type Rendered = { svg: string } | { error: string } | { plain: true };
 
@@ -41,8 +42,10 @@ function MermaidBlock({ code }: { code: string }) {
         // 50000 is Mermaid's default maxTextSize; it is a secure key, so a diagram cannot raise it.
         if (code.length > MAX_TEXT_SIZE) throw new Error(`source is over ${MAX_TEXT_SIZE} characters`);
         const { diagramType } = await mermaid.parse(code);
-        // D-54: only flowcharts render; other diagram types stay plain code.
-        if (diagramType !== 'flowchart' && diagramType !== 'flowchart-v2') {
+        // Mermaid's internal 'error' type is what it draws for unrecognized input: report it as a failure.
+        if (diagramType === 'error') throw new Error('unrecognized diagram');
+        // D-56: only flowchart variants render; other diagram types stay plain code.
+        if (!Object.hasOwn(FLOWCHART_TYPES, diagramType)) {
           if (live) setOut({ plain: true });
           return;
         }

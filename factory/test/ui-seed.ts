@@ -1,4 +1,4 @@
-// Dev seed server for UI browser checks: node factory/test/ui-seed.ts [--port 7317] [--activity-ms 250]
+// Dev seed server for UI browser checks: node factory/test/ui-seed.ts [--port 7317] [--activity-ms 250] [--main-red]
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,14 +10,15 @@ import { createApiServer } from '../src/daemon/http.ts';
 import { planMarkdown } from '../src/daemon/template-plan.ts';
 import type { BatchItem, BatchResult, NodeStatus, RunStatus, Template } from '../src/shared/types.ts';
 
-const { values } = parseArgs({ options: { port: { type: 'string', default: '7317' }, 'activity-ms': { type: 'string', default: '250' } } });
+const { values } = parseArgs({ options: { port: { type: 'string', default: '7317' }, 'activity-ms': { type: 'string', default: '250' }, 'main-red': { type: 'boolean', default: false } } });
 const port = Number(values.port), activityMs = Number(values['activity-ms']);
 
 const dir = mkdtempSync(join(tmpdir(), 'factory-ui-seed-'));
 const db = openDb(join(dir, 'factory.db'));
 const bus = createBus();
 const store = createStore(db, bus);
-const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), root: import.meta.dirname });
+const mainHealth = values['main-red'] ? () => ({ sha: 'deadbeefcafe', status: 'red' as const, checked_at: new Date().toISOString() }) : undefined;
+const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), root: import.meta.dirname, mainHealth });
 await new Promise<void>((r) => server.listen(port, '127.0.0.1', r));
 const base = `http://127.0.0.1:${port}`;
 
@@ -114,7 +115,13 @@ const g5 = store.openGate({
   }) + '\n\n' + planFlow,
 }).id;
 
-console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, g1, g3, g4, g5 }));
+// Review failure gate whose latest test failed: Override is offered but the daemon refuses it (error-path demo).
+const R6 = run(ids.t3, 'paused', { branch: `factory/${ids.t3}-1` });
+node(R6, 'build', 'completed');
+node(R6, 'test', 'failed');
+const g6 = store.openGate({ run_id: R6, node: 'review', kind: 'failure', question: 'Review requested changes twice. Override and merge anyway?' }).id;
+
+console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, R6, g1, g3, g4, g5, g6 }));
 
 let n = 0;
 const timer = setInterval(() => {
