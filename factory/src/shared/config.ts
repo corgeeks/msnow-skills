@@ -10,7 +10,7 @@ export const DEFAULT_CONFIG: Config = {
   },
   caps: { sessionMinutes: 30, sessionCostUsd: 5, itemCostUsd: { heavy: 8, standard: 3, light: 1 } },
   loop: { maxBuildAttempts: 3, maxReviewRounds: 2, maxParallel: 2 },
-  git: { stateCommitPrefix: 'factory: state', stateCommitDebounceSec: 60 },
+  git: { stateCommitPrefix: 'factory: state', stateCommitDebounceSec: 60, commitState: true },
   defaultTestCmd: 'npm ci --prefix factory --prefer-offline --no-audit --no-fund && npm test --prefix factory && npm run typecheck --prefix factory',
 };
 

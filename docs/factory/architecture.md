@@ -8,7 +8,7 @@ The factory is a local system that runs SDLC loops as DAGs: **Intake → Plan �
 
 **v0 does:**
 - Runs two loop templates (dispatched through a template registry, D-49): `change` (build → test → review → PR → merge gate → merge → retro) and `plan` (planner session → plan gate → child items, section 5a).
-- Stores work items, deps, runs, node runs, gates, events, and retros in one SQLite DB, committed to `main` as `.factory/factory.db`.
+- Stores work items, deps, runs, node runs, gates, events, and retros in one SQLite DB, committed to `main` as `.factory/factory.db` (default). With `git.commitState: false` (personal mode, D-54) the DB lives only in `.factory/live/factory.db` and is never committed.
 - Imports YAML PRDs (`factory import`) and takes ad-hoc items (`factory add`).
 - Dispatches explicitly started (`factory start`) items as their deps finish, at most `loop.maxParallel` at a time.
 - Serves a read-only React UI with live updates over SSE.
@@ -56,8 +56,8 @@ flowchart LR
 
 | Path | Tracked? | Owner | Purpose |
 |------|----------|-------|---------|
-| `.factory/factory.db` | committed | daemon (via snapshot) | Source of truth, shared by clones |
-| `.factory/config.json` | committed | human | Port, role→model map, caps, loop limits, state-commit settings, default test command |
+| `.factory/factory.db` | committed (default); with `git.commitState: false` not written by the daemon, and you gitignore it | daemon (via snapshot) | Source of truth, shared by clones. Personal mode (D-54): at most a migration seed |
+| `.factory/config.json` | committed | human | Port, role→model map, caps, loop limits, state-commit settings (`git.stateCommitPrefix` `factory: state`, `git.stateCommitDebounceSec` 60, `git.commitState` `true`), default test command |
 | `.factory/main/` | gitignored | daemon | Worktree at **detached HEAD = `origin/main`**. Your checkout already has `main` checked out, and a branch can be checked out in only one worktree. Pushes go out as `git push origin HEAD:main`. |
 | `.factory/live/` | gitignored | daemon | Live WAL DB (`factory.db`, `-wal`, `-shm`) |
 | `.factory/worktrees/<item>-<attempt>/` | gitignored | executor | `git worktree add --lock -b factory/<item>-<attempt> <path> <base>`, where `base` is the SHA that passed the main-health check (D-46), never a moving `origin/main` |
@@ -66,7 +66,8 @@ flowchart LR
 - **One git queue.** Every fetch, sync, push, merge, and state commit goes through one in-process FIFO (`createQueue` in `git.ts`; a failed job does not break the chain). Executors only commit on their own branch; the daemon pushes branches. The user's checkout is never modified: only `fetch`, `worktree` admin commands, and `gh` run at the repo root. You `git pull` to see the factory's work.
 - **HTTPS to GitHub.** `git()` in `git.ts` runs every git child with `gitRemoteEnv()`: `git@github.com:` is rewritten to `https://github.com/` and `gh auth git-credential` supplies the token. Unattended fetch and push never touch the SSH agent (D-45).
 - **Snapshot and commit** (`state-commit.ts`). Milestone events (run created, run reaches `completed|failed|cancelled`, PR number set, gate opened/closed, retro recorded) are batched with a 60 s debounce. A merge flushes immediately (`merged #<id>`), and so does shutdown. One flush, inside the queue: fetch, `reset --hard origin/main`, `clean -fd` in `.factory/main`; `VACUUM INTO` a temp file, set `journal_mode=DELETE`, rename it over `.factory/main/.factory/factory.db`; `PRAGMA integrity_check`; stage; skip if nothing changed; commit `factory: state (<milestones, ≤200 chars>)`; `push origin HEAD:main`. A rejected push that matches `non-fast-forward|[rejected]|fetch first|incorrect old value` is retried once from the fetch. On failure the batch stays pending for the next flush.
-- **Seeding.** On startup, if `live/factory.db` is missing, it is copied from the committed file.
+- **Seeding.** On startup, if `live/factory.db` is missing, it is copied from the committed file. This holds in personal mode too, so it is the migration path from committed to personal.
+- **Personal mode** (`git.commitState: false`, D-54). `main.ts` passes `enabled: false` to `createStateCommitter`, which returns a no-op: milestone, merge and shutdown flushes commit and push nothing, and no `factory.db` is written in `.factory/main`. `.factory/main` is still maintained for merges and the main-health check.
 - **Unsigned factory commits.** Every daemon commit (state commits and executor-branch commits via `commitAll`) uses `DAEMON_COMMIT_FLAGS` from `git.ts`: identity `factory <factory@localhost>` and `-c commit.gpgsign=false`. Executor commits reach `main` only through GitHub's squash merge, which GitHub signs, so only `factory: state` commits land on `main` unsigned. Human commits keep normal signing.
 
 ## 4. Data model (as implemented)
@@ -529,6 +530,11 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 - Context: #68: one heavy (opus) session cost $4.00 against the single $2 `caps.itemCostUsd`, so the gate opened before review; spend ($4.0009) already exceeded cap × 2, so approving opened a second gate immediately. `caps.sessionCostUsd` ($5) above the item cap made every heavy item gate before review.
 - Decision: `caps.itemCostUsd` is a map `{heavy: 8, standard: 3, light: 1}` that replaces the number; the gate uses the item's tier (null → standard). The effective cap is `spend at the latest approved cost gate + tier cap` (no approval: the tier cap). The spend at a gate is parsed from its question (`has spent $<x> (cap`), which already carries it exactly (whole micro-dollars), so no schema change. Comparison is in whole micro-dollars and the tier cap counts as at least 1 micro-dollar, so an accepted sub-micro-dollar cap (e.g. `1e-7`) still gives strictly positive headroom: approval always lets one more session start instead of reopening the gate on the same rounded spend.
 - Consequences: An approval always lets the next session start, whatever the overshoot; it stops being a fixed multiple of the cap. The question wording is now load-bearing (`costGateSpend` throws on an unreadable one). A tier cap below $0.000001 behaves as $0.000001. Per-session caps by tier remain out of scope.
+
+### D-54 Personal (uncommitted) factory database (amends D-04, D-30)
+- Context: D-04 commits the DB to `main`; a user who wants the factory's history private, or who has several clones, cannot opt out.
+- Decision: `git.commitState` (boolean, default `true`). When `false`, the state committer is a no-op (no commit, no push on milestone, merge or shutdown flushes); the only copy of the DB is `.factory/live/factory.db`. Startup still seeds the live DB from a committed `.factory/factory.db` when one exists, which is the committed→personal migration path. `.factory/main` is still maintained.
+- Consequences: The live DB is the only copy: back it up yourself (no backup is provided). Adding `.factory/factory.db` to `.gitignore` is the user's job, so a stray copy is never committed by hand. Learnings are not routed between personal and committed stores (learn-loop plan). D-04's "source of truth shared by clones" and D-30's cadence apply only when `commitState` is `true`.
 
 ## 9. Open risks and v1 backlog
 

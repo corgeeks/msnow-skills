@@ -59,7 +59,7 @@ try {
 }
 const committer = createStateCommitter({
   db, bus, queue, mainWorktree: paths.mainWorktree,
-  prefix: config.git.stateCommitPrefix, debounceSec: config.git.stateCommitDebounceSec,
+  prefix: config.git.stateCommitPrefix, debounceSec: config.git.stateCommitDebounceSec, enabled: config.git.commitState,
 });
 onShutdown(async () => { committer.stop(); await committer.flush('shutdown'); });
 onShutdown(() => killAllSessions());

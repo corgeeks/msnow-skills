@@ -39,6 +39,13 @@ test('caps.itemCostUsd is a per-tier map: defaults, partial override, each tier 
   assert.throws(() => parseConfig({ caps: { itemCostUsd: 2 } }), /caps\.itemCostUsd/);
 });
 
+test('git.commitState defaults to true and accepts only a boolean', () => {
+  assert.equal(DEFAULT_CONFIG.git.commitState, true);
+  assert.equal(parseConfig({ git: { commitState: false } }).git.commitState, false);
+  assert.equal(parseConfig({ git: { commitState: false } }).git.stateCommitPrefix, DEFAULT_CONFIG.git.stateCommitPrefix);
+  for (const v of ['false', 0, null]) assert.throws(() => parseConfig({ git: { commitState: v } }), /git\.commitState/);
+});
+
 test('committed .factory/config.json equals DEFAULT_CONFIG', () => {
   const path = join(import.meta.dirname, '../../../.factory/config.json');
   assert.deepEqual(loadConfig(path), DEFAULT_CONFIG);

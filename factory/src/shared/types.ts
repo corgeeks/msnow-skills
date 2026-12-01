@@ -65,6 +65,6 @@ export interface Config {
   };
   caps: { sessionMinutes: number; sessionCostUsd: number; itemCostUsd: Record<Tier, number> };
   loop: { maxBuildAttempts: number; maxReviewRounds: number; maxParallel: number };
-  git: { stateCommitPrefix: string; stateCommitDebounceSec: number };
+  git: { stateCommitPrefix: string; stateCommitDebounceSec: number; commitState: boolean };
   defaultTestCmd: string;
 }
