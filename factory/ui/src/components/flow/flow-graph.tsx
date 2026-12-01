@@ -82,13 +82,18 @@ export function FlowGraph({ nodes, edges }: { nodes: FlowNode[]; edges: FlowEdge
     markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--muted-foreground)' },
     };
   });
+  // fitView only shrinks, so the canvas never gets narrower than the graph at ~1x: narrow screens scroll the graph, not shrink its text.
+  const all = [...pos.values()];
+  const minWidth = (Math.max(...all.map((p) => p.x)) + W) * 1.1, height = (Math.max(...all.map((p) => p.y)) + H) * 1.1 + 80;
   return (
-    <div className="h-64 w-full rounded-lg border">
+    <div className="w-full overflow-x-auto rounded-lg border" tabIndex={0} role="region" aria-label="Workflow graph">
+      <div style={{ minWidth, height }}>
       <ReactFlow
-        nodes={rfNodes} edges={rfEdges} nodeTypes={nodeTypes} fitView minZoom={0.1} fitViewOptions={{ padding: 0.15, maxZoom: 1 }}
+        nodes={rfNodes} edges={rfEdges} nodeTypes={nodeTypes} fitView minZoom={0.1} fitViewOptions={{ padding: 0.05, maxZoom: 1 }}
         nodesDraggable={false} nodesConnectable={false} elementsSelectable={false} nodesFocusable={false} edgesFocusable={false}
         zoomOnScroll={false} preventScrolling={false}
       />
+      </div>
     </div>
   );
 }

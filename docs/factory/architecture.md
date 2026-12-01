@@ -567,7 +567,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 
 ### D-59 Run page graph and trace without extra layout dependencies
 - Context: the run page needs the workflow DAG and per-node timing; a graph library normally brings a layout engine.
-- Decision: `@xyflow/react` renders the graph; layout is our own longest-path layering (back edges ignored, drawn dashed). Template graphs are static in `lib/templates.ts`, mirroring sections 5 and 5a. The shadcn registry has no trace component, so `Trace` is a hand-built waterfall. Status is always text (a badge in the trace, a label in each graph node), never color alone; below `lg` trace rows stack so model and iteration stay visible at 320px; node output scrolls locally.
+- Decision: `@xyflow/react` renders the graph; layout is our own longest-path layering (back edges ignored, drawn dashed). Template graphs are static in `lib/templates.ts`, mirroring sections 5 and 5a. The shadcn registry has no trace component, so `Trace` is a hand-built waterfall. Status is always text (a badge in the trace, a label in each graph node), never color alone; below `lg` trace rows stack so model and iteration stay visible at 320px, and model IDs wrap in their cell rather than clip; the graph keeps node text at about 1x and scrolls inside its own region on narrow screens; node output scrolls locally.
 - Consequences: a changed template must be updated in `lib/templates.ts` too; an unknown template shows no graph.
 
 ## 9. Open risks and v1 backlog

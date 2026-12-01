@@ -55,7 +55,7 @@ export function Trace({ run, nodes }: { run: Run; nodes: NodeRun[] }) {
                   />
                 )}
               </div>
-              <span className="order-4 col-span-3 truncate text-muted-foreground lg:order-none lg:col-span-1">{n.model ?? '—'}</span>
+              <span className="order-4 col-span-3 text-muted-foreground [overflow-wrap:anywhere] lg:order-none lg:col-span-1" title={n.model ?? undefined}>{n.model ?? '—'}</span>
               <span className="order-2 lg:order-none">{formatCost(n.cost_usd)}</span>
               <span className="order-3 lg:order-none">{formatDuration(n.started_at, running ? null : n.ended_at)}</span>
             </div>
