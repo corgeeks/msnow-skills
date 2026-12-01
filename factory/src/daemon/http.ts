@@ -77,7 +77,8 @@ const sendErr = (res: http.ServerResponse, status: number, code: string, message
 /** Mutation guard: JSON-only (a cross-site <form> cannot send it) and same-origin when a browser sends Origin (the CLI sends none). */
 function guardMutation(req: http.IncomingMessage, res: http.ServerResponse): boolean {
   const origin = req.headers.origin, port = req.socket.localPort;
-  if (origin !== undefined && origin !== `http://127.0.0.1:${port}` && origin !== `http://localhost:${port}`) {
+  // URL.origin drops the default port, as browsers do in the Origin header (port 80 sends none).
+  if (origin !== undefined && !['127.0.0.1', 'localhost'].some((h) => new URL(`http://${h}:${port}`).origin === origin)) {
     sendErr(res, 403, 'forbidden_origin', `origin ${origin} is not this daemon`);
     return false;
   }
