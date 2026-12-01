@@ -2,7 +2,7 @@ import { git } from './git.ts';
 import { computeRetro } from './retro.ts';
 import { ConflictError, type NodeRunPatch, type Store } from './store.ts';
 import type { ChangeContext } from './template-change.ts';
-import type { Config, Gate, ItemStatus, NodeRun, Run, RunStatus, Tier } from '../shared/types.ts';
+import { costGatePrefix, isCostGate, type Config, type Gate, type ItemStatus, type NodeRun, type Run, type RunStatus, type Tier } from '../shared/types.ts';
 
 // Shared by every template runner: cost cap, gate history helpers, the per-run kit, and the re-entrant driver with fail-fast (D-41).
 
@@ -26,9 +26,6 @@ export const latest = (gates: Gate[]) => gates.reduce<Gate | undefined>((m, g) =
 export const humanNotes = (gates: Gate[]) => gates.filter((g) => g.decision && g.note)
   .sort((a, b) => a.id - b.id).map((g) => `- (${g.kind} gate, ${g.decision}) ${g.note}`).join('\n');
 
-// Cost gates are failure gates told apart by this question prefix; they must not raise the build/review attempt budgets.
-export const costGatePrefix = (itemId: number) => `Item #${itemId} has spent $`;
-export const isCostGate = (g: Gate, itemId: number) => g.kind === 'failure' && g.question.startsWith(costGatePrefix(itemId));
 // Spend and cap are compared in whole micro-dollars: float sums (ten $0.01 → 0.0999…) must not miss the cap, fractional-cent caps must survive.
 const micros = (usd: number) => Math.round(usd * 1e6);
 const spent = (usd: number) => String(micros(usd) / 1e6); // the exact value enforced, e.g. 0.0200000001 → 0.02
@@ -155,7 +152,7 @@ export async function drive<S extends { kind: string }>(ctx: ChangeContext, k: R
         // Node costs are the source of truth; run.cost_usd is a derived total that may lag.
         itemCost: itemRuns.flatMap((x) => store.listNodeRuns(x.id)).reduce((sum, n) => sum + n.cost_usd, 0),
         tier: store.getItem(r.item_id).tier,
-        approvedSpend: Math.max(0, ...itemRuns.flatMap((x) => store.listRunGates(x.id)).filter((g) => g.decision === 'approve' && isCostGate(g, r.item_id)).map(costGateSpend)),
+        approvedSpend: Math.max(0, ...itemRuns.flatMap((x) => store.listRunGates(x.id)).filter((g) => g.decision === 'approve' && isCostGate(g)).map(costGateSpend)),
       });
       if (step.kind === 'done') return;
       await o.exec(step, r, rows, gates);

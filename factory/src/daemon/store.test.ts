@@ -64,6 +64,21 @@ test('dispatchableItems: queued, deps done, priority order', () => {
   assert.equal(store.getItemDetail(blocked.id).deps[0].id, dep.id);
 });
 
+test('listItems closed_at is the persisted column: a same-status PATCH keeps it, so the Closed order is stable', () => {
+  const { store, db } = setup();
+  const a = store.createItem({ title: 'a', status: 'queued' });
+  const b = store.createItem({ title: 'b', status: 'queued' });
+  store.transitionItem(a.id, 'queued', 'done');
+  store.transitionItem(b.id, 'queued', 'done');
+  db.prepare(`UPDATE work_items SET closed_at = '2020-01-01T00:00:00.000Z' WHERE id = ?`).run(a.id);
+  const order = () => store.listItems().filter((i) => i.closed_at).toSorted((x, y) => x.closed_at!.localeCompare(y.closed_at!)).map((i) => i.id);
+  assert.deepEqual(order(), [a.id, b.id]);
+  store.transitionItem(a.id, 'done', 'done');
+  store.updateItem(a.id, { body: 'edited' });
+  assert.equal(store.listItems().find((i) => i.id === a.id)!.closed_at, '2020-01-01T00:00:00.000Z');
+  assert.deepEqual(order(), [a.id, b.id]);
+});
+
 test('createItemsBatch resolves refs, is idempotent, and rolls back on cycle', () => {
   const { store, seen } = setup();
   const batch = [
@@ -147,4 +162,133 @@ test('events publish in sequence order even when a subscriber writes re-entrantl
   store.atomic(() => { store.createItem({ title: 'a' }); store.createItem({ title: 'b' }); });
   assert.deepEqual(seen.map((e) => e.seq), seen.map((e) => e.seq).toSorted((x, y) => x - y));
   assert.equal(seen.length, 3);
+});
+
+test('closed_at is stamped on entering done or cancelled, re-stamped on done↔cancelled, cleared only on leaving a closed status; same-status writes keep it', () => {
+  const { store, db } = setup();
+  const kid = store.createItem({ title: 'k', status: 'active' });
+  const other = store.createItem({ title: 'o', status: 'ready' });
+  assert.equal(store.getItem(kid.id).closed_at, null);
+  store.transitionItem(kid.id, 'active', 'done');
+  assert.match(store.getItem(kid.id).closed_at!, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+  db.prepare(`UPDATE work_items SET closed_at = 'closed' WHERE id = ?`).run(kid.id);
+  store.transitionItem(kid.id, 'done', 'done');
+  assert.equal(store.getItem(kid.id).closed_at, 'closed');
+  store.transitionItem(kid.id, 'done', 'cancelled');
+  assert.notEqual(store.getItem(kid.id).closed_at, 'closed');
+  assert.notEqual(store.getItem(kid.id).closed_at, null);
+  store.transitionItem(kid.id, 'cancelled', 'ready');
+  assert.equal(store.getItem(kid.id).closed_at, null);
+  store.transitionItem(other.id, 'ready', 'cancelled');
+  assert.notEqual(store.getItem(other.id).closed_at, null);
+  store.transitionItem(other.id, 'cancelled', 'ready');
+  assert.equal(store.getItem(other.id).closed_at, null);
+});
+
+test('closed_at is set at creation when the initial status is done or cancelled, single and batch', () => {
+  const { store } = setup();
+  const done = store.createItem({ title: 'd', status: 'done' });
+  assert.notEqual(done.closed_at, null);
+  const res = store.createItemsBatch([
+    { ref: 'c', title: 'c', status: 'cancelled' },
+    { ref: 'r', title: 'r', status: 'ready' },
+  ]);
+  assert.notEqual(store.getItem(res.ids.c).closed_at, null);
+  assert.equal(store.getItem(res.ids.r).closed_at, null);
+});
+
+test('project_seq is 1-based per project; children and batch items inherit; a move takes the next seq', () => {
+  const { store, seen } = setup();
+  store.createProject({ key: 'FAC', name: 'Factory' });
+  store.createProject({ key: 'WEB', name: 'Web' });
+  assert.throws(() => store.createProject({ key: 'FAC', name: 'again' }), ConflictError);
+  assert.equal(seen.filter((e) => e.type === 'project.created').length, 2);
+  const label = (id: number) => { const i = store.getItem(id); return i.project_key && `${i.project_key}-${i.project_seq}`; };
+
+  const a = store.createItem({ title: 'a', project_key: 'FAC' });
+  const w = store.createItem({ title: 'w', project_key: 'WEB' });
+  const kid = store.createItem({ title: 'kid', parent_id: a.id });
+  const none = store.createItem({ title: 'none' });
+  assert.deepEqual([a.id, w.id, kid.id, none.id].map(label), ['FAC-1', 'WEB-1', 'FAC-2', null]);
+  assert.throws(() => store.createItem({ title: 'x', project_key: 'NOPE' }), NotFoundError);
+
+  // kid's parent comes later in the list; 'own' overrides; un-parented items take parentId's project
+  const r = store.createItemsBatch([
+    { ref: 'kid', title: 'kid', parent_ref: 'epic' },
+    { ref: 'epic', title: 'epic', project_key: 'WEB' },
+    { ref: 'own', title: 'own', parent_ref: 'epic', project_key: 'FAC' },
+    { ref: 'top', title: 'top' },
+  ], a.id);
+  assert.deepEqual(['kid', 'epic', 'own', 'top'].map((ref) => label(r.ids[ref])), ['WEB-2', 'WEB-3', 'FAC-3', 'FAC-4']);
+  assert.equal(label(store.createItemsBatch([{ ref: 'c', title: 'c' }]).ids.c), null);
+
+  assert.equal(label(store.updateItem(a.id, { project_key: 'WEB' }).id), 'WEB-4');
+  assert.deepEqual(seen.at(-1)!.data, { project_key: 'WEB', project_seq: 4 });
+  assert.equal(label(store.createItem({ title: 'next', project_key: 'FAC' }).id), 'FAC-5');
+  assert.equal(label(store.updateItem(a.id, { project_key: 'WEB', title: 'same' }).id), 'WEB-4');
+  const cleared = store.updateItem(a.id, { project_key: null });
+  assert.deepEqual([cleared.project_key, cleared.project_seq], [null, null]);
+  assert.equal(label(store.updateItem(a.id, { project_key: 'FAC' }).id), 'FAC-6');
+  assert.deepEqual(store.listProjects().map((p) => [p.key, p.counts]), [['FAC', { draft: 5 }], ['WEB', { draft: 3 }]]);
+});
+
+test('keys are never reused: after FAC-1 moves out of an otherwise empty project, the next item is FAC-2', () => {
+  const { store } = setup();
+  store.createProject({ key: 'FAC', name: 'Factory' });
+  store.createProject({ key: 'WEB', name: 'Web' });
+  const a = store.createItem({ title: 'a', project_key: 'FAC' });
+  assert.equal(store.updateItem(a.id, { project_key: 'WEB' }).project_seq, 1);
+  assert.deepEqual(store.listProjects().map((p) => [p.key, p.counts]), [['FAC', {}], ['WEB', { draft: 1 }]]);
+  const b = store.createItem({ title: 'b', project_key: 'FAC' });
+  assert.deepEqual([b.project_key, b.project_seq], ['FAC', 2]);
+});
+
+test('batch: a repeated new source_ref is skipped and mapped to the first item; its children inherit that item\'s project', () => {
+  const { store } = setup();
+  store.createProject({ key: 'FAC', name: 'Factory' });
+  store.createProject({ key: 'WEB', name: 'Web' });
+  const r = store.createItemsBatch([
+    { ref: 'a', title: 'a', source_ref: 's', project_key: 'FAC' },
+    { ref: 'b', title: 'b', source_ref: 's', project_key: 'WEB' },
+    { ref: 'kid', title: 'kid', parent_ref: 'b' },
+  ]);
+  assert.deepEqual([r.created, r.skipped], [['a', 'kid'], ['b']]);
+  assert.equal(r.ids.b, r.ids.a);
+  const kid = store.getItem(r.ids.kid);
+  assert.deepEqual([kid.parent_id, kid.project_key, kid.project_seq], [r.ids.a, 'FAC', 2]);
+});
+
+test('batch: an explicit empty project_key is an unknown project, not inheritance', () => {
+  const { store } = setup();
+  store.createProject({ key: 'FAC', name: 'Factory' });
+  const p = store.createItem({ title: 'p', project_key: 'FAC' });
+  assert.throws(() => store.createItemsBatch([{ ref: 'x', title: 'x', project_key: '' }], p.id), NotFoundError);
+  assert.throws(() => store.createItemsBatch([
+    { ref: 'e', title: 'e', project_key: 'FAC' }, { ref: 'x', title: 'x', parent_ref: 'e', project_key: '' }]), NotFoundError);
+  assert.equal(store.listItems().length, 1);
+});
+
+test('batch: a deep child-first chain inherits the root project without recursion', () => {
+  const { store } = setup();
+  store.createProject({ key: 'FAC', name: 'Factory' });
+  const n = 20_000;
+  const items = Array.from({ length: n }, (_, i) => (
+    i === n - 1 ? { ref: `r${i}`, title: 't', project_key: 'FAC' } : { ref: `r${i}`, title: 't', parent_ref: `r${i + 1}` }));
+  const r = store.createItemsBatch(items);
+  assert.equal(store.getItem(r.ids.r0).project_key, 'FAC');
+  assert.equal(store.listProjects()[0].counts.draft, n);
+});
+
+test('batch: refs like __proto__ and toString are ordinary refs', () => {
+  const { store } = setup();
+  const r = store.createItemsBatch([
+    { ref: 'kid', title: 'kid', parent_ref: '__proto__', depends_on_refs: ['toString'] },
+    { ref: '__proto__', title: 'p' },
+    { ref: 'toString', title: 't' },
+  ]);
+  assert.ok(Object.hasOwn(r.ids, '__proto__') && Object.hasOwn(r.ids, 'toString'));
+  assert.equal(store.getItem(r.ids.kid).parent_id, r.ids['__proto__']);
+  assert.deepEqual(store.getDeps(r.ids.kid).map((i) => i.id), [r.ids.toString]);
+  assert.throws(() => store.createItemsBatch([{ ref: 'x', title: 'x', parent_ref: 'constructor' }]), NotFoundError);
+  assert.throws(() => store.createItemsBatch([{ ref: '__proto__', title: 'a' }, { ref: '__proto__', title: 'b' }]), ConflictError);
 });

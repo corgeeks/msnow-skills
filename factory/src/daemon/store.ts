@@ -3,7 +3,7 @@ import { tx } from './db.ts';
 import type { Bus } from './bus.ts';
 import type {
   BatchItem, BatchResult, EventType, FactoryEvent, Gate, GateDecision, GateWithPr, ItemDetail, ItemStatus,
-  ItemSummary, NodeRun, NodeStatus, Retro, Run, RunStatus, WorkItem,
+  ItemSummary, NodeRun, NodeStatus, Project, ProjectSummary, Retro, Run, RunStatus, WorkItem,
 } from '../shared/types.ts';
 
 export class ConflictError extends Error { readonly code = 'conflict'; }
@@ -18,7 +18,8 @@ export class NotFoundError extends Error { readonly code = 'not_found'; }
 export type NewItem = Omit<BatchItem, 'ref' | 'parent_ref' | 'depends_on_refs'> & {
   parent_id?: number | null; depends_on?: number[];
 };
-export type ItemPatch = Partial<Pick<WorkItem, 'type' | 'title' | 'body' | 'spec_path' | 'tier' | 'test_cmd' | 'priority' | 'template'>>;
+export type ItemPatch = Partial<Pick<WorkItem, 'type' | 'title' | 'body' | 'spec_path' | 'tier' | 'test_cmd' | 'priority' | 'template' | 'project_key'>>;
+export interface NewProject { key: string; name: string; description?: string }
 export interface NewRun { item_id: number; template: string; attempt?: number }
 export type RunPatch = Partial<Pick<Run, 'branch' | 'worktree' | 'pr_number' | 'pr_url' | 'head_sha' | 'cost_usd' | 'started_at' | 'ended_at'>>;
 export interface NewNodeRun { run_id: number; node: string; iteration?: number; model?: string | null; session_file?: string | null }
@@ -26,6 +27,7 @@ export type NodeRunPatch = Partial<Pick<NodeRun, 'model' | 'session_file' | 'cos
 export interface NewGate { run_id: number; node: string; kind: string; question: string; recommendation?: string | null }
 
 const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
+const CLOSED: Record<ItemStatus, boolean> = { draft: false, ready: false, queued: false, active: false, blocked: false, done: true, cancelled: true };
 const ITEM_COLS = ['type', 'title', 'body', 'spec_path', 'tier', 'test_cmd', 'priority', 'template'] as const;
 const RUN_COLS = ['branch', 'worktree', 'pr_number', 'pr_url', 'head_sha', 'cost_usd', 'started_at', 'ended_at'] as const;
 const NODE_COLS = ['model', 'session_file', 'cost_usd', 'output', 'started_at', 'ended_at'] as const;
@@ -103,12 +105,22 @@ export function createStore(db: DatabaseSync, bus: Bus) {
     db.prepare(`INSERT OR IGNORE INTO item_deps (item_id, depends_on_id) VALUES (?, ?)`).run(itemId, dependsOnId);
   }
 
+  /** Next label number in a project: bumps `projects.last_seq`, so keys are never reused (FAC-1 moved away → next is FAC-2). Unknown project → NotFoundError. */
+  function nextSeq(key: string): number {
+    return must(one<{ last_seq: number }>(`UPDATE projects SET last_seq = last_seq + 1 WHERE key = ? RETURNING last_seq`, key), `project ${key}`).last_seq;
+  }
+  const projectOf = (id: number | null | undefined): string | null =>
+    id == null ? null : one<{ project_key: string | null }>(`SELECT project_key FROM work_items WHERE id = ?`, id)?.project_key ?? null;
+
+  /** `i.project_key` is final here; callers resolve inheritance from the parent. */
   function insertItem(i: NewItem): number {
+    const key = i.project_key ?? null;
     const row = one<{ id: number }>(
-      `INSERT INTO work_items (parent_id, type, title, body, spec_path, tier, test_cmd, priority, template, status, source_ref)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      `INSERT INTO work_items (parent_id, type, title, body, spec_path, tier, test_cmd, priority, template, status, source_ref, project_key, project_seq, closed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${i.status === 'done' || i.status === 'cancelled' ? NOW : 'NULL'}) RETURNING id`,
       i.parent_id ?? null, i.type ?? 'task', i.title, i.body ?? '', i.spec_path ?? null, i.tier ?? null,
-      i.test_cmd ?? null, i.priority ?? 0, i.template ?? 'change', i.status ?? 'draft', i.source_ref ?? null)!;
+      i.test_cmd ?? null, i.priority ?? 0, i.template ?? 'change', i.status ?? 'draft', i.source_ref ?? null,
+      key, key === null ? null : nextSeq(key))!;
     return row.id;
   }
 
@@ -128,28 +140,65 @@ export function createStore(db: DatabaseSync, bus: Bus) {
     atomic: mutate,
 
     // ── items ──
+    /** Without `project_key` the item takes its parent's project. */
     createItem(i: NewItem): WorkItem {
       return mutate(() => {
-        const id = insertItem(i);
+        const id = insertItem({ ...i, project_key: i.project_key ?? projectOf(i.parent_id) });
         for (const d of i.depends_on ?? []) insertDep(id, d);
         return emitCreated(id, i.depends_on ?? []);
       });
     },
 
-    /** One transaction; refs resolve within the batch; existing `source_ref`s are skipped. Items without `parent_ref` go under `parentId`. */
+    /**
+     * One transaction; refs resolve within the batch; `source_ref`s already in the DB or earlier in the batch are skipped
+     * (mapped to that item's id). Items without `parent_ref` go under `parentId`.
+     * Items with `project_key` null or absent take their parent's (`parent_ref`, else `parentId`).
+     */
     createItemsBatch(items: BatchItem[], parentId: number | null = null): BatchResult {
       return mutate(() => {
-        const res: BatchResult = { ids: {}, created: [], skipped: [] };
+        // Prototype-free: a ref like '__proto__' or 'toString' is an ordinary own key here.
+        const res: BatchResult = { ids: Object.create(null) as Record<string, number>, created: [], skipped: [] };
+        const byRef = new Map<string, BatchItem>();
+        const firstBySource = new Map<string, string>();
+        const alias = new Map<string, string>(); // ref → earlier ref with the same new source_ref
         for (const b of items) {
-          if (b.ref in res.ids) throw new ConflictError(`duplicate ref '${b.ref}'`);
-          const existing = b.source_ref != null
-            ? one<{ id: number }>(`SELECT id FROM work_items WHERE source_ref = ?`, b.source_ref) : undefined;
-          if (existing) { res.ids[b.ref] = existing.id; res.skipped.push(b.ref); continue; }
-          res.ids[b.ref] = insertItem({ ...b, parent_id: parentId });
+          if (byRef.has(b.ref)) throw new ConflictError(`duplicate ref '${b.ref}'`);
+          byRef.set(b.ref, b);
+          if (b.source_ref == null) continue;
+          const first = firstBySource.get(b.source_ref);
+          if (first !== undefined) { alias.set(b.ref, first); res.skipped.push(b.ref); continue; }
+          firstBySource.set(b.source_ref, b.ref);
+          const existing = one<{ id: number }>(`SELECT id FROM work_items WHERE source_ref = ?`, b.source_ref);
+          if (existing) { res.ids[b.ref] = existing.id; res.skipped.push(b.ref); }
+        }
+        const rootKey = projectOf(parentId);
+        const keys = new Map<string, string | null>();
+        // Iterative walk up parent_ref with a cache: any order, any depth, each ref resolved once.
+        const keyOf = (ref: string): string | null => {
+          const path = new Set<string>();
+          let key: string | null = null;
+          for (let r: string | undefined = ref; r !== undefined && !path.has(r);) { // a parent_ref cycle has no root: null
+            if (keys.has(r)) { key = keys.get(r)!; break; }
+            path.add(r);
+            const b = byRef.get(r);
+            if (!b) break; // unknown ref fails in resolve below
+            if (Object.hasOwn(res.ids, r)) { key = projectOf(res.ids[r]); break; } // already in the DB
+            if (alias.has(r)) { r = alias.get(r); continue; }
+            if (b.project_key != null) { key = b.project_key; break; }
+            if (b.parent_ref === undefined) { key = rootKey; break; }
+            r = b.parent_ref;
+          }
+          for (const r of path) keys.set(r, key);
+          return key;
+        };
+        for (const b of items) {
+          if (Object.hasOwn(res.ids, b.ref)) continue;
+          const first = alias.get(b.ref);
+          if (first !== undefined) { res.ids[b.ref] = res.ids[first]; continue; }
+          res.ids[b.ref] = insertItem({ ...b, parent_id: parentId, project_key: keyOf(b.ref) });
           res.created.push(b.ref);
         }
-        const resolve = (ref: string) => must(res.ids[ref], `batch ref '${ref}'`);
-        const byRef = new Map(items.map((b) => [b.ref, b]));
+        const resolve = (ref: string) => must(Object.hasOwn(res.ids, ref) ? res.ids[ref] : undefined, `batch ref '${ref}'`);
         for (const ref of res.created) {
           const b = byRef.get(ref)!;
           if (b.parent_ref !== undefined) {
@@ -186,9 +235,15 @@ export function createStore(db: DatabaseSync, bus: Bus) {
       };
     },
 
+    /** A different `project_key` assigns that project's next seq; null clears both. */
     updateItem(id: number, p: ItemPatch): WorkItem {
       return mutate(() => {
         const changed = patch('work_items', id, ITEM_COLS, p, true);
+        if (p.project_key !== undefined && p.project_key !== getItem(id).project_key) {
+          const seq = p.project_key === null ? null : nextSeq(p.project_key);
+          db.prepare(`UPDATE work_items SET project_key = ?, project_seq = ?, updated_at = ${NOW} WHERE id = ?`).run(p.project_key, seq, id);
+          Object.assign(changed, { project_key: p.project_key, project_seq: seq });
+        }
         emit('item.updated', { item_id: id }, changed);
         return getItem(id);
       });
@@ -196,10 +251,32 @@ export function createStore(db: DatabaseSync, bus: Bus) {
 
     transitionItem(id: number, from: ItemStatus, to: ItemStatus): WorkItem {
       return mutate(() => {
-        cas('work_items', id, from, to, `updated_at = ${NOW}`);
+        // Same-status writes keep closed_at. A real transition into done/cancelled stamps it (done↔cancelled re-stamps);
+        // a transition from done/cancelled to a non-closed status clears it; other transitions leave it (already NULL).
+        const closedAt = from === to ? 'closed_at' : CLOSED[to] ? NOW : CLOSED[from] ? 'NULL' : 'closed_at';
+        cas('work_items', id, from, to, `updated_at = ${NOW}, closed_at = ${closedAt}`);
         emit('item.updated', { item_id: id }, { status: to, from });
         return getItem(id);
       });
+    },
+
+    // ── projects ── (key format is checked by the caller: PROJECT_KEY in types.ts)
+    createProject(p: NewProject): Project {
+      return mutate(() => {
+        if (one(`SELECT 1 FROM projects WHERE key = ?`, p.key)) throw new ConflictError(`project ${p.key} already exists`);
+        const project = one<Project>(`INSERT INTO projects (key, name, description) VALUES (?, ?, ?) RETURNING *`,
+          p.key, p.name, p.description ?? '')!;
+        emit('project.created', {}, { ...project });
+        return project;
+      });
+    },
+    listProjects(): ProjectSummary[] {
+      const counts = new Map<string, ProjectSummary['counts']>();
+      for (const r of all<{ project_key: string; status: ItemStatus; n: number }>(
+        `SELECT project_key, status, count(*) AS n FROM work_items WHERE project_key IS NOT NULL GROUP BY project_key, status`)) {
+        counts.set(r.project_key, { ...counts.get(r.project_key), [r.status]: r.n });
+      }
+      return all<Project>(`SELECT * FROM projects ORDER BY key`).map((p) => ({ ...p, counts: counts.get(p.key) ?? {} }));
     },
 
     // ── dependencies ──

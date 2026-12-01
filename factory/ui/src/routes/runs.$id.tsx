@@ -1,13 +1,17 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
+import { Stack, Surface } from '@/components/layout';
 import { StatusBadge } from '@/components/status-badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ActivityPanel } from '@/components/runs/activity-panel';
 import { GateCard } from '@/components/runs/gate-card';
-import { NodeTimeline } from '@/components/runs/node-timeline';
+import { Trace } from '@/components/runs/trace';
+import { FlowGraph, type FlowNode } from '@/components/flow/flow-graph';
 import { api, ApiError } from '@/lib/api';
 import { useResource } from '@/lib/events';
 import { formatCost, formatDuration, formatTime } from '@/lib/format';
+import { templateGraph } from '@/lib/templates';
+import type { Gate, NodeRun } from '@/lib/api';
 
 export const Route = createFileRoute('/runs/$id')({ component: Page });
 
@@ -26,16 +30,28 @@ function NotFound() {
   );
 }
 
+/** Template graph decorated with each node's latest run, iteration count, and open gate. */
+function workflowNodes(graph: NonNullable<ReturnType<typeof templateGraph>>, nodeRuns: NodeRun[], gates: Gate[]): FlowNode[] {
+  return graph.nodes.map((n) => {
+    const runs = nodeRuns.filter((r) => r.node === n.id);
+    const latest = runs.at(-1);
+    const awaiting = gates.some((g) => g.node === n.id && g.closed_at === null);
+    const sub = [runs.length > 1 ? `×${runs.length}` : '', awaiting ? 'awaiting decision' : ''].filter(Boolean).join(' · ');
+    return { ...n, status: awaiting ? 'awaiting' : latest?.status, sublabel: sub || undefined };
+  });
+}
+
 function RunView({ id }: { id: number }) {
   const { data, error } = useResource(api.run(id), { refetchOn: ['run.updated', 'node.updated', 'gate.opened', 'gate.closed'] });
   const item = useResource(data ? api.item(data.run.item_id) : null, { refetchOn: ['item.updated'] }).data;
   if (error instanceof ApiError && error.status === 404) return <NotFound />;
   if (!data) return error ? <p className="text-destructive">{error.message}</p> : <Skeleton className="h-40 w-full" />;
   const { run, node_runs, gates } = data;
+  const graph = templateGraph(run.template);
   const pr = run.pr_url ? <a href={run.pr_url} target="_blank" rel="noreferrer" className="underline">PR #{run.pr_number}</a>
     : run.pr_number ? `PR #${run.pr_number}` : '—';
   return (
-    <div className="space-y-6">
+    <Stack space="300">
       <Card>
         <CardHeader>
           <CardTitle><h1 className="text-2xl font-semibold">Run #{run.id} · attempt {run.attempt}</h1></CardTitle>
@@ -54,17 +70,20 @@ function RunView({ id }: { id: number }) {
           </dl>
         </CardContent>
       </Card>
-      <section className="space-y-2">
-        <h2 className="text-lg font-semibold">Nodes</h2>
-        <NodeTimeline nodes={node_runs} />
-      </section>
+      {graph && (
+        <Surface title="Workflow">
+          <FlowGraph nodes={workflowNodes(graph, [...node_runs].sort((a, b) => a.id - b.id), gates)} edges={graph.edges} />
+        </Surface>
+      )}
+      <Surface title="Trace">
+        <Trace run={run} nodes={node_runs} />
+      </Surface>
       {gates.length > 0 && (
-        <section className="space-y-2">
-          <h2 className="text-lg font-semibold">Gates</h2>
+        <Surface title="Gates">
           {gates.map((g) => <GateCard key={g.id} gate={g} />)}
-        </section>
+        </Surface>
       )}
       <ActivityPanel runId={id} />
-    </div>
+    </Stack>
   );
 }

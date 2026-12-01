@@ -28,11 +28,12 @@ function milestones(e: FactoryEvent): string[] {
   }
 }
 
-/** Commits snapshots of the live DB to `main` at milestones (debounced) or on `flush`. */
+/** Commits snapshots of the live DB to `main` at milestones (debounced) or on `flush`. `enabled: false` (personal mode, D-60) is a no-op. */
 export function createStateCommitter(o: {
   db: DatabaseSync; bus: Bus; queue: Queue; mainWorktree: string;
-  prefix: string; debounceSec: number;
+  prefix: string; debounceSec: number; enabled?: boolean;
 }): { flush(reason?: string): Promise<void>; stop(): void } {
+  if (o.enabled === false) return { flush: async () => {}, stop() {} };
   const pending: string[] = [];
   let timer: NodeJS.Timeout | undefined;
   const dbFile = join(o.mainWorktree, '.factory', 'factory.db');

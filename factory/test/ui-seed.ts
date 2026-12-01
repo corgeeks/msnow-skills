@@ -1,4 +1,4 @@
-// Dev seed server for UI browser checks: node factory/test/ui-seed.ts [--port 7317] [--activity-ms 250]
+// Dev seed server for UI browser checks: node factory/test/ui-seed.ts [--port 7317] [--activity-ms 250] [--main-red]
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,14 +10,15 @@ import { createApiServer } from '../src/daemon/http.ts';
 import { planMarkdown } from '../src/daemon/template-plan.ts';
 import type { BatchItem, BatchResult, NodeStatus, RunStatus, Template } from '../src/shared/types.ts';
 
-const { values } = parseArgs({ options: { port: { type: 'string', default: '7317' }, 'activity-ms': { type: 'string', default: '250' } } });
+const { values } = parseArgs({ options: { port: { type: 'string', default: '7317' }, 'activity-ms': { type: 'string', default: '250' }, 'main-red': { type: 'boolean', default: false } } });
 const port = Number(values.port), activityMs = Number(values['activity-ms']);
 
 const dir = mkdtempSync(join(tmpdir(), 'factory-ui-seed-'));
 const db = openDb(join(dir, 'factory.db'));
 const bus = createBus();
 const store = createStore(db, bus);
-const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), root: import.meta.dirname });
+const mainHealth = values['main-red'] ? () => ({ sha: 'deadbeefcafe', status: 'red' as const, checked_at: new Date().toISOString() }) : undefined;
+const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), root: import.meta.dirname, mainHealth });
 await new Promise<void>((r) => server.listen(port, '127.0.0.1', r));
 const base = `http://127.0.0.1:${port}`;
 
@@ -42,9 +43,15 @@ const { ids } = (await res.json()) as BatchResult;
 const now = () => new Date().toISOString();
 const pr = (n: number) => ({ pr_number: n, pr_url: `https://github.com/corgeeks/msnow-skills/pull/${n}` });
 
+// Seeded runs started 2 min ago; each node starts 1s after the previous one ended, so the trace waterfall has visible order.
+let cursor = 0;
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+
 function run(itemId: number, status: RunStatus, patch: Parameters<typeof store.updateRun>[1] = {}, template: Template = 'change') {
   const r = store.createRun({ item_id: itemId, template });
+  cursor = 120_000;
   store.transitionRun(r.id, 'pending', 'running');
+  patch = { ...patch, started_at: ago(cursor) };
   if (status !== 'running') {
     store.transitionRun(r.id, 'running', status);
     if (status !== 'paused') patch = { ...patch, ended_at: now() };
@@ -52,24 +59,27 @@ function run(itemId: number, status: RunStatus, patch: Parameters<typeof store.u
   if (Object.keys(patch).length) store.updateRun(r.id, patch);
   return r.id;
 }
-function node(runId: number, name: string, status: NodeStatus, iteration = 1, extra: { model?: string; cost_usd?: number } = {}) {
+function node(runId: number, name: string, status: NodeStatus, iteration = 1, extra: { model?: string; cost_usd?: number; secs?: number } = {}) {
   const n = store.createNodeRun({ run_id: runId, node: name, iteration, model: extra.model ?? null });
   store.transitionNodeRun(n.id, 'pending', 'running');
+  store.updateNodeRun(n.id, { started_at: ago(cursor) });
   if (status !== 'running') {
     store.transitionNodeRun(n.id, 'running', status);
-    store.updateNodeRun(n.id, { ended_at: now() });
+    cursor -= (extra.secs ?? 10) * 1000;
+    store.updateNodeRun(n.id, { ended_at: ago(cursor) });
+    cursor -= 1000;
   }
   if (extra.cost_usd) store.updateNodeRun(n.id, { cost_usd: extra.cost_usd });
 }
 
 const R1 = run(ids.t1, 'completed', { ...pr(11), branch: `factory/${ids.t1}-1` });
 for (const n of ['build', 'test', 'review', 'pr']) node(R1, n, 'completed');
-const g1 = store.openGate({ run_id: R1, node: 'merge', kind: 'merge', question: 'Merge PR #11?' }).id;
+const g1 = store.openGate({ run_id: R1, node: 'merge_gate', kind: 'merge', question: 'Merge PR #11?' }).id;
 store.decideGate(g1, 'approve', 'lgtm');
 
 const R2 = run(ids.t2, 'running', { ...pr(12), branch: `factory/${ids.t2}-1` });
-node(R2, 'build', 'completed', 1, { model: 'anthropic/claude-sonnet-5-5', cost_usd: 0.3 });
-node(R2, 'test', 'failed', 1);
+node(R2, 'build', 'completed', 1, { model: 'anthropic/claude-sonnet-5-5', cost_usd: 0.3, secs: 40 });
+node(R2, 'test', 'failed', 1, { secs: 20 });
 node(R2, 'build', 'running', 2);
 
 const R3 = run(ids.t4, 'paused', { branch: `factory/${ids.t4}-1` });
@@ -82,7 +92,16 @@ const g3 = store.openGate({
 
 const R4 = run(ids.t5, 'running', { ...pr(14), branch: `factory/${ids.t5}-1` });
 for (const n of ['build', 'test', 'review', 'pr']) node(R4, n, 'completed');
-const g4 = store.openGate({ run_id: R4, node: 'merge', kind: 'merge', question: 'Merge PR #14?', recommendation: 'Approve: docs only.' }).id;
+const g4 = store.openGate({ run_id: R4, node: 'merge_gate', kind: 'merge', question: 'Merge PR #14?', recommendation: 'Approve: docs only.' }).id;
+
+const planFlow = [
+  '```mermaid',
+  'flowchart LR',
+  '  store["store.ts: itemCostUsd"] --> route["GET /api/items/:id/cost"]',
+  '  route --> cli["factory cost CLI"]',
+  '  route --> ui["items view: Spend row"]',
+  '```',
+].join('\n');
 
 const R5 = run(ids.tp, 'paused', {}, 'plan');
 node(R5, 'plan', 'completed', 1, { model: 'anthropic/claude-opus-5-5', cost_usd: 0.42 });
@@ -102,10 +121,16 @@ const g5 = store.openGate({
       { title: 'Show spend on the item detail page', tier: 'standard', template: 'change', depends_on: [1],
         body: 'Do:\n\n- add a `Spend` row to the item header `dl` in `items.$id.tsx`, fetched with `useResource`\n- show `—` while loading or on error, `$x.xx of $y.yy` otherwise\n- refetch on `run.updated`, like the runs table\n\nOut of scope: a spend chart or per-run breakdown.\n\nDone when: `npm run build:ui --prefix factory` passes and the row renders for an item with runs.' },
     ],
-  }),
+  }) + '\n\n' + planFlow,
 }).id;
 
-console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, g1, g3, g4, g5 }));
+// Review failure gate whose latest test failed: Override is offered but the daemon refuses it (error-path demo).
+const R6 = run(ids.t3, 'paused', { branch: `factory/${ids.t3}-1` });
+node(R6, 'build', 'completed');
+node(R6, 'test', 'failed');
+const g6 = store.openGate({ run_id: R6, node: 'review', kind: 'failure', question: 'Review requested changes twice. Override and merge anyway?' }).id;
+
+console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, R6, g1, g3, g4, g5, g6 }));
 
 let n = 0;
 const timer = setInterval(() => {

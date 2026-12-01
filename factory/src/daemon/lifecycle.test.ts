@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
 import { git } from './git.ts';
@@ -74,4 +74,64 @@ test('seeds live DB from committed DB', async () => {
     child.kill('SIGTERM');
     await once(child, 'exit');
   }
+});
+
+test('personal mode refuses to start when origin/main tracks a snapshot this stale checkout lacks', async () => {
+  const { dir, origin, root } = makeRepos();
+  // Another clone pushes the snapshot; `root` never fetched it, so its origin/main ref is stale.
+  const other = join(dir, 'other');
+  git(dir, ['clone', origin, other]);
+  git(other, ['config', 'user.name', 'tester']);
+  git(other, ['config', 'user.email', 'tester@localhost']);
+  git(other, ['config', 'commit.gpgsign', 'false']);
+  mkdirSync(join(other, '.factory'));
+  const db = openDb(join(other, '.factory/factory.db'));
+  createStore(db, createBus()).createItem({ title: 'tracked' });
+  db.close();
+  git(other, ['add', '-f', '.factory/factory.db']);
+  git(other, ['commit', '-m', 'snapshot']);
+  git(other, ['push', 'origin', 'main']);
+  mkdirSync(join(root, '.factory'), { recursive: true });
+  writeFileSync(join(root, '.factory/config.json'), JSON.stringify({ git: { commitState: false } }));
+  const child = spawn(process.execPath, [MAIN, '--root', root, '--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let err = '';
+  child.stderr!.on('data', (d) => { err += d; });
+  const [code] = await once(child, 'exit');
+  assert.equal(code, 1);
+  assert.match(err, /Pull it first/);
+  assert.equal(existsSync(join(root, '.factory/live/factory.db')), false);
+});
+
+test('personal mode: milestone and shutdown flushes publish nothing and write no snapshot in .factory/main', async () => {
+  const { root, origin } = makeRepos();
+  mkdirSync(join(root, '.factory/live'), { recursive: true });
+  writeFileSync(join(root, '.factory/config.json'), JSON.stringify({ git: { commitState: false, stateCommitDebounceSec: 0.05 } }));
+  const db = openDb(join(root, '.factory/live/factory.db'));
+  const store = createStore(db, createBus());
+  const item = store.createItem({ title: 'p' });
+  const run = store.createRun({ item_id: item.id, template: 'change' });
+  const gate = store.openGate({ run_id: run.id, node: 'merge', kind: 'k', question: 'q?' });
+  db.close();
+  const before = git(origin, ['rev-parse', 'main']);
+  const { child, base } = await startDaemon(root);
+  const res = await fetch(`${base}/api/gates/${gate.id}/decision`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ decision: 'approve' }),
+  });
+  assert.equal(res.status, 200); // gate.closed is a milestone
+  await new Promise((r) => setTimeout(r, 400)); // past the debounce
+  child.kill('SIGTERM'); // shutdown flush
+  const [code] = await once(child, 'exit');
+  assert.equal(code, 0);
+  assert.equal(git(origin, ['rev-parse', 'main']), before);
+  assert.equal(existsSync(join(root, '.factory/main/.factory/factory.db')), false);
+});
+
+test('personal mode starts with no snapshot anywhere', async () => {
+  const { root } = makeRepos();
+  mkdirSync(join(root, '.factory'));
+  writeFileSync(join(root, '.factory/config.json'), JSON.stringify({ git: { commitState: false } }));
+  const { child } = await startDaemon(root);
+  child.kill('SIGTERM');
+  const [code] = await once(child, 'exit');
+  assert.equal(code, 0);
 });

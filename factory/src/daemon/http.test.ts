@@ -24,7 +24,7 @@ async function setup(t: { after: (fn: () => unknown) => void }, withIndex = true
   t.after(() => { server.closeAllConnections(); server.close(); });
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const call = async (method: string, path: string, body?: unknown) => {
-    const res = await fetch(base + path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+    const res = await fetch(base + path, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: res.status, json: await res.json() as any };
   };
   return { store, bus, base, call, dir };
@@ -90,6 +90,17 @@ test('batch is idempotent; cycle → 409 cycle; unknown dep → 404', async (t) 
   assert.equal((await call('POST', `/api/items/${r1.json.ids.p}/deps`, { depends_on: 999 })).status, 404);
 });
 
+test('batch: a __proto__ ref is an ordinary ref, never a 500', async (t) => {
+  const { call } = await setup(t);
+  const items = [{ ref: '__proto__', title: 'p', source_ref: 's:proto' }, { ref: 'c', title: 'c', parent_ref: '__proto__' }];
+  const r1 = await call('POST', '/api/items/batch', { items });
+  assert.equal(r1.status, 200);
+  assert.ok(Object.hasOwn(r1.json.ids, '__proto__'));
+  assert.equal((await call('GET', `/api/items/${r1.json.ids.c}`)).json.item.parent_id, r1.json.ids['__proto__']);
+  const r2 = await call('POST', '/api/items/batch', { items: [items[0]] });
+  assert.deepEqual([r2.json.ids['__proto__'], r2.json.skipped], [r1.json.ids['__proto__'], ['__proto__']]);
+});
+
 test('DELETE dep removes the edge; missing edge → 404', async (t) => {
   const { call } = await setup(t);
   const a = await call('POST', '/api/items', { title: 'a' });
@@ -117,6 +128,17 @@ test('runs and gates; deciding twice → 409', async (t) => {
   assert.deepEqual([again.status, again.json.error.code], [409, 'conflict']);
   assert.equal((await call('GET', '/api/gates?open=1')).json.length, 0);
   assert.ok((await call('GET', '/api/events?after=0&limit=2')).json.length === 2);
+});
+
+test('GET /api/items/:id/brief is markdown; unknown item → 404 json', async (t) => {
+  const { base, call, store } = await setup(t);
+  const item = store.createItem({ title: 'briefed', body: 'BODY' });
+  const res = await fetch(`${base}/api/items/${item.id}/brief`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'text/markdown; charset=utf-8');
+  assert.match(await res.text(), /^# Brief: #\d+ briefed\n[\s\S]*BODY/);
+  const missing = await call('GET', '/api/items/999/brief');
+  assert.deepEqual([missing.status, missing.json.error.code], [404, 'not_found']);
 });
 
 test('override is a 400 on a cost gate and on a plan gate', async (t) => {
@@ -197,4 +219,51 @@ test('an unknown template is a 400 on POST, batch and PATCH; a known one is stor
   const p = await call('PATCH', `/api/items/${a.json.id}`, { template: 'nope' });
   assert.deepEqual([p.status, p.json.error.code], [400, 'bad_request']);
   assert.equal((await call('PATCH', `/api/items/${a.json.id}`, { template: 'change' })).json.template, 'change');
+});
+
+test('mutation guard: cross-origin 403, non-JSON 415, same-origin and Origin-less JSON pass', async (t) => {
+  const { base, store } = await setup(t);
+  const post = (headers: Record<string, string>) => fetch(`${base}/api/items`, { method: 'POST', headers, body: JSON.stringify({ title: 'x' }) });
+  const json = { 'content-type': 'application/json' };
+  const evil = await post({ ...json, origin: 'http://evil.example' });
+  assert.deepEqual([evil.status, ((await evil.json()) as any).error.code], [403, 'forbidden_origin']);
+  assert.equal((await post({ ...json, origin: 'http://127.0.0.1:1' })).status, 403); // right host, wrong port
+  const plain = await post({ 'content-type': 'text/plain' });
+  assert.deepEqual([plain.status, ((await plain.json()) as any).error.code], [415, 'unsupported_media_type']);
+  assert.equal((await fetch(`${base}/api/items`, { method: 'POST', body: '{}' })).status, 415);
+  assert.equal((await fetch(`${base}/api/items/1`, { method: 'DELETE' })).status, 415);
+  assert.equal((await fetch(`${base}/gates`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: 'x' })).status, 415); // guard runs before path dispatch
+  assert.equal((await fetch(`${base}/api/items`, { method: 'OPTIONS' })).status, 404); // only POST/PATCH/DELETE are guarded
+  assert.equal(store.listItems({}).length, 0);
+  assert.equal((await post({ ...json, origin: base })).status, 200);
+  assert.equal((await post({ ...json, origin: base.replace('127.0.0.1', 'localhost') })).status, 200);
+  assert.equal((await post({ 'content-type': 'application/json; charset=utf-8' })).status, 200);
+  assert.equal((await post(json)).status, 200);
+  assert.equal(store.listItems({}).length, 4);
+});
+
+test('projects: create, list with counts, 400 bad key, 409 duplicate; items carry project_key/seq', async (t) => {
+  const { call } = await setup(t);
+  for (const key of ['fac', 'F', 'FACTORY1234', '1AB', 'F-A', 42]) {
+    const r = await call('POST', '/api/projects', { key, name: 'n' });
+    assert.deepEqual([r.status, r.json.error.code], [400, 'bad_request'], String(key));
+  }
+  assert.equal((await call('POST', '/api/projects', { key: 'FAC' })).status, 400);
+  const p = await call('POST', '/api/projects', { key: 'FAC', name: 'Factory', description: 'd' });
+  assert.deepEqual([p.status, p.json.key, p.json.description], [200, 'FAC', 'd']);
+  const dup = await call('POST', '/api/projects', { key: 'FAC', name: 'again' });
+  assert.deepEqual([dup.status, dup.json.error.code], [409, 'conflict']);
+  assert.equal((await call('POST', '/api/projects', { key: 'WEB2', name: 'Web' })).status, 200);
+
+  const a = await call('POST', '/api/items', { title: 'a', project_key: 'FAC', status: 'ready' });
+  assert.deepEqual([a.json.project_key, a.json.project_seq], ['FAC', 1]);
+  const b = await call('POST', '/api/items/batch', { items: [{ ref: 'x', title: 'x', project_key: 'FAC' }] });
+  assert.equal((await call('GET', `/api/items/${b.json.ids.x}`)).json.item.project_seq, 2);
+  assert.equal((await call('POST', '/api/items', { title: 'u', project_key: 'NOPE' })).status, 404);
+  assert.equal((await call('POST', '/api/items', { title: 'u', project_key: 7 })).status, 400);
+  const moved = await call('PATCH', `/api/items/${a.json.id}`, { project_key: 'WEB2' });
+  assert.deepEqual([moved.json.project_key, moved.json.project_seq], ['WEB2', 1]);
+  assert.deepEqual((await call('GET', '/api/projects')).json.map((x: any) => [x.key, x.counts]),
+    [['FAC', { draft: 1 }], ['WEB2', { ready: 1 }]]);
+  assert.ok((await call('GET', '/api/events')).json.some((e: any) => e.type === 'project.created' && e.data.key === 'FAC'));
 });

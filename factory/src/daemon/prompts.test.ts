@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildExecutorPrompt, buildReviewerPrompt, parseVerdict, render, NO_VERDICT_FINDING, type ExecutorVars } from './prompts.ts';
+import { buildExecutorPrompt, buildPlannerPrompt, buildReviewerPrompt, parseVerdict, render, NO_VERDICT_FINDING, type ExecutorVars } from './prompts.ts';
 
 const exec: ExecutorVars = {
   item_id: 7, title: 'Do thing', body: 'item body', spec: 'SPEC TEXT', spec_path: 'docs/prd/x/specs/a.md',
   prd_path: 'docs/prd/x/PRD.md', test_cmd: 'npm test', iteration: 1, failure_output: '', review_findings: '',
-  human_notes: '', resume: false,
+  human_notes: '', resume: false, architecture_doc: 'docs/factory/architecture.md',
 };
 
 test('executor: no conditional sections when empty', () => {
@@ -46,13 +46,24 @@ test('unknown var throws', () => {
 });
 
 test('reviewer render', () => {
-  const out = buildReviewerPrompt({ item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: '+added line', test_output: 'ok', human_notes: '' });
+  const out = buildReviewerPrompt({ item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: '+added line', test_output: 'ok', human_notes: '', architecture_doc: 'docs/factory/architecture.md' });
   assert.ok(out.includes('+added line'));
   assert.ok(out.includes('Do not modify, create, or delete any files, and do not commit. Changes you make will be reverted and reported.'));
   assert.ok(out.includes('{ "verdict": "approve" | "changes", "findings": [{ "severity": "blocking" | "advisory", "text": "..." }] }'));
   assert.ok(out.includes('a correctness, security, data-loss, or spec-violation problem in this change'));
   assert.ok(out.includes('Flag changes that make docs/factory/architecture.md inaccurate.'));
   assert.ok(!/\{\{\w/.test(out));
+});
+
+test('architecture doc: configured path appears in all three prompts; null omits every reference', () => {
+  const rev = { item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'd', test_output: 'ok', human_notes: '' };
+  const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', previous_proposal: '', previous_attempt: 0, previous_decision: '' };
+  const withDoc = [buildExecutorPrompt({ ...exec, architecture_doc: 'notes/arch.md' }), buildReviewerPrompt({ ...rev, architecture_doc: 'notes/arch.md' }), buildPlannerPrompt({ ...plan, architecture_doc: 'notes/arch.md' })];
+  for (const out of withDoc) assert.ok(out.includes('notes/arch.md') && !out.includes('docs/factory/architecture.md') && !/\{\{/.test(out));
+  const without = [buildExecutorPrompt({ ...exec, architecture_doc: null }), buildReviewerPrompt({ ...rev, architecture_doc: null }), buildPlannerPrompt({ ...plan, architecture_doc: null })];
+  for (const out of without) assert.ok(!/architecture|decision-log|D-NN/i.test(out) && !/\{\{/.test(out));
+  assert.ok(without[2].includes('1. Read the code this item touches. Ground the plan in what exists.'));
+  assert.ok(!without[0].includes('**Docs:**') && without[0].includes('**Do not:**'));
 });
 
 const bad = { verdict: 'changes', findings: [NO_VERDICT_FINDING] };

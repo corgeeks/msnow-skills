@@ -143,6 +143,15 @@ test('status --json and show --json keys; show 999', async () => {
   assert.match(stderr, /^not_found:/);
 });
 
+test('brief prints the item brief; bad id exits 1 or 64', async () => {
+  const id = await add('--title', 'briefable', '--body', 'BRIEF BODY');
+  assert.equal(await run('brief', String(id)), 0, stderr);
+  assert.match(stdout, new RegExp(`^# Brief: #${id} briefable\\n[\\s\\S]*BRIEF BODY\\n$`));
+  assert.equal(await run('brief', '999'), 1);
+  assert.match(stderr, /^not_found:/);
+  assert.equal(await run('brief'), 64);
+});
+
 test('unreachable daemon exits 2', async () => {
   const s = http.createServer();
   await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
@@ -158,7 +167,7 @@ test('usage errors exit 64; --help exits 0', async () => {
   }
   assert.equal(await cli([]), 64);
   assert.equal(await cli(['--help']), 0);
-  assert.match(stdout, /node factory\/src\/cli\/main\.ts/);
+  assert.match(stdout, /node <factory-checkout>\/factory\/src\/cli\/main\.ts/);
 });
 
 test('stdout closed early exits 0 without an unhandled error', async () => {
@@ -171,4 +180,28 @@ test('stdout closed early exits 0 without an unhandled error', async () => {
   const code = await promise;
   assert.equal(code, 0, stderr);
   assert.equal(stderr, '');
+});
+
+test('project add, projects, add --project; show prints KEY-n', async () => {
+  assert.equal(await run('project', 'add', 'CLI', '--name', 'CLI project', '--description', 'd'), 0, stderr);
+  assert.equal(stdout.trim(), 'CLI');
+  assert.equal(await run('project', 'add', 'CLI', '--name', 'again'), 1);
+  assert.match(stderr, /^conflict:/);
+  assert.equal(await run('project', 'add', 'cli', '--name', 'x'), 1);
+  assert.match(stderr, /^bad_request:/);
+  for (const args of [['project', 'add', 'CLX'], ['project', 'CLX', '--name', 'x'], ['project', 'add', '--name', 'x']]) {
+    assert.equal(await run(...args), 64, args.join(' '));
+  }
+  const a = await add('--title', 'PA', '--project', 'CLI');
+  const kid = await add('--title', 'PK', '--parent', String(a));
+  assert.deepEqual([store.getItem(a).project_seq, store.getItem(kid).project_key, store.getItem(kid).project_seq], [1, 'CLI', 2]);
+  assert.equal(await run('add', '--title', 'PX', '--project', 'NOPE'), 1);
+  assert.equal(await run('projects'), 0, stderr);
+  assert.match(stdout, /^CLI CLI project {2}draft: 2$/m);
+  assert.equal(await run('show', String(a)), 0, stderr);
+  assert.match(stdout, new RegExp(`^#${a} CLI-1 task PA \\[draft\\]$`, 'm'));
+  assert.match(stdout, new RegExp(`^ {2}#${kid} CLI-2 PK \\[draft\\]$`, 'm'));
+  store.transitionItem(kid, 'draft', 'active');
+  assert.equal(await run('status'), 0, stderr);
+  assert.match(stdout, new RegExp(`^ {2}#${kid} CLI-2 PK run -$`, 'm'));
 });

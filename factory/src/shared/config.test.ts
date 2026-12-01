@@ -39,7 +39,21 @@ test('caps.itemCostUsd is a per-tier map: defaults, partial override, each tier 
   assert.throws(() => parseConfig({ caps: { itemCostUsd: 2 } }), /caps\.itemCostUsd/);
 });
 
-test('committed .factory/config.json equals DEFAULT_CONFIG', () => {
+test('git.commitState defaults to true and accepts only a boolean', () => {
+  assert.equal(DEFAULT_CONFIG.git.commitState, true);
+  assert.equal(parseConfig({ git: { commitState: false } }).git.commitState, false);
+  assert.equal(parseConfig({ git: { commitState: false } }).git.stateCommitPrefix, DEFAULT_CONFIG.git.stateCommitPrefix);
+  for (const v of ['false', 0, null]) assert.throws(() => parseConfig({ git: { commitState: v } }), /git\.commitState/);
+});
+
+test('committed .factory/config.json parses (user settings may differ from defaults)', () => {
   const path = join(import.meta.dirname, '../../../.factory/config.json');
-  assert.deepEqual(loadConfig(path), DEFAULT_CONFIG);
+  loadConfig(path);
+});
+
+test('architectureDoc: default, non-empty string or null accepted; anything else rejected', () => {
+  assert.equal(parseConfig({}).architectureDoc, 'docs/factory/architecture.md');
+  assert.equal(parseConfig({ architectureDoc: 'docs/arch.md' }).architectureDoc, 'docs/arch.md');
+  assert.equal(parseConfig({ architectureDoc: null }).architectureDoc, null);
+  for (const v of ['', 1, true, {}, []]) assert.throws(() => parseConfig({ architectureDoc: v }), /architectureDoc/);
 });

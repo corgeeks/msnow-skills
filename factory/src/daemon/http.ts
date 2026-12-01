@@ -1,13 +1,13 @@
 import http from 'node:http';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
+import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
 import { git } from './git.ts';
-import { isCostGate } from './run-kit.ts';
 import { testedSha } from './template-change.ts';
 import { ConflictError, CycleError, NotFoundError, type Store } from './store.ts';
 import type { Bus } from './bus.ts';
-import { ITEM_STATUSES, TEMPLATES, TIERS, type FactoryEvent, type MainHealth } from '../shared/types.ts';
+import { ITEM_STATUSES, PROJECT_KEY, TEMPLATES, TIERS, isCostGate, type FactoryEvent, type MainHealth } from '../shared/types.ts';
 
 class BadRequest extends Error {}
 class TooLarge extends Error {}
@@ -46,6 +46,7 @@ function itemFields(b: Body): void {
   opt(b, 'template', isIn(TEMPLATES), TEMPLATES.join('|'));
   opt(b, 'status', isIn(ITEM_STATUSES), ITEM_STATUSES.join('|'));
   opt(b, 'source_ref', isStr, 'a string', true);
+  opt(b, 'project_key', isStr, 'a string', true);
 }
 function intParam(q: URLSearchParams, k: string): number | undefined {
   const v = q.get(k);
@@ -72,15 +73,34 @@ function send(res: http.ServerResponse, status: number, v: unknown): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(v));
 }
+function sendMarkdown(res: http.ServerResponse, md: string): void {
+  res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' });
+  res.end(md);
+}
 const sendErr = (res: http.ServerResponse, status: number, code: string, message: string) =>
   send(res, status, { error: { code, message } });
+
+/** Mutation guard: JSON-only (a cross-site <form> cannot send it) and same-origin when a browser sends Origin (the CLI sends none). */
+function guardMutation(req: http.IncomingMessage, res: http.ServerResponse): boolean {
+  const origin = req.headers.origin, port = req.socket.localPort;
+  // URL.origin drops the default port, as browsers do in the Origin header (port 80 sends none).
+  if (origin !== undefined && !['127.0.0.1', 'localhost'].some((h) => new URL(`http://${h}:${port}`).origin === origin)) {
+    sendErr(res, 403, 'forbidden_origin', `origin ${origin} is not this daemon`);
+    return false;
+  }
+  if (req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+    sendErr(res, 415, 'unsupported_media_type', 'Content-Type must be application/json');
+    return false;
+  }
+  return true;
+}
 
 /** Override is allowed only on review/test-budget gates, and only if the run's latest test passed on exactly the commit the run branch points at. */
 function checkOverride(store: Store, root: string, gateId: number): void {
   const gate = store.getGate(gateId);
   if (gate.kind !== 'failure') bad('override applies to failure gates only');
   const run = store.getRun(gate.run_id);
-  if (isCostGate(gate, run.item_id)) bad('override does not apply to cost gates: there is no review judgment to override');
+  if (isCostGate(gate)) bad('override does not apply to cost gates: there is no review judgment to override');
   if (gate.node !== 'review' && gate.node !== 'test') bad(`override applies to review/test-budget gates only, not ${gate.node}`);
   const sha = testedSha(store.listNodeRuns(run.id));
   if (!sha) bad('override needs a passing latest test with a recorded head_sha');
@@ -95,6 +115,16 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
 
   const routes: Route[] = [
     { method: 'GET', pattern: /^\/api\/health$/, handler: () => ({ ok: true, pid: process.pid, schemaVersion: MIGRATIONS.length, main: opts.mainHealth?.() ?? null }) },
+    { method: 'GET', pattern: /^\/api\/projects$/, handler: () => store.listProjects() },
+    {
+      method: 'POST', pattern: /^\/api\/projects$/, handler: async ({ body }) => {
+        const b = await body();
+        if (!isStr(b.key) || !PROJECT_KEY.test(b.key)) bad(`key must match ${PROJECT_KEY.source}`);
+        if (!isStr(b.name) || !b.name) bad('name is required');
+        opt(b, 'description', isStr, 'a string');
+        return store.createProject(b as never);
+      },
+    },
     {
       method: 'GET', pattern: /^\/api\/items$/, handler: ({ q }) => {
         const status = q.get('status') || undefined;
@@ -103,6 +133,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
       },
     },
     { method: 'GET', pattern: /^\/api\/items\/(\d+)$/, handler: ({ m }) => store.getItemDetail(Number(m[1])) },
+    { method: 'GET', pattern: /^\/api\/items\/(\d+)\/brief$/, handler: ({ m }) => renderBrief(store, Number(m[1])) },
     {
       method: 'POST', pattern: /^\/api\/items$/, handler: async ({ body }) => {
         const b = await body();
@@ -137,7 +168,8 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         opt(rest, 'test_cmd', isStr, 'a string', true);
         opt(rest, 'priority', isInt, 'an integer');
         opt(rest, 'template', isIn(TEMPLATES), TEMPLATES.join('|'));
-        const unknown = Object.keys(rest).filter((k) => !['title', 'body', 'tier', 'test_cmd', 'priority', 'template'].includes(k));
+        opt(rest, 'project_key', isStr, 'a string', true);
+        const unknown = Object.keys(rest).filter((k) => !['title', 'body', 'tier', 'test_cmd', 'priority', 'template', 'project_key'].includes(k));
         if (unknown.length) bad(`unknown fields: ${unknown.join(', ')}`);
         if (status !== undefined) {
           if (!isIn(ITEM_STATUSES)(status)) bad(`unknown status ${String(status)}`);
@@ -221,7 +253,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     const target = isFile ? file : join(uiDir, 'index.html');
     if (!existsSync(target)) {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
-      return void res.end('<!doctype html><p>UI not built — run <code>npm run build:ui --prefix factory</code></p>');
+      return void res.end(`<!doctype html><p>UI not built — run <code>npm run build:ui</code> in the factory package (expected at <code>${uiDir.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`)}</code>)</p>`);
     }
     const cache = target === join(uiDir, 'index.html') ? 'no-cache'
       : target.startsWith(join(uiDir, 'assets') + sep) ? 'max-age=31536000, immutable' : 'no-cache';
@@ -233,10 +265,13 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     const url = new URL(req.url ?? '/', 'http://localhost');
     const method = req.method ?? 'GET';
     try {
+      if ((method === 'POST' || method === 'PATCH' || method === 'DELETE') && !guardMutation(req, res)) return;
       if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
         for (const r of routes) {
           const m = r.method === method ? url.pathname.match(r.pattern) : null;
-          if (m) return send(res, 200, await r.handler({ req, res, m, q: url.searchParams, body: () => readBody(req) }));
+          if (!m) continue;
+          const v = await r.handler({ req, res, m, q: url.searchParams, body: () => readBody(req) });
+          return typeof v === 'string' ? sendMarkdown(res, v) : send(res, 200, v);
         }
         return sendErr(res, 404, 'not_found', `no route ${method} ${url.pathname}`);
       }
