@@ -1,5 +1,5 @@
-import type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateWithPr, Activity, EventType, ItemStatus, RunStatus, NodeStatus } from '../../../src/shared/types.ts';
-export type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateWithPr, Activity, EventType, ItemStatus, RunStatus, NodeStatus };
+import type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, ActiveRun, MainHealth, NodeRun, Gate, GateWithPr, Activity, EventType, ItemStatus, RunStatus, NodeStatus } from '../../../src/shared/types.ts';
+export type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, ActiveRun, MainHealth, NodeRun, Gate, GateWithPr, Activity, EventType, ItemStatus, RunStatus, NodeStatus };
 
 export type Path<T> = string & { readonly __response: T }; // phantom: ties a URL to its response type
 const path = <T>(p: string) => p as Path<T>;
@@ -9,6 +9,8 @@ export const api = {
   item: (id: number) => path<ItemDetail>(`/api/items/${id}`),
   runs: () => path<Run[]>('/api/runs'),
   run: (id: number) => path<RunDetail>(`/api/runs/${id}`),
+  activeRuns: () => path<ActiveRun[]>('/api/runs/active'),
+  health: () => path<{ ok: boolean; main: MainHealth | null }>('/api/health'),
   gates: () => path<GateWithPr[]>('/api/gates'), // open first, then closed by closed_at desc (server limit 100)
 };
 

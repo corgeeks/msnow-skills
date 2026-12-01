@@ -41,7 +41,7 @@ flowchart LR
 |---------|-----------|
 | `factory daemon` | One Node process per repo (`npm run daemon --prefix factory` or `factory daemon`). Binding `127.0.0.1:<port>` (default 7317) **is** the single-instance lock; there is no pidfile. Serves `/api/*` JSON, `/events` SSE, and `factory/ui/dist` with SPA fallback. The only process that opens the live DB. |
 | `factory` CLI | Thin HTTP client: `daemon`, `status`, `show`, `add`, `import`, `start`, `approve`, `reject`. Never touches the DB or git. Exit codes: 1 API or import error, 2 daemon unreachable, 64 usage. |
-| UI | Vite + React SPA in `factory/ui`. Reads REST snapshots, then follows one shared `EventSource('/events')`. Read-only: no mutating requests. |
+| UI | Vite + React SPA in `factory/ui`. Reads REST snapshots, then follows one shared `EventSource('/events')`. Read-only: no mutating requests. Top-level tabs: Work items, Running (live active runs, queue, main health), Gates. |
 | omp sessions | `omp --mode rpc` children of the daemon, one per build, review, or plan node, in the item's worktree. Spawned `detached` so a process-group kill reaches grandchildren. |
 
 **Startup order** (`main.ts`): resolve paths → load config → seed `live/factory.db` from the committed DB if missing → open DB, bus, store, HTTP server → **acquire the instance lock** → validate the reviewer mapping → `forge.ensureMainWorktree()` → create the state committer → register shutdown hooks → create the engine → `engine.start()`. The lock comes before `ensureMainWorktree` so that a losing second daemon never resets `.factory/main`.
@@ -50,7 +50,7 @@ flowchart LR
 
 **SSE**: each persisted event's `id:` is its `seq`; `Last-Event-ID` (or `?after=<seq>`) replays missed events. Executor tool calls stream as `event: activity` frames with no `id`; they are never persisted.
 
-**HTTP API** (`http.ts`): `GET /api/health` (`{ok, pid, schemaVersion, main}`; `main` is `{sha, status: green|red, checked_at}` or `null` before the first check), `GET|POST /api/items`, `POST /api/items/batch` (idempotent on `source_ref`), `GET|PATCH /api/items/:id`, `POST /api/items/:id/deps` (cycle-checked), `DELETE /api/items/:id/deps/:depends_on_id` (404 if the edge is absent), `GET /api/runs`, `GET /api/runs/:id`, `GET /api/gates`, `POST /api/gates/:id/decision`, `GET /api/events`. Bodies over 1 MiB get `413 too_large` and the connection is closed. PATCH applies field updates, then the CAS status transition; the two are not atomic.
+**HTTP API** (`http.ts`): `GET /api/health` (`{ok, pid, schemaVersion, main}`; `main` is `{sha, status: green|red, checked_at}` or `null` before the first check), `GET|POST /api/items`, `POST /api/items/batch` (idempotent on `source_ref`), `GET|PATCH /api/items/:id`, `POST /api/items/:id/deps` (cycle-checked), `DELETE /api/items/:id/deps/:depends_on_id` (404 if the edge is absent), `GET /api/runs`, `GET /api/runs/active` (every `pending|running|paused` run as `RunDetail & {item}`, by id), `GET /api/runs/:id`, `GET /api/gates`, `POST /api/gates/:id/decision`, `GET /api/events`. Bodies over 1 MiB get `413 too_large` and the connection is closed. PATCH applies field updates, then the CAS status transition; the two are not atomic.
 
 ## 3. Git topology
 
@@ -226,7 +226,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `paths.ts` | Resolves repo root (`git rev-parse --show-toplevel`) and every `.factory/` path. |
 | `lifecycle.ts` | Port-bind instance lock, shutdown hook registry with shared grace deadline, signal handlers. |
 | `db.ts` | Schema migrations, `openDb`, `tx` (savepoint nesting), `snapshot` (`VACUUM INTO`). |
-| `store.ts` | Typed data access: CAS transitions, cycle-checked deps, dispatch query, batch import, one event per mutation after commit. |
+| `store.ts` | Typed data access: CAS transitions, cycle-checked deps, dispatch query, active-run listing, batch import, one event per mutation after commit. |
 | `bus.ts` | In-process pub/sub for persisted events plus the transient activity channel. |
 | `http.ts` | `node:http` API routes with hand validation, error mapping, SSE with replay, static UI with SPA fallback. |
 | `git.ts` | `git()` exec helper with `GitError`, the FIFO `Queue`, `DAEMON_COMMIT_FLAGS`. |
@@ -264,6 +264,8 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `routes/index.tsx` | Work-item tree with URL-held filters. |
 | `routes/items.$id.tsx` | Item detail: fields, template badge, deps, dependents, children, runs. |
 | `routes/runs.$id.tsx` | Run detail: header, node timeline, gates, live activity. |
+| `routes/running.tsx` | Running tab: one card per active run (item, run, template, status, elapsed, cost, current node, flow graph, open-gate link), the `queued` items in dispatch order with their undone deps, and the main-health badge from `/api/health` (red main blocks dispatch). Refetches on `run.*`, `node.updated`, `gate.*`, `item.updated`, `main.*`. |
+| `components/runs/flow-graph.tsx` | `FlowGraph`: compact node chain per template (`change`, `plan`; unknown nodes appended) with the latest node run's status and iteration count; nodes holding an open gate are ringed. |
 | `routes/gates.tsx` | Open and recently closed gates with selectable approve/reject commands. A `plan` gate's recommendation renders as scrollable markdown. |
 
 ## 8. Decision log

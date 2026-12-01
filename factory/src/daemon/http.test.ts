@@ -119,6 +119,30 @@ test('runs and gates; deciding twice → 409', async (t) => {
   assert.ok((await call('GET', '/api/events?after=0&limit=2')).json.length === 2);
 });
 
+test('GET /api/runs/active: pending|running|paused only, with nodes, gates and item', async (t) => {
+  const { call, store } = await setup(t);
+  const mk = (title: string, to: 'running' | 'paused' | 'completed' | 'failed' | 'cancelled' | null) => {
+    const item = store.createItem({ title });
+    const run = store.createRun({ item_id: item.id, template: 'change' });
+    if (to) {
+      store.transitionRun(run.id, 'pending', 'running');
+      if (to !== 'running') store.transitionRun(run.id, 'running', to);
+    }
+    return { item, run };
+  };
+  const pending = mk('pending', null), running = mk('running', 'running'), paused = mk('paused', 'paused');
+  for (const s of ['completed', 'failed', 'cancelled'] as const) mk(s, s);
+  const nr = store.createNodeRun({ run_id: running.run.id, node: 'build', iteration: 1, model: null });
+  const gate = store.openGate({ run_id: paused.run.id, node: 'merge_gate', kind: 'merge', question: 'Merge?' });
+  const r = await call('GET', '/api/runs/active');
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json.map((d: any) => [d.run.id, d.run.status, d.item.title]),
+    [pending, running, paused].map((x) => [x.run.id, store.getRun(x.run.id).status, x.item.title]));
+  assert.deepEqual(r.json[1].node_runs.map((n: any) => n.id), [nr.id]);
+  assert.deepEqual(r.json[2].gates.map((g: any) => g.id), [gate.id]);
+  assert.equal(r.json[0].item.id, pending.item.id);
+});
+
 test('override is a 400 on a cost gate and on a plan gate', async (t) => {
   const { call, store } = await setup(t);
   const item = store.createItem({ title: 'g' });

@@ -60,6 +60,7 @@ function node(runId: number, name: string, status: NodeStatus, iteration = 1, ex
     store.updateNodeRun(n.id, { ended_at: now() });
   }
   if (extra.cost_usd) store.updateNodeRun(n.id, { cost_usd: extra.cost_usd });
+  return n.id;
 }
 
 const R1 = run(ids.t1, 'completed', { ...pr(11), branch: `factory/${ids.t1}-1` });
@@ -70,7 +71,7 @@ store.decideGate(g1, 'approve', 'lgtm');
 const R2 = run(ids.t2, 'running', { ...pr(12), branch: `factory/${ids.t2}-1` });
 node(R2, 'build', 'completed', 1, { model: 'anthropic/claude-sonnet-5-5', cost_usd: 0.3 });
 node(R2, 'test', 'failed', 1);
-node(R2, 'build', 'running', 2);
+const liveNode = node(R2, 'build', 'running', 2);
 
 const R3 = run(ids.t4, 'paused', { branch: `factory/${ids.t4}-1` });
 for (const i of [1, 2, 3]) node(R3, 'build', 'failed', i);
@@ -110,6 +111,10 @@ console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, g1, g3, g4, g5 }));
 let n = 0;
 const timer = setInterval(() => {
   n++;
+  if (n % 8 === 0) { // persisted updates, so pages that follow node/run events (Running) move live
+    store.updateNodeRun(liveNode, { cost_usd: n / 100 });
+    store.updateRun(R2, { cost_usd: 0.3 + n / 100 });
+  }
   bus.publishActivity({ run_id: n % 5 === 0 ? R4 : R2, node: 'build', text: `read src/file-${n}.ts`, at: now() });
 }, activityMs);
 
