@@ -64,7 +64,7 @@ function node(runId: number, name: string, status: NodeStatus, iteration = 1, ex
 
 const R1 = run(ids.t1, 'completed', { ...pr(11), branch: `factory/${ids.t1}-1` });
 for (const n of ['build', 'test', 'review', 'pr']) node(R1, n, 'completed');
-const g1 = store.openGate({ run_id: R1, node: 'merge', kind: 'merge', question: 'Merge PR #11?' }).id;
+const g1 = store.openGate({ run_id: R1, node: 'merge_gate', kind: 'merge', question: 'Merge PR #11?' }).id;
 store.decideGate(g1, 'approve', 'lgtm');
 
 const R2 = run(ids.t2, 'running', { ...pr(12), branch: `factory/${ids.t2}-1` });
@@ -82,7 +82,7 @@ const g3 = store.openGate({
 
 const R4 = run(ids.t5, 'running', { ...pr(14), branch: `factory/${ids.t5}-1` });
 for (const n of ['build', 'test', 'review', 'pr']) node(R4, n, 'completed');
-const g4 = store.openGate({ run_id: R4, node: 'merge', kind: 'merge', question: 'Merge PR #14?', recommendation: 'Approve: docs only.' }).id;
+const g4 = store.openGate({ run_id: R4, node: 'merge_gate', kind: 'merge', question: 'Merge PR #14?', recommendation: 'Approve: docs only.' }).id;
 
 const R5 = run(ids.tp, 'paused', {}, 'plan');
 node(R5, 'plan', 'completed', 1, { model: 'anthropic/claude-opus-5-5', cost_usd: 0.42 });
