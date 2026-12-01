@@ -371,7 +371,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 ### D-21 Merge through a PR
 - Context: PR + `factory approve`, local squash, or approve on GitHub?
 - Decision: Push the branch, open a PR with `gh`, post the review verdict as a comment; on `factory approve`, `gh pr merge --squash`, sync, commit the DB, push.
-- Consequences: The daemon does not wait for or gate on CI checks; the human's merge gate decides. Required status checks must stay off, or `gh pr merge` fails. `--match-head-commit` guards against late pushes.
+- Consequences: The daemon does not wait for or gate on CI checks; the human's merge gate decides. Required status checks must not be enabled in branch protection, or `gh pr merge` fails. `--match-head-commit` guards against late pushes.
 
 ### D-22 Unattended executor permissions
 - Context: How much permission and spend do executors get?
