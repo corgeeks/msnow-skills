@@ -1,12 +1,59 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Textarea } from '@/components/ui/textarea';
 import { formatTime } from '@/lib/format';
 import { TONE } from '@/components/status-badge';
 import { Markdown } from '@/components/markdown';
-import type { GateWithPr } from '@/lib/api';
+import { decideGate, isCostGate, type GateWithPr } from '@/lib/api';
 
 const DECISION = { approve: TONE.normal, reject: TONE.normal, override: TONE.normal, open: TONE.attention };
+
+function DecisionForm({ gate }: { gate: GateWithPr }) {
+  const [note, setNote] = useState('');
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
+  const [confirmReject, setConfirmReject] = useState(false);
+  const canOverride = gate.kind === 'failure' && !isCostGate(gate) && (gate.node === 'review' || gate.node === 'test');
+  const decide = async (decision: 'approve' | 'reject' | 'override') => {
+    setPending(true);
+    setError(undefined);
+    try {
+      await decideGate(gate.id, decision, note.trim());
+      setConfirmReject(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e)); // the card itself closes via the SSE refetch
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <div className="space-y-2">
+      <Textarea aria-label={`Note for gate #${gate.id}`} placeholder="Note (optional)" value={note} disabled={pending} onChange={(e) => setNote(e.target.value)} />
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" disabled={pending} onClick={() => decide('approve')}>Approve</Button>
+        {confirmReject ? (
+          <>
+            <Button size="sm" variant="destructive" disabled={pending} onClick={() => decide('reject')}>Confirm reject</Button>
+            <Button size="sm" variant="ghost" disabled={pending} onClick={() => setConfirmReject(false)}>Cancel</Button>
+          </>
+        ) : (
+          <Button size="sm" variant="destructive" disabled={pending} onClick={() => setConfirmReject(true)}>Reject</Button>
+        )}
+        {canOverride && <Button size="sm" variant="outline" disabled={pending} onClick={() => decide('override')}>Override</Button>}
+      </div>
+      {error && <p role="alert" className="text-destructive">{error}</p>}
+      <details className="text-muted-foreground">
+        <summary className="cursor-pointer">or from the CLI</summary>
+        <div className="mt-1 flex flex-col gap-1">
+          <code className="select-all bg-muted rounded px-2 py-1 font-mono">factory approve {gate.id}</code>
+          <code className="select-all bg-muted rounded px-2 py-1 font-mono">factory reject {gate.id}</code>
+        </div>
+      </details>
+    </div>
+  );
+}
 
 export function GateCard({ gate, context }: { gate: GateWithPr; context?: ReactNode }) {
   const label = gate.closed_at === null ? 'open' : gate.decision ?? 'open';
@@ -42,12 +89,7 @@ export function GateCard({ gate, context }: { gate: GateWithPr; context?: ReactN
           {gate.closed_at !== null && <> · closed {formatTime(gate.closed_at)}</>}
         </p>
         {gate.closed_at !== null && gate.note && <p><span className="font-medium">Note:</span> {gate.note}</p>}
-        {gate.closed_at === null && (
-          <div className="flex flex-col gap-1">
-            <code className="select-all bg-muted rounded px-2 py-1 font-mono">factory approve {gate.id}</code>
-            <code className="select-all bg-muted rounded px-2 py-1 font-mono">factory reject {gate.id}</code>
-          </div>
-        )}
+        {gate.closed_at === null && <DecisionForm gate={gate} />}
       </CardContent>
     </Card>
   );

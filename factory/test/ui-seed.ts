@@ -106,7 +106,13 @@ const g5 = store.openGate({
   }),
 }).id;
 
-console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, g1, g3, g4, g5 }));
+// Review failure gate whose latest test failed: Override is offered but the daemon refuses it (error-path demo).
+const R6 = run(ids.t3, 'paused', { branch: `factory/${ids.t3}-1` });
+node(R6, 'build', 'completed');
+node(R6, 'test', 'failed');
+const g6 = store.openGate({ run_id: R6, node: 'review', kind: 'failure', question: 'Review requested changes twice. Override and merge anyway?' }).id;
+
+console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, R6, g1, g3, g4, g5, g6 }));
 
 let n = 0;
 const timer = setInterval(() => {
