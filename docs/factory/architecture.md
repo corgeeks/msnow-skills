@@ -277,7 +277,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `components/status-badge.tsx` | `StatusBadge` and the HMI `TONE` palette, shared with gate decision badges. |
 | `index.css` | Theme tokens, including the `surface-sunken` / `surface` / `surface-raised` / `surface-overlay` elevation colors. |
 | `routes/__root.tsx` | App shell: sidebar layout, tooltip provider, sunken canvas. |
-| `routes/index.tsx` | Work-item tree with URL-held filters. |
+| `routes/index.tsx` | Work-item tree with URL-held filters (multiselect `type`/`status`, `q`), `parents` switch and `sort`/`dir` (D-62). Closed = the persisted `work_items.closed_at` (D-57) served by `GET /api/items`; same-status writes and body edits do not move it. With `parents` off, matches attach to their nearest shown ancestor, so siblings sort together at every depth. |
 | `routes/items.$id.tsx` | Item detail: fields, template badge, deps, dependents, children, runs. |
 | `routes/runs.$id.tsx` | Run detail: header, workflow graph (latest node status, `×n` = number of node runs of that node, amber `awaiting decision` on a node with an open gate), trace, gates, live activity. |
 | `routes/gates.tsx` | Open and recently closed gates with selectable approve/reject commands. A `plan` gate's recommendation renders as scrollable markdown. |
@@ -584,6 +584,11 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 - Context: the run page needs the workflow DAG and per-node timing; a graph library normally brings a layout engine.
 - Decision: `@xyflow/react` renders the graph; layout is our own longest-path layering (back edges ignored, drawn dashed). Template graphs are static in `lib/templates.ts`, mirroring sections 5 and 5a. The shadcn registry has no trace component, so `Trace` is a hand-built waterfall. Status is always text (a badge in the trace, a label in each graph node), never color alone; below `lg` trace rows stack so model and iteration stay visible at 320px, and model IDs wrap in their cell rather than clip; the graph keeps node text at about 1x and scrolls inside its own region on narrow screens; node output scrolls locally.
 - Consequences: a changed template must be updated in `lib/templates.ts` too; an unknown template shows no graph.
+
+### D-62 Work-item list filters, parents switch and sort
+- Context: The list had single-value type/status selects and no way to order by time.
+- Decision: `type` and `status` are array search params (a legacy `?status=ready` still parses as `['ready']`); `parents` (default on) keeps ancestors of matches visible, muted; `sort` (`id`|`opened`|`closed`|`updated`, default `id`) and `dir` order siblings at every depth. Opened is `created_at`; Closed is `closed_at` from `GET /api/items`, null last. With `parents` off, a match whose parent is hidden attaches to its nearest shown ancestor, else the root.
+- Consequences: Filtering and sorting are client-side over the full list; server-side filtering is out of scope.
 
 ## 9. Open risks and v1 backlog
 

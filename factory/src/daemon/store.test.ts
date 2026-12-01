@@ -64,6 +64,21 @@ test('dispatchableItems: queued, deps done, priority order', () => {
   assert.equal(store.getItemDetail(blocked.id).deps[0].id, dep.id);
 });
 
+test('listItems closed_at is the persisted column: a same-status PATCH keeps it, so the Closed order is stable', () => {
+  const { store, db } = setup();
+  const a = store.createItem({ title: 'a', status: 'queued' });
+  const b = store.createItem({ title: 'b', status: 'queued' });
+  store.transitionItem(a.id, 'queued', 'done');
+  store.transitionItem(b.id, 'queued', 'done');
+  db.prepare(`UPDATE work_items SET closed_at = '2020-01-01T00:00:00.000Z' WHERE id = ?`).run(a.id);
+  const order = () => store.listItems().filter((i) => i.closed_at).toSorted((x, y) => x.closed_at!.localeCompare(y.closed_at!)).map((i) => i.id);
+  assert.deepEqual(order(), [a.id, b.id]);
+  store.transitionItem(a.id, 'done', 'done');
+  store.updateItem(a.id, { body: 'edited' });
+  assert.equal(store.listItems().find((i) => i.id === a.id)!.closed_at, '2020-01-01T00:00:00.000Z');
+  assert.deepEqual(order(), [a.id, b.id]);
+});
+
 test('createItemsBatch resolves refs, is idempotent, and rolls back on cycle', () => {
   const { store, seen } = setup();
   const batch = [
