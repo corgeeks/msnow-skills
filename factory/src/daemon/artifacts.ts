@@ -64,8 +64,13 @@ export const symlinked = (...paths: string[]): string | undefined => paths.find(
 /** Copies the staging dir's top-level regular files with an allowed name, type and size into `blobsDir/<sha256>`. `generated` (the merge gate's diff) is stored from memory, first and independent of the staging dir, so it always gets a slot and survives an unusable staging dir; a staged file of that name is ignored. A missing staging dir yields nothing; a symlinked staging dir, store root, `runs` or `blobs` dir is refused; an unreadable staging dir is reported as skipped. */
 export function ingest(stagingDir: string, blobsDir: string, generated?: { name: string; data: Buffer }): Ingested {
   const out: Ingested = { files: [], skipped: [] };
-  const storeLink = symlinked(dirname(blobsDir), blobsDir);
-  if (storeLink) { out.skipped.push({ name: basename(storeLink), reason: 'symlinked store directory' }); return out; }
+  try {
+    const storeLink = symlinked(dirname(blobsDir), blobsDir);
+    if (storeLink) { out.skipped.push({ name: basename(storeLink), reason: 'symlinked store directory' }); return out; }
+  } catch (e) { // an unsearchable store root: open the gate with a notice rather than fail the run
+    out.skipped.push({ name: '(artifact store)', reason: `unreadable: ${(e as NodeJS.ErrnoException).code ?? 'error'}` });
+    return out;
+  }
   let total = 0;
   const add = (name: string, data: Buffer) => {
     const mime = MIME[extname(name).toLowerCase()];

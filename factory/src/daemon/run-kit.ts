@@ -1,4 +1,5 @@
-import { lstatSync, mkdirSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { ingest, symlinked } from './artifacts.ts';
 import { git } from './git.ts';
@@ -91,15 +92,24 @@ export function runKit(ctx: ChangeContext) {
     const { files, skipped } = ingest(stagingDir, resolve(paths.artifactsDir, 'blobs'), o.generated);
     return { artifacts: files, recommendation: [recommendation, ...skipped.map((s) => `Artifacts skipped: ${literal(s.name, !!o.markdown)} (${s.reason})`)].join('\n\n') };
   };
+  /** Creates the staging dir (before a build or plan session, and before writing into it) and returns its absolute path. A symlinked store root or `runs` dir is refused; a symlink left in the run's place is unlinked first. */
+  const stage = () => {
+    const l = symlinked(paths.artifactsDir, runsDir);
+    if (l) throw new Error(`${l} is a symlink; refusing to stage artifacts through it`);
+    if (lstatSync(stagingDir, { throwIfNoEntry: false })?.isSymbolicLink()) rmSync(stagingDir);
+    mkdirSync(stagingDir, { recursive: true });
+    return stagingDir;
+  };
   return {
     stagingDir, attach,
-    /** Creates the staging dir (before a build or plan session, and before writing into it) and returns its absolute path. A symlinked store root or `runs` dir is refused; a symlink left in the run's place is unlinked first. */
-    stage: () => {
-      const l = symlinked(paths.artifactsDir, runsDir);
-      if (l) throw new Error(`${l} is a symlink; refusing to stage artifacts through it`);
-      if (lstatSync(stagingDir, { throwIfNoEntry: false })?.isSymbolicLink()) rmSync(stagingDir);
-      mkdirSync(stagingDir, { recursive: true });
-      return stagingDir;
+    stage,
+    /** Writes `name` into the staging dir through an exclusively created temp file + rename, so whatever the agent left under that name (a file, a symlink) is replaced, never written through. Throws if the dir is unusable (the caller decides whether that is fatal). */
+    writeStaged: (name: string, data: Buffer) => {
+      const tmp = join(stage(), `.${name}.${randomBytes(6).toString('hex')}.tmp`);
+      try {
+        writeFileSync(tmp, data, { flag: 'wx' });
+        renameSync(tmp, join(stagingDir, name));
+      } catch (e) { rmSync(tmp, { force: true }); throw e; }
     },
     /** Best-effort cleanup after the outcome is committed; blobs stay. A failure is logged, never thrown, so worktree cleanup still runs. */
     unstage: () => {

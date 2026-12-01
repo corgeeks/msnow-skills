@@ -216,3 +216,11 @@ test('a staging dir that cannot be listed is reported, not thrown; one that vani
   rmSync(d.staging, { recursive: true, force: true });
   assert.deepEqual(ingest(d.staging, d.blobs), { files: [], skipped: [] });
 });
+
+test('an unsearchable store root is reported, not thrown', { skip: process.getuid?.() === 0 }, (t) => {
+  const d = dirs(t);
+  writeFileSync(join(d.staging, 'a.txt'), 'a');
+  chmodSync(d.root, 0);
+  try { assert.deepEqual(ingest(d.staging, d.blobs, { name: 'changes.diff', data: Buffer.from('x') }), { files: [], skipped: [{ name: '(artifact store)', reason: 'unreadable: EACCES' }] }); }
+  finally { chmodSync(d.root, 0o755); }
+});

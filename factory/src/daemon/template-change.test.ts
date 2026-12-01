@@ -217,6 +217,7 @@ test('merge gate carries changes.diff and the build\'s staged files; skipped fil
   const diff = readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[0].sha256), 'utf8');
   assert.match(diff, /^diff --git a\/factory\/f1\.txt/m);
   assert.equal(readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[1].sha256), 'utf8'), '<p>hi</p>\n');
+  assert.equal(readFileSync(join(staging(), 'changes.diff'), 'utf8'), diff); // staged while the gate is open
 
   f.decide('approve');
   await runChange(f.ctx);
@@ -257,6 +258,21 @@ test('merge gate keeps changes.diff when the agent leaves the staging dir unwrit
     assert.equal(g.recommendation!.includes('Artifacts skipped: (staging dir) (unreadable: EACCES)'), !listed);
     assert.equal(f.store.getRun(f.runId).status, 'paused');
   }
+});
+
+test('merge gate still opens, with a skip notice, when the artifact store root cannot be searched', { skip: process.getuid?.() === 0 }, async (t) => {
+  const store = () => join(f.dir, 'artifacts');
+  t.after(() => { try { chmodSync(store(), 0o755); } catch { /* already removed */ } });
+  const f: ReturnType<typeof setup> = setup(t, {
+    script: ({ role }) => role === 'build'
+      ? ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p factory && echo 1 > factory/f1.txt && chmod 0 '${store()}'`]
+      : ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`],
+  });
+  await runChange(f.ctx);
+  const [g] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.deepEqual(g.artifacts, []);
+  assert.ok(g.recommendation!.includes('Artifacts skipped: (artifact store) (unreadable: EACCES)'));
+  assert.equal(f.store.getRun(f.runId).status, 'paused');
 });
 
 test('cutDiff: the result never exceeds 2 MiB, including a newline exactly at the marker boundary', () => {
