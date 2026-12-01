@@ -93,8 +93,10 @@ const g3 = store.openGate({
   recommendation: 'Stop: the test depends on wall-clock time; mock the clock first.',
 }).id;
 
-const R4 = run(ids.t5, 'running', { ...pr(14), branch: `factory/${ids.t5}-1` });
+// An open merge gate as the daemon leaves it: run paused, merge_gate node still running, item active.
+const R4 = run(ids.t5, 'paused', { ...pr(14), branch: `factory/${ids.t5}-1` });
 for (const n of ['build', 'test', 'review', 'pr']) node(R4, n, 'completed');
+node(R4, 'merge_gate', 'running');
 const g4 = store.openGate({ run_id: R4, node: 'merge_gate', kind: 'merge', question: 'Merge PR #14?', recommendation: 'Approve: docs only.' }).id;
 
 const planFlow = [
@@ -146,7 +148,7 @@ const timer = setInterval(() => {
     store.updateNodeRun(liveNode, { cost_usd: n / 100 });
     store.updateRun(R2, { cost_usd: 0.3 + n / 100 });
   }
-  bus.publishActivity({ run_id: n % 5 === 0 ? R4 : R2, node: 'build', text: `read src/file-${n}.ts`, at: now() });
+  bus.publishActivity({ run_id: R2, node: 'build', text: `read src/file-${n}.ts`, at: now() });
 }, activityMs);
 
 process.once('SIGINT', () => {

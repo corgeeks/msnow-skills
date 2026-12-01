@@ -29,7 +29,7 @@ export function AppSidebar() {
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton render={<Link to="/running" />} isActive={running}><Play />Running</SidebarMenuButton>
-                {runningNow ? <SidebarMenuBadge data-testid="running-count">{runningNow}</SidebarMenuBadge> : null}
+                {runningNow !== undefined && <SidebarMenuBadge data-testid="running-count">{runningNow}</SidebarMenuBadge>}
               </SidebarMenuItem>
               <SidebarMenuItem>
                 <SidebarMenuButton render={<Link to="/gates" />} isActive={gates}><ShieldCheck />Gates</SidebarMenuButton>
