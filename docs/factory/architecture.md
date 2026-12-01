@@ -40,7 +40,7 @@ flowchart LR
 | Process | What it is |
 |---------|-----------|
 | `factory daemon` | One Node process per target repo (`npm run daemon --prefix factory` or `factory daemon`, run from the target repo; the factory package may live in that repo or elsewhere, D-56). Binding `127.0.0.1:<port>` (default 7317) **is** the single-instance lock; there is no pidfile. Serves `/api/*` JSON (one exception: `GET /api/items/:id/brief` is `text/markdown`), `/events` SSE, and the factory package's `ui/dist` (resolved from the package, not the repo root) with SPA fallback. The only process that opens the live DB. |
-| `factory` CLI | Thin HTTP client: `daemon`, `status`, `show`, `brief`, `add`, `import`, `start`, `approve`, `reject`. Never touches the DB or git. Exit codes: 1 API or import error, 2 daemon unreachable, 64 usage. |
+| `factory` CLI | Thin HTTP client: `daemon`, `status`, `show`, `brief`, `add` (`--project KEY`), `project add KEY --name N [--description D]`, `projects`, `import`, `start`, `approve`, `reject`. `status` and `show` print `KEY-n` beside `#id` for items in a project. Never touches the DB or git. Exit codes: 1 API or import error, 2 daemon unreachable, 64 usage. |
 | UI | Vite + React SPA in `factory/ui`. Reads REST snapshots, then follows one shared `EventSource('/events')`. Its only mutating request is the gate decision (`POST /api/gates/:id/decision`, D-54). |
 | omp sessions | `omp --mode rpc` children of the daemon, one per build, review, or plan node, in the item's worktree. Spawned `detached` so a process-group kill reaches grandchildren. |
 
@@ -50,7 +50,7 @@ flowchart LR
 
 **SSE**: each persisted event's `id:` is its `seq`; `Last-Event-ID` (or `?after=<seq>`) replays missed events. Executor tool calls stream as `event: activity` frames with no `id`; they are never persisted.
 
-**HTTP API** (`http.ts`): `GET /api/health` (`{ok, pid, schemaVersion, main}`; `main` is `{sha, status: green|red, checked_at}` or `null` before the first check), `GET|POST /api/items`, `POST /api/items/batch` (idempotent on `source_ref`), `GET|PATCH /api/items/:id`, `POST /api/items/:id/deps` (cycle-checked), `DELETE /api/items/:id/deps/:depends_on_id` (404 if the edge is absent), `GET /api/runs`, `GET /api/runs/:id`, `GET /api/gates`, `POST /api/gates/:id/decision`, `GET /api/events`, and `GET /api/items/:id/brief` (the one non-JSON response: `text/markdown`, D-59). Bodies over 1 MiB get `413 too_large` and the connection is closed. PATCH applies field updates, then the CAS status transition; the two are not atomic.
+**HTTP API** (`http.ts`): `GET /api/health` (`{ok, pid, schemaVersion, main}`; `main` is `{sha, status: green|red, checked_at}` or `null` before the first check), `GET /api/projects` (each project with `counts`, item counts by status), `POST /api/projects` (`{key, name, description?}`; 400 if `key` does not match `PROJECT_KEY` or `name` is missing, 409 if the key exists), `GET|POST /api/items`, `POST /api/items/batch` (idempotent on `source_ref`), `GET|PATCH /api/items/:id`, `POST /api/items/:id/deps` (cycle-checked), `DELETE /api/items/:id/deps/:depends_on_id` (404 if the edge is absent), `GET /api/runs`, `GET /api/runs/:id`, `GET /api/gates`, `POST /api/gates/:id/decision`, `GET /api/events`, and `GET /api/items/:id/brief` (the one non-JSON response: `text/markdown`, D-59). Item create, batch and PATCH accept `project_key` (an unknown project → 404; PATCH `null` clears it); items return `project_key` and `project_seq`. Bodies over 1 MiB get `413 too_large` and the connection is closed. PATCH applies field updates, then the CAS status transition; the two are not atomic.
 
 ## 3. Git topology
 
@@ -77,7 +77,8 @@ Source: `factory/src/daemon/db.ts` (`MIGRATIONS[0]`) and `factory/src/shared/typ
 | Table | Columns | Notes |
 |-------|---------|-------|
 | `meta` | `key` PK, `value` | `schema_version` row = number of applied migrations. Forward-only; `openDb` migrates to `MIGRATIONS.length`. |
-| `work_items` | `id` INTEGER PK, `parent_id` → work_items, `type` (default `task`), `title`, `body` (default `''`), `spec_path`, `tier` CHECK `heavy\|standard\|light`, `test_cmd`, `priority` INT default 0, `template` default `change` (migration v3), `status` (default `draft`), `source_ref` UNIQUE, `created_at` (the opened time), `updated_at`, `closed_at` (migration v4) | Generic tree; `type` is a free label. IDs are plain integers. `source_ref` makes import idempotent. Null `test_cmd` → `config.defaultTestCmd`; null `tier` → `standard`. `template` has no CHECK: allowed values are `TEMPLATES` in `types.ts`, validated by the HTTP layer and `factory add --template` (unknown → 400 `bad_request`). |
+| `projects` | `key` TEXT PK CHECK `GLOB '[A-Z]*'`, `name`, `description` (default `''`), `last_seq` INT default 0, `created_at` (migration v5) | Key format `^[A-Z][A-Z0-9]{1,9}$` (`PROJECT_KEY` in `types.ts`) is validated by the HTTP layer; the CHECK only guards the first letter. `last_seq` is the highest `project_seq` ever issued in the project. No rename or delete. |
+| `work_items` | `id` INTEGER PK, `parent_id` → work_items, `type` (default `task`), `title`, `body` (default `''`), `spec_path`, `tier` CHECK `heavy\|standard\|light`, `test_cmd`, `priority` INT default 0, `template` default `change` (migration v3), `status` (default `draft`), `source_ref` UNIQUE, `created_at` (the opened time), `updated_at`, `closed_at` (migration v4), `project_key` → projects, `project_seq` INT (migration v5) | Generic tree; `type` is a free label. IDs are plain integers. `source_ref` makes import idempotent. Null `test_cmd` → `config.defaultTestCmd`; null `tier` → `standard`. `template` has no CHECK: allowed values are `TEMPLATES` in `types.ts`, validated by the HTTP layer and `factory add --template` (unknown → 400 `bad_request`). Partial UNIQUE index `work_items_project_seq` on (`project_key`, `project_seq`) where `project_key` is not null; see **Projects** below. |
 | `item_deps` | `item_id`, `depends_on_id` (both → work_items, CASCADE) | PK on the pair; CHECK no self-edge; cycles rejected by the store. |
 | `runs` | `id`, `item_id`, `template`, `attempt`, `status` (default `pending`), `branch`, `worktree`, `pr_number`, `pr_url`, `head_sha`, `cost_usd` default 0, `started_at`, `ended_at` | UNIQUE (`item_id`, `attempt`). `cost_usd` = sum of its node runs. `head_sha`: the PR head for `change`; the SHA the planner read for `plan` (its containment target). |
 | `node_runs` | `id`, `run_id` (CASCADE), `node`, `iteration` default 1, `status` (default `pending`), `model`, `session_file`, `cost_usd`, `output`, `started_at`, `ended_at` | UNIQUE (`run_id`, `node`, `iteration`). `output` is text or JSON (see section 5). |
@@ -92,11 +93,13 @@ Source: `factory/src/daemon/db.ts` (`MIGRATIONS[0]`) and `factory/src/shared/typ
 | `NodeStatus` | `pending`, `running`, `completed`, `failed`, `skipped` (`skipped` is unused in v0) |
 | `Tier` | `heavy`, `standard`, `light` |
 | `GateDecision` | `approve`, `reject`, `override` (failure gates only) |
-| `EventType` | `item.created`, `item.updated`, `run.created`, `run.updated`, `node.updated`, `gate.opened`, `gate.closed`, `retro.recorded`, `main.red`, `main.green` (item/run-less; data `{sha, exit_code, output}` / `{sha}`) (there is no `node.created`; `addDep` emits `item.updated` with `{depends_on}`) |
+| `EventType` | `item.created`, `item.updated`, `run.created`, `run.updated`, `project.created` (item/run-less; data is the project row), `node.updated`, `gate.opened`, `gate.closed`, `retro.recorded`, `main.red`, `main.green` (item/run-less; data `{sha, exit_code, output}` / `{sha}`) (there is no `node.created`; `addDep` emits `item.updated` with `{depends_on}`) |
 
 **Item lifecycle:** `draft → ready` (import/add) → `queued` (`factory start`) → `active` (dispatched) → `done` on merge, `ready` on merge-gate reject (try again later), `blocked` while a failure or plan gate is open, `cancelled` on failure-gate reject. A `plan` item goes back to `ready` on plan-gate approve (now a container with `ready` children) or reject. Containers (items with children) are never dispatched; the engine rolls them up: all children `done|cancelled` → `done`; any child `active|queued|blocked` → `active`.
 
 **Opened and closed:** there is no opened column; `created_at` is the opened time. `closed_at` (migration v4, `work_items.closed_at TEXT`) is the closed time and is NULL otherwise. It is set on two paths, and only these. Creation: `insertItem`'s `INSERT`, shared by `createItem` and `createItemsBatch`, sets it to now when the initial status is `done` or `cancelled`. Transitions: `transitionItem`'s CAS `UPDATE` sets it to now when `from` ≠ `to` and `to` is `done` or `cancelled` (this covers engine roll-up; a `done`↔`cancelled` move re-stamps it). It is cleared only by a transition from `done` or `cancelled` to a non-closed status (`draft`, `ready`, `queued`, `active`, `blocked`). A same-status write (`from` = `status`, e.g. `PATCH {"from":"done","status":"done"}`) keeps the existing `closed_at`. The v4 migration backfilled existing `done`/`cancelled` rows from the latest `item.updated` event whose `data.status` equals the item's status and whose `data.from` differs (same-status events are skipped), else `updated_at`; `updated_at` is used only by that backfill.
+
+**Projects:** an item's label is `KEY-n` (`project_key`-`project_seq`); without a project both columns are NULL. The id stays the identity (D-63). `insertItem` assigns `project_seq` by bumping the project's `last_seq` (`UPDATE projects SET last_seq = last_seq + 1 … RETURNING last_seq`) inside the creating transaction, so keys are never reused: after `FAC-1` moves out of an otherwise empty project, the next item there is `FAC-2`; an unknown key is a 404. An item created with `project_key` null or absent inherits its parent's (an explicit `''` is an unknown project, as in single create and PATCH): `createItem` reads `parent_id`'s project (covers `factory add --parent`); `createItemsBatch` (import, `POST /api/items/batch`) follows `parent_ref` within the batch (in any order and to any depth, iteratively with a per-ref cache; a pre-existing parent's project is read from the DB, and an item skipped as a repeat of an earlier `source_ref` in the batch resolves to that earlier item), and items without `parent_ref` take `parentId`'s, which only the plan gate passes (its children inherit the plan item's project); import passes none, so its top-level items take only their own `project_key`. Batch refs live in prototype-free maps, so a ref such as `__proto__` is an ordinary ref. `updateItem` with a different `project_key` assigns that project's next seq (the item does not keep its old number, and the old project does not reissue it); `null` clears both; the same key keeps the label, while the PATCH's other fields still persist and `item.updated` is still emitted.
 
 **Drift from the original sketch, resolved in favour of the code:** `meta` is a key/value table, not `meta(schema_version)`; `node_runs` and `gates` have surrogate `id` keys; `work_items` gained `priority` and `runs` gained `pr_url`; the `queued` item status was added for explicit start; `events.seq` is `AUTOINCREMENT`.
 
@@ -233,7 +236,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `paths.ts` | Resolves repo root (`git rev-parse --show-toplevel`) and every `.factory/` path. `uiDir` and `packageDir` come from the factory package's own location, not the repo root. |
 | `lifecycle.ts` | Port-bind instance lock, shutdown hook registry with shared grace deadline, signal handlers. |
 | `db.ts` | Schema migrations, `openDb`, `tx` (savepoint nesting), `snapshot` (`VACUUM INTO`). |
-| `store.ts` | Typed data access: CAS transitions, cycle-checked deps, dispatch query, batch import, one event per mutation after commit. |
+| `store.ts` | Typed data access: CAS transitions, cycle-checked deps, dispatch query, batch import, projects and per-project seq, one event per mutation after commit. |
 | `bus.ts` | In-process pub/sub for persisted events plus the transient activity channel. |
 | `brief.ts` | `renderBrief(store, itemId)`: the item's markdown brief (item, ancestors, children + deps, runs, every gate, latest plan proposal, last retro); served by `GET /api/items/:id/brief`, printed by `factory brief`. |
 | `http.ts` | `node:http` API routes with hand validation, error mapping, SSE with replay, static UI with SPA fallback. |
@@ -279,11 +282,13 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `routes/__root.tsx` | App shell: sidebar layout, tooltip provider, sunken canvas. |
 | `routes/index.tsx` | Work-item tree with URL-held filters (multiselect `type`/`status`, `q`), `parents` switch and `sort`/`dir` (D-62). Closed = the persisted `work_items.closed_at` (D-57) served by `GET /api/items`; same-status writes and body edits do not move it. With `parents` off, matches attach to their nearest shown ancestor, so siblings sort together at every depth. |
 | `components/items/issue-table.tsx` | `IssueTable`: id, title link, type, status, template, updated; used for deps, dependents and children. |
-| `routes/items.$id.tsx` | Item detail: sunken page of `Surface`s (title, metadata, description with acceptance criteria, deps, dependents, children, runs). The body renders as one Markdown document; `remarkDoneWhen` (`lib/done-when.ts`, item page only) wraps the first `Done when` marker in document order (a depth-2 heading with text `Done when`, or a paragraph led by bold `Done when:`) and everything after it, up to the end of the document, in a `section` styled as the acceptance-criteria surface. Only root-level blocks are markers: one inside a list, blockquote, footnote or code never matches; without a marker the section reads `No acceptance criteria stated` (D-63). |
+| `routes/items.$id.tsx` | Item detail: sunken page of `Surface`s (title, metadata, description with acceptance criteria, deps, dependents, children, runs). The body renders as one Markdown document; `remarkDoneWhen` (`lib/done-when.ts`, item page only) wraps the first `Done when` marker in document order (a depth-2 heading with text `Done when`, or a paragraph led by bold `Done when:`) and everything after it, up to the end of the document, in a `section` styled as the acceptance-criteria surface. Only root-level blocks are markers: one inside a list, blockquote, footnote or code never matches; without a marker the section reads `No acceptance criteria stated` (D-85). |
 | `routes/runs.$id.tsx` | Run detail: header, workflow graph (latest node status, `×n` = number of node runs of that node, amber `awaiting decision` on a node with an open gate), trace, gates, live activity. |
 | `routes/gates.tsx` | Open and recently closed gates with selectable approve/reject commands. A `plan` gate's recommendation renders as scrollable markdown. |
 
 ## 8. Decision log
+
+Decision-log entries are named after the work item that makes them: `D-<item id>`, or `D-<item id>a`, `D-<item id>b` when one item makes several. Existing entries D-01…D-63 keep their numbers.
 
 ### D-01 Build, don't adopt Archon
 - Context: Archon has DAG workflows, SQLite, worktrees, GitHub flow.
@@ -413,7 +418,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 ### D-26 Plain integer item IDs
 - Context: JIRA-style keys, integers, or ULIDs?
 - Decision: Plain integers, no prefix.
-- Consequences: Branches are `factory/<id>-<attempt>`, PR titles `#<id> <title>`.
+- Consequences: Branches are `factory/<id>-<attempt>`, PR titles `#<id> <title>`. Amended by D-63: projects add a `KEY-n` label beside the id.
 
 ### D-27 Explicit start, bounded parallelism
 - Context: When does a ready item start, and how many run at once?
@@ -500,7 +505,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 
 ### D-44 Executor and reviewer keep this doc in sync
 - Context: The executor changed prompt behavior described here without updating the doc, which cost a review round (#52, gate 8).
-- Decision: `prompts/executor.md` requires a change that alters behavior, interfaces, data model, or decisions in this doc to update the relevant section in the same change, plus a D-NN entry for any design decision. `prompts/reviewer.md` flags changes that make this doc inaccurate.
+- Decision: `prompts/executor.md` requires a change that alters behavior, interfaces, data model, or decisions in this doc to update the relevant section in the same change, plus a decision-log entry named `D-<item id>` for any design decision. `prompts/reviewer.md` flags changes that make this doc inaccurate.
 - Consequences: The doc is checked by prompt rule, not by a tool; a reviewer can miss drift.
 
 ### D-45 Daemon reaches GitHub over HTTPS with the gh token
@@ -591,10 +596,20 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 - Decision: `type` and `status` are array search params (a legacy `?status=ready` still parses as `['ready']`); `parents` (default on) keeps ancestors of matches visible, muted; `sort` (`id`|`opened`|`closed`|`updated`, default `id`) and `dir` order siblings at every depth. Opened is `created_at`; Closed is `closed_at` from `GET /api/items`, null last. With `parents` off, a match whose parent is hidden attaches to its nearest shown ancestor, else the root.
 - Consequences: Filtering and sorting are client-side over the full list; server-side filtering is out of scope.
 
-### D-63 Item body is one Markdown document with a wrapped acceptance-criteria section
+### D-63 Project keys are per-project labels (amends D-26)
+- Context: Items from different efforts share one integer sequence, so a number says nothing about what it belongs to. JIRA-style keys were rejected in D-26 as the identity.
+- Decision: `projects(key, name, description, last_seq)` (migration v5) and `work_items.project_key`/`project_seq`. `KEY-n` is a label only: `project_seq` is the project's `last_seq` + 1, bumped in the creating transaction, so keys are never reused (after `FAC-1` moves out of an otherwise empty project the next item is `FAC-2`; a `COALESCE(MAX(project_seq), 0) + 1` rule, as first specified, would reissue `FAC-1` and was dropped); a child without a project inherits its parent's; moving an item assigns the next seq in the target project; null clears both. Keys match `^[A-Z][A-Z0-9]{1,9}$`, checked in app code.
+- Consequences: Ids, API paths, branches (`factory/<id>-<attempt>`) and PR titles (`#<id> <title>`) are unchanged. `factory status` and `show` print `KEY-n` beside `#id`. A project's labels can have gaps where items moved away. Renaming or deleting projects, UI and JIRA sync are out of scope.
+
+### D-85 Item body is one Markdown document with a wrapped acceptance-criteria section
 - Context: Splitting the body into two Markdown strings broke anything that resolves across the split (reference link definitions with their escapes, GFM footnotes, duplicate footnote anchors), and a regex split matched inside fenced code.
 - Decision: The item page renders `item.body` as one document. `remarkDoneWhen` (`ui/src/lib/done-when.ts`, passed only by the item page) finds the first root-level marker: a depth-2 heading whose text is `Done when` (any case), or a paragraph whose first child is bold text `Done when:`. It wraps that block and every later root-level block in a `section` on the `surface` token (distinct from the sunken canvas). Nested blocks (lists, quotes, footnote definitions) and code are never markers. With no marker it appends a section saying `No acceptance criteria stated`.
 - Consequences: One parse, so definitions, escapes and footnotes behave exactly as in an unsplit body, and footnote anchors stay unique. The description and criteria are not separate Surfaces. A marker nested in a list or blockquote is ordinary description text. The plugin has no dependencies beyond the `react-markdown` pipeline; its test renders with `react-markdown` and runs in `build:ui` (`npm --prefix ui test`).
+
+### D-101 Decision ids name their work item
+- Context: Parallel items branched from the same `main` and each picked the next number, so every decision log merge after the first conflicted in this doc and needed a renumber.
+- Decision: New entries are `D-<item id>` (`D-<item id>a`, `D-<item id>b` for several); `prompts/executor.md` renders the item's own id. Existing D-01…D-63 are unchanged.
+- Consequences: Every open item's id is above 63, so new ids cannot collide with existing entries, and no entry needs renumbering. Parallel branches can still conflict where they append entries. No tool or lint enforces the scheme.
 
 ## 9. Open risks and v1 backlog
 

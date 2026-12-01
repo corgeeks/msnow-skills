@@ -1,4 +1,4 @@
-// Remark plugin for the item page (D-63): the acceptance criteria are everything from the first `Done when` marker on.
+// Remark plugin for the item page (D-85): the acceptance criteria are everything from the first `Done when` marker on.
 // The body stays one document, so reference definitions, escapes and footnotes resolve as they would unsplit.
 
 type Node = { type: string; depth?: number; value?: string; children?: Node[]; data?: Record<string, unknown> };

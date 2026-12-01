@@ -90,6 +90,17 @@ test('batch is idempotent; cycle → 409 cycle; unknown dep → 404', async (t) 
   assert.equal((await call('POST', `/api/items/${r1.json.ids.p}/deps`, { depends_on: 999 })).status, 404);
 });
 
+test('batch: a __proto__ ref is an ordinary ref, never a 500', async (t) => {
+  const { call } = await setup(t);
+  const items = [{ ref: '__proto__', title: 'p', source_ref: 's:proto' }, { ref: 'c', title: 'c', parent_ref: '__proto__' }];
+  const r1 = await call('POST', '/api/items/batch', { items });
+  assert.equal(r1.status, 200);
+  assert.ok(Object.hasOwn(r1.json.ids, '__proto__'));
+  assert.equal((await call('GET', `/api/items/${r1.json.ids.c}`)).json.item.parent_id, r1.json.ids['__proto__']);
+  const r2 = await call('POST', '/api/items/batch', { items: [items[0]] });
+  assert.deepEqual([r2.json.ids['__proto__'], r2.json.skipped], [r1.json.ids['__proto__'], ['__proto__']]);
+});
+
 test('DELETE dep removes the edge; missing edge → 404', async (t) => {
   const { call } = await setup(t);
   const a = await call('POST', '/api/items', { title: 'a' });
@@ -229,4 +240,30 @@ test('mutation guard: cross-origin 403, non-JSON 415, same-origin and Origin-les
   assert.equal((await post({ 'content-type': 'application/json; charset=utf-8' })).status, 200);
   assert.equal((await post(json)).status, 200);
   assert.equal(store.listItems({}).length, 4);
+});
+
+test('projects: create, list with counts, 400 bad key, 409 duplicate; items carry project_key/seq', async (t) => {
+  const { call } = await setup(t);
+  for (const key of ['fac', 'F', 'FACTORY1234', '1AB', 'F-A', 42]) {
+    const r = await call('POST', '/api/projects', { key, name: 'n' });
+    assert.deepEqual([r.status, r.json.error.code], [400, 'bad_request'], String(key));
+  }
+  assert.equal((await call('POST', '/api/projects', { key: 'FAC' })).status, 400);
+  const p = await call('POST', '/api/projects', { key: 'FAC', name: 'Factory', description: 'd' });
+  assert.deepEqual([p.status, p.json.key, p.json.description], [200, 'FAC', 'd']);
+  const dup = await call('POST', '/api/projects', { key: 'FAC', name: 'again' });
+  assert.deepEqual([dup.status, dup.json.error.code], [409, 'conflict']);
+  assert.equal((await call('POST', '/api/projects', { key: 'WEB2', name: 'Web' })).status, 200);
+
+  const a = await call('POST', '/api/items', { title: 'a', project_key: 'FAC', status: 'ready' });
+  assert.deepEqual([a.json.project_key, a.json.project_seq], ['FAC', 1]);
+  const b = await call('POST', '/api/items/batch', { items: [{ ref: 'x', title: 'x', project_key: 'FAC' }] });
+  assert.equal((await call('GET', `/api/items/${b.json.ids.x}`)).json.item.project_seq, 2);
+  assert.equal((await call('POST', '/api/items', { title: 'u', project_key: 'NOPE' })).status, 404);
+  assert.equal((await call('POST', '/api/items', { title: 'u', project_key: 7 })).status, 400);
+  const moved = await call('PATCH', `/api/items/${a.json.id}`, { project_key: 'WEB2' });
+  assert.deepEqual([moved.json.project_key, moved.json.project_seq], ['WEB2', 1]);
+  assert.deepEqual((await call('GET', '/api/projects')).json.map((x: any) => [x.key, x.counts]),
+    [['FAC', { draft: 1 }], ['WEB2', { ready: 1 }]]);
+  assert.ok((await call('GET', '/api/events')).json.some((e: any) => e.type === 'project.created' && e.data.key === 'FAC'));
 });
