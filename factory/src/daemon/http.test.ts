@@ -90,6 +90,17 @@ test('batch is idempotent; cycle → 409 cycle; unknown dep → 404', async (t) 
   assert.equal((await call('POST', `/api/items/${r1.json.ids.p}/deps`, { depends_on: 999 })).status, 404);
 });
 
+test('batch: a __proto__ ref is an ordinary ref, never a 500', async (t) => {
+  const { call } = await setup(t);
+  const items = [{ ref: '__proto__', title: 'p', source_ref: 's:proto' }, { ref: 'c', title: 'c', parent_ref: '__proto__' }];
+  const r1 = await call('POST', '/api/items/batch', { items });
+  assert.equal(r1.status, 200);
+  assert.ok(Object.hasOwn(r1.json.ids, '__proto__'));
+  assert.equal((await call('GET', `/api/items/${r1.json.ids.c}`)).json.item.parent_id, r1.json.ids['__proto__']);
+  const r2 = await call('POST', '/api/items/batch', { items: [items[0]] });
+  assert.deepEqual([r2.json.ids['__proto__'], r2.json.skipped], [r1.json.ids['__proto__'], ['__proto__']]);
+});
+
 test('DELETE dep removes the edge; missing edge → 404', async (t) => {
   const { call } = await setup(t);
   const a = await call('POST', '/api/items', { title: 'a' });
@@ -117,6 +128,17 @@ test('runs and gates; deciding twice → 409', async (t) => {
   assert.deepEqual([again.status, again.json.error.code], [409, 'conflict']);
   assert.equal((await call('GET', '/api/gates?open=1')).json.length, 0);
   assert.ok((await call('GET', '/api/events?after=0&limit=2')).json.length === 2);
+});
+
+test('GET /api/items/:id/brief is markdown; unknown item → 404 json', async (t) => {
+  const { base, call, store } = await setup(t);
+  const item = store.createItem({ title: 'briefed', body: 'BODY' });
+  const res = await fetch(`${base}/api/items/${item.id}/brief`);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'text/markdown; charset=utf-8');
+  assert.match(await res.text(), /^# Brief: #\d+ briefed\n[\s\S]*BODY/);
+  const missing = await call('GET', '/api/items/999/brief');
+  assert.deepEqual([missing.status, missing.json.error.code], [404, 'not_found']);
 });
 
 test('override is a 400 on a cost gate and on a plan gate', async (t) => {

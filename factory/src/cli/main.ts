@@ -14,6 +14,7 @@ commands:
   daemon [--port n]                       run the daemon in the foreground
   status [--json]                         counts, active items, open gates, waiting items
   show <id> [--json]                      item detail with runs and gates
+  brief <id>                              markdown brief: item, children, runs, gates, latest plan proposal, last retro
   add --title T [--type task] [--parent id] [--project KEY] [--body B] [--spec path]
       [--tier heavy|standard|light] [--template change|plan] [--test-cmd c] [--depends-on 1,2] [--ready]
   project add KEY --name N [--description D]
@@ -39,6 +40,7 @@ const COMMANDS: Record<string, Opts> = {
   daemon: {},
   status: { json: { type: 'boolean' } },
   show: { json: { type: 'boolean' } },
+  brief: {},
   add: {
     title: { type: 'string' }, type: { type: 'string' }, parent: { type: 'string' }, body: { type: 'string' },
     spec: { type: 'string' }, tier: { type: 'string' }, template: { type: 'string' }, 'test-cmd': { type: 'string' },
@@ -108,6 +110,11 @@ export async function main(argv: string[]): Promise<number> {
             if (g.pr_url) out(`    pr: ${g.pr_url}`);
           }
         }
+        return 0;
+      }
+      case 'brief': {
+        const md = await api.text(`/api/items/${int(one('id'), 'id')}/brief`);
+        process.stdout.write(md.endsWith('\n') ? md : md + '\n');
         return 0;
       }
       case 'add': {

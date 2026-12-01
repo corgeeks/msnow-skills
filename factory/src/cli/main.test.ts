@@ -143,6 +143,15 @@ test('status --json and show --json keys; show 999', async () => {
   assert.match(stderr, /^not_found:/);
 });
 
+test('brief prints the item brief; bad id exits 1 or 64', async () => {
+  const id = await add('--title', 'briefable', '--body', 'BRIEF BODY');
+  assert.equal(await run('brief', String(id)), 0, stderr);
+  assert.match(stdout, new RegExp(`^# Brief: #${id} briefable\\n[\\s\\S]*BRIEF BODY\\n$`));
+  assert.equal(await run('brief', '999'), 1);
+  assert.match(stderr, /^not_found:/);
+  assert.equal(await run('brief'), 64);
+});
+
 test('unreachable daemon exits 2', async () => {
   const s = http.createServer();
   await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
@@ -192,4 +201,7 @@ test('project add, projects, add --project; show prints KEY-n', async () => {
   assert.equal(await run('show', String(a)), 0, stderr);
   assert.match(stdout, new RegExp(`^#${a} CLI-1 task PA \\[draft\\]$`, 'm'));
   assert.match(stdout, new RegExp(`^ {2}#${kid} CLI-2 PK \\[draft\\]$`, 'm'));
+  store.transitionItem(kid, 'draft', 'active');
+  assert.equal(await run('status'), 0, stderr);
+  assert.match(stdout, new RegExp(`^ {2}#${kid} CLI-2 PK run -$`, 'm'));
 });

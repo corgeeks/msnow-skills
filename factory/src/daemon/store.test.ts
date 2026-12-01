@@ -64,6 +64,21 @@ test('dispatchableItems: queued, deps done, priority order', () => {
   assert.equal(store.getItemDetail(blocked.id).deps[0].id, dep.id);
 });
 
+test('listItems closed_at is the persisted column: a same-status PATCH keeps it, so the Closed order is stable', () => {
+  const { store, db } = setup();
+  const a = store.createItem({ title: 'a', status: 'queued' });
+  const b = store.createItem({ title: 'b', status: 'queued' });
+  store.transitionItem(a.id, 'queued', 'done');
+  store.transitionItem(b.id, 'queued', 'done');
+  db.prepare(`UPDATE work_items SET closed_at = '2020-01-01T00:00:00.000Z' WHERE id = ?`).run(a.id);
+  const order = () => store.listItems().filter((i) => i.closed_at).toSorted((x, y) => x.closed_at!.localeCompare(y.closed_at!)).map((i) => i.id);
+  assert.deepEqual(order(), [a.id, b.id]);
+  store.transitionItem(a.id, 'done', 'done');
+  store.updateItem(a.id, { body: 'edited' });
+  assert.equal(store.listItems().find((i) => i.id === a.id)!.closed_at, '2020-01-01T00:00:00.000Z');
+  assert.deepEqual(order(), [a.id, b.id]);
+});
+
 test('createItemsBatch resolves refs, is idempotent, and rolls back on cycle', () => {
   const { store, seen } = setup();
   const batch = [
@@ -217,7 +232,7 @@ test('project_seq is 1-based per project; children and batch items inherit; a mo
   assert.deepEqual(store.listProjects().map((p) => [p.key, p.counts]), [['FAC', { draft: 5 }], ['WEB', { draft: 3 }]]);
 });
 
-test('a label is never reissued: moving the only item away keeps the project counter', () => {
+test('keys are never reused: after FAC-1 moves out of an otherwise empty project, the next item is FAC-2', () => {
   const { store } = setup();
   store.createProject({ key: 'FAC', name: 'Factory' });
   store.createProject({ key: 'WEB', name: 'Web' });
@@ -262,4 +277,18 @@ test('batch: a deep child-first chain inherits the root project without recursio
   const r = store.createItemsBatch(items);
   assert.equal(store.getItem(r.ids.r0).project_key, 'FAC');
   assert.equal(store.listProjects()[0].counts.draft, n);
+});
+
+test('batch: refs like __proto__ and toString are ordinary refs', () => {
+  const { store } = setup();
+  const r = store.createItemsBatch([
+    { ref: 'kid', title: 'kid', parent_ref: '__proto__', depends_on_refs: ['toString'] },
+    { ref: '__proto__', title: 'p' },
+    { ref: 'toString', title: 't' },
+  ]);
+  assert.ok(Object.hasOwn(r.ids, '__proto__') && Object.hasOwn(r.ids, 'toString'));
+  assert.equal(store.getItem(r.ids.kid).parent_id, r.ids['__proto__']);
+  assert.deepEqual(store.getDeps(r.ids.kid).map((i) => i.id), [r.ids.toString]);
+  assert.throws(() => store.createItemsBatch([{ ref: 'x', title: 'x', parent_ref: 'constructor' }]), NotFoundError);
+  assert.throws(() => store.createItemsBatch([{ ref: '__proto__', title: 'a' }, { ref: '__proto__', title: 'b' }]), ConflictError);
 });

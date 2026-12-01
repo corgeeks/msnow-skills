@@ -105,7 +105,7 @@ export function createStore(db: DatabaseSync, bus: Bus) {
     db.prepare(`INSERT OR IGNORE INTO item_deps (item_id, depends_on_id) VALUES (?, ?)`).run(itemId, dependsOnId);
   }
 
-  /** Next label number in a project: bumps `projects.last_seq`, so a label is never reissued. Unknown project → NotFoundError. */
+  /** Next label number in a project: bumps `projects.last_seq`, so keys are never reused (FAC-1 moved away → next is FAC-2). Unknown project → NotFoundError. */
   function nextSeq(key: string): number {
     return must(one<{ last_seq: number }>(`UPDATE projects SET last_seq = last_seq + 1 WHERE key = ? RETURNING last_seq`, key), `project ${key}`).last_seq;
   }
@@ -156,7 +156,8 @@ export function createStore(db: DatabaseSync, bus: Bus) {
      */
     createItemsBatch(items: BatchItem[], parentId: number | null = null): BatchResult {
       return mutate(() => {
-        const res: BatchResult = { ids: {}, created: [], skipped: [] };
+        // Prototype-free: a ref like '__proto__' or 'toString' is an ordinary own key here.
+        const res: BatchResult = { ids: Object.create(null) as Record<string, number>, created: [], skipped: [] };
         const byRef = new Map<string, BatchItem>();
         const firstBySource = new Map<string, string>();
         const alias = new Map<string, string>(); // ref → earlier ref with the same new source_ref
@@ -197,7 +198,7 @@ export function createStore(db: DatabaseSync, bus: Bus) {
           res.ids[b.ref] = insertItem({ ...b, parent_id: parentId, project_key: keyOf(b.ref) });
           res.created.push(b.ref);
         }
-        const resolve = (ref: string) => must(res.ids[ref], `batch ref '${ref}'`);
+        const resolve = (ref: string) => must(Object.hasOwn(res.ids, ref) ? res.ids[ref] : undefined, `batch ref '${ref}'`);
         for (const ref of res.created) {
           const b = byRef.get(ref)!;
           if (b.parent_ref !== undefined) {

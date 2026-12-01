@@ -17,6 +17,15 @@ This item is part of a larger plan. Each ancestor's body is context; plan only t
 
 {{human_notes}}
 {{/human_notes}}
+{{#previous_proposal}}
+## Previous proposal (attempt {{previous_attempt}})
+
+Gate decision: {{previous_decision}}
+
+Revise this proposal in light of the decision and notes instead of starting over; keep what the human did not object to.
+
+{{previous_proposal}}
+{{/previous_proposal}}
 ## Task
 
 1. Read {{#architecture_doc}}{{architecture_doc}}, then {{/architecture_doc}}the code this item touches. Ground the plan in what exists.

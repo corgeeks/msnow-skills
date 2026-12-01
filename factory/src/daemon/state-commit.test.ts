@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -13,14 +13,14 @@ import { createStateCommitter } from './state-commit.ts';
 import { createStore } from './store.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
 
-function setup() {
+function setup(enabled = true) {
   const r = makeRepos();
   git(r.root, ['worktree', 'add', '--detach', r.mainWorktree, 'origin/main']);
   const db = openDb(join(r.dir, 'live', 'factory.db'));
   const bus = createBus();
   const store = createStore(db, bus);
   const queue = createQueue();
-  const committer = createStateCommitter({ db, bus, queue, mainWorktree: r.mainWorktree, prefix: 'factory: state', debounceSec: 0.05 });
+  const committer = createStateCommitter({ db, bus, queue, mainWorktree: r.mainWorktree, prefix: 'factory: state', debounceSec: 0.05, enabled });
   const subjects = () => git(r.origin, ['log', '--format=%s', 'main']).split('\n');
   // Timer fires at 50 ms; the queued job is synchronous, so draining the queue afterwards waits for it.
   const settle = async () => { await sleep(200); await queue.run(() => {}); };
@@ -141,4 +141,16 @@ test('stop() ignores later milestones', async () => {
   s.store.createRun({ item_id: 1, template: 't' });
   await s.settle();
   assert.equal(s.subjects().length, before);
+});
+
+test('commitState false: milestones and flushes commit and push nothing, and write no DB in .factory/main', async () => {
+  using s = setup(false);
+  const before = s.subjects();
+  s.store.createItem({ title: 'x' });
+  s.store.createRun({ item_id: 1, template: 't' }); // milestone
+  await s.settle();
+  await s.committer.flush('merged #1'); // merge flush
+  await s.committer.flush('shutdown');
+  assert.deepEqual(s.subjects(), before);
+  assert.equal(existsSync(join(s.mainWorktree, '.factory', 'factory.db')), false);
 });
