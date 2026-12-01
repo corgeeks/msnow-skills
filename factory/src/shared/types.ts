@@ -68,7 +68,7 @@ export interface Config {
   };
   caps: { sessionMinutes: number; sessionCostUsd: number; itemCostUsd: Record<Tier, number> };
   loop: { maxBuildAttempts: number; maxReviewRounds: number; maxParallel: number };
-  git: { stateCommitPrefix: string; stateCommitDebounceSec: number };
+  git: { stateCommitPrefix: string; stateCommitDebounceSec: number; commitState: boolean };
   defaultTestCmd: string;
   /** Repo-relative path of the architecture doc the prompts point agents at; null omits those references. */
   architectureDoc: string | null;
