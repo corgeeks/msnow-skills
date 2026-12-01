@@ -9,7 +9,7 @@ import { runSession, type SessionOptions } from './omp.ts';
 import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
 import { INTERRUPTED, nextStep, RESTART_HINT, REVERTED, runChange, type ChangeContext } from './template-change.ts';
-import type { StepInput } from './run-kit.ts';
+import { costGateSpend, type StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { testText } from './retro.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
@@ -19,6 +19,8 @@ import type { Activity, Gate, NodeRun, Run } from '../shared/types.ts';
 // ── nextStep table ──
 
 const config = { ...structuredClone(DEFAULT_CONFIG), defaultTestCmd: 'true' };
+/** Caps with only the standard (null-tier) item cap overridden. */
+const capOf = (standard: number) => ({ ...config.caps, itemCostUsd: { ...config.caps.itemCostUsd, standard } });
 const baseRun = { id: 1, item_id: 1, status: 'running' } as Run;
 let seq = 0;
 const nr = (node: string, iteration: number, status: NodeRun['status'], output: string | null = null): NodeRun =>
@@ -27,7 +29,7 @@ const gate = (node: string, kind: string, decision: Gate['decision'] = null, not
   ({ id: ++seq, run_id: 1, node, kind, question: 'q', decision, note, closed_at: decision ? 'x' : null }) as Gate;
 const verdict = (v: string) => JSON.stringify({ pre_sha: 'a', verdict: v, findings: [] });
 const step = (nodeRuns: NodeRun[], gates: Gate[] = [], o: Partial<StepInput> = {}) =>
-  nextStep({ run: baseRun, nodeRuns, gates, retro: false, config, itemCost: 0, costApprovals: 0, ...o });
+  nextStep({ run: baseRun, nodeRuns, gates, retro: false, config, itemCost: 0, tier: null, approvedSpend: 0, ...o });
 const kind = (s: ReturnType<typeof nextStep>) => ({ ...s, row: undefined });
 const ok = (i: number) => [nr('build', i, 'completed'), nr('test', i, 'completed')];
 const failedTests = (from: number, to: number) =>
@@ -87,17 +89,46 @@ test('nextStep: build budget, failure gates, review rounds', () => {
   assert.deepEqual(step(mixed), { kind: 'build', iteration: 4 });
 });
 
-test('nextStep: item spend at the cap opens a cost gate before a build or review; approvals raise the cap without raising attempt budgets', () => {
-  const cap = config.caps.itemCostUsd;
+test('nextStep: item spend at the tier cap opens a cost gate before a build or review; approvals raise the cap without raising attempt budgets', () => {
+  const cap = config.caps.itemCostUsd.standard; // null tier → standard
   assert.deepEqual(step([], [], { itemCost: cap }), { kind: 'open_cost_gate', node: 'build', spent: cap, cap });
   assert.deepEqual(step(ok(1), [], { itemCost: cap }), { kind: 'open_cost_gate', node: 'review', spent: cap, cap });
   assert.equal(step([], [], { itemCost: cap - 0.01 }).kind, 'build');
   assert.equal(step([...ok(1), nr('review', 1, 'completed', verdict('approve'))], [], { itemCost: 99 }).kind, 'pr'); // no session to start
-  assert.equal(step([], [], { itemCost: cap, costApprovals: 1 }).kind, 'build');
-  assert.equal(step([], [], { itemCost: 2 * cap, costApprovals: 1 }).kind, 'open_cost_gate');
+  assert.equal(step([], [], { itemCost: cap, approvedSpend: cap }).kind, 'build');
+  assert.equal(step([], [], { itemCost: 2 * cap, approvedSpend: cap }).kind, 'open_cost_gate');
   const costGate = (decision: Gate['decision']) => ({ ...gate('build', 'failure', decision), question: `Item #1 has spent $2 (cap $2). Continue?` });
   assert.deepEqual(step(failedTests(1, 3), [costGate('approve')]), { kind: 'open_failure_gate', node: 'test', count: 3 });
   assert.deepEqual(step(ok(1), [costGate('reject')], { itemCost: cap }), { kind: 'failure_reject' });
+});
+
+test('nextStep: the cap is per tier', () => {
+  const { heavy, standard, light } = config.caps.itemCostUsd;
+  assert.ok(heavy > standard && standard > light);
+  for (const [tier, cap] of [['heavy', heavy], ['standard', standard], ['light', light], [null, standard]] as const) {
+    assert.equal(step([], [], { tier, itemCost: cap - 0.01 }).kind, 'build', `${tier} below`);
+    assert.deepEqual(step([], [], { tier, itemCost: cap }), { kind: 'open_cost_gate', node: 'build', spent: cap, cap }, `${tier} at`);
+  }
+});
+
+test('nextStep: approving a cost gate lets exactly the next session run, even when spend is already past twice the cap', () => {
+  const cfg = { ...config, caps: { ...config.caps, itemCostUsd: { ...config.caps.itemCostUsd, heavy: 2 } } };
+  // #68: one heavy session cost $4.0009 against a $2 cap.
+  const atGate = { ...gate('build', 'failure', 'approve'), question: 'Item #1 has spent $4.0009 (cap $2). Continue?' };
+  const o = { config: cfg, tier: 'heavy' as const, approvedSpend: costGateSpend(atGate) };
+  assert.deepEqual(step(ok(1), [], { config: cfg, tier: 'heavy', itemCost: 4.0009 }), { kind: 'open_cost_gate', node: 'review', spent: 4.0009, cap: 2 });
+  assert.equal(step(ok(1), [atGate], { ...o, itemCost: 4.0009 }).kind, 'review'); // no immediate second gate
+  assert.equal(step(ok(1), [atGate], { ...o, itemCost: 6.0008 }).kind, 'review'); // under spend + cap
+  assert.deepEqual(step(ok(1), [atGate], { ...o, itemCost: 6.0009 }), { kind: 'open_cost_gate', node: 'review', spent: 6.0009, cap: 6.0009 }); // the next session was paid for
+});
+
+test('nextStep: an accepted sub-micro-dollar cap still lets the next session run after approval', () => {
+  const cfg = { ...config, caps: { ...config.caps, itemCostUsd: { ...config.caps.itemCostUsd, heavy: 1e-7 } } };
+  const atGate = { ...gate('build', 'failure', 'approve'), question: 'Item #1 has spent $4.0009 (cap $0.000001). Continue?' };
+  const o = { config: cfg, tier: 'heavy' as const, itemCost: 4.0009 };
+  assert.equal(step(ok(1), [], o).kind, 'open_cost_gate');
+  assert.equal(step(ok(1), [atGate], { ...o, approvedSpend: costGateSpend(atGate) }).kind, 'review');
+  assert.equal(step(ok(1), [atGate], { ...o, itemCost: 4.000901, approvedSpend: costGateSpend(atGate) }).kind, 'open_cost_gate');
 });
 
 test('nextStep: an overridden failure gate goes to pr at the latest test\'s SHA', () => {
@@ -472,7 +503,7 @@ test('item cost cap opens a failure gate before the next session; approving lets
     ? ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p factory && echo ${n} > factory/f${n}.txt`]
     : ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${n === 1 ? changes : approve}`];
   const f = setup(t, { script });
-  f.ctx.config = { ...config, caps: { ...config.caps, itemCostUsd: 0.015 } };
+  f.ctx.config = { ...config, caps: capOf(0.015) };
   await runChange(f.ctx);
 
   // build 1 and review 1 cost $0.01 each; the cap is crossed before build 2.
@@ -484,14 +515,7 @@ test('item cost cap opens a failure gate before the next session; approving lets
   assert.equal(f.store.getItem(f.item.id).status, 'blocked');
   assert.equal(f.store.getRun(f.runId).status, 'paused');
 
-  f.decide('approve'); // cap is now 0.03: build 2 runs, then spend reaches it before review 2
-  await runChange(f.ctx);
-  assert.deepEqual(f.prompts.map((p) => p.role), ['build', 'review', 'build']);
-  assert.equal(f.store.getItem(f.item.id).status, 'blocked');
-  const [g2] = f.store.listGates({ run_id: f.runId, open: true });
-  assert.equal(g2.question, `Item #${f.item.id} has spent $0.03 (cap $0.03). Continue?`);
-
-  f.decide('approve');
+  f.decide('approve'); // cap is now 0.02 + 0.015 = 0.035: build 2 and review 2 both run
   await runChange(f.ctx);
   assert.deepEqual(f.prompts.map((p) => p.role), ['build', 'review', 'build', 'review']);
   assert.equal(f.store.getItem(f.item.id).status, 'active');
@@ -501,17 +525,17 @@ test('item cost cap opens a failure gate before the next session; approving lets
 test('nextStep: spend is compared in micro-dollars, so float drift cannot miss the cap', () => {
   const tenCents = Array.from({ length: 10 }, () => 0.01).reduce((a, b) => a + b);
   assert.notEqual(tenCents, 0.1);
-  const cfg = { ...config, caps: { ...config.caps, itemCostUsd: 0.1 } };
+  const cfg = { ...config, caps: capOf(0.1) };
   assert.equal(step([], [], { config: cfg, itemCost: tenCents }).kind, 'open_cost_gate');
   assert.equal(step([], [], { config: cfg, itemCost: 0.099 }).kind, 'build');
-  const frac = { ...config, caps: { ...config.caps, itemCostUsd: 0.015 } };
+  const frac = { ...config, caps: capOf(0.015) };
   assert.equal(step([], [], { config: frac, itemCost: 0.014 }).kind, 'build');
   assert.equal(step([], [], { config: frac, itemCost: 0.015 }).kind, 'open_cost_gate');
 });
 
 test('recovery cost gate recommends the last completed review findings, not an interrupted row', async (t) => {
   const f = setup(t);
-  f.ctx.config = { ...config, caps: { ...config.caps, itemCostUsd: 0.01 } };
+  f.ctx.config = { ...config, caps: capOf(0.01) };
   const out = JSON.stringify({ verdict: 'changes', findings: [{ severity: 'blocking', text: 'fix it' }] });
   const done = f.store.createNodeRun({ run_id: f.runId, node: 'review', iteration: 1 });
   f.store.transitionNodeRun(done.id, 'pending', 'running');
@@ -527,7 +551,7 @@ test('recovery cost gate recommends the last completed review findings, not an i
 
 test('rejecting a cost gate cancels the item even when recovery left an interrupted node', async (t) => {
   const f = setup(t);
-  f.ctx.config = { ...config, caps: { ...config.caps, itemCostUsd: 0.01 } };
+  f.ctx.config = { ...config, caps: capOf(0.01) };
   await runChange(f.ctx);
   assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].question, `Item #${f.item.id} has spent $0.01 (cap $0.01). Continue?`);
   // Restart recovery marks the node that was running when the daemon stopped.
@@ -546,7 +570,7 @@ test('rejecting a cost gate cancels the item even when recovery left an interrup
 
 test('spend reported by a session survives post-session failure and counts toward the next run', async (t) => {
   const f = setup(t);
-  f.ctx.config = { ...config, caps: { ...config.caps, itemCostUsd: 0.01 } };
+  f.ctx.config = { ...config, caps: capOf(0.01) };
   f.ctx.worktrees = { ...worktrees, commitAll: () => { throw new Error('git broke'); } };
   await runChange(f.ctx);
   assert.equal(f.store.getRun(f.runId).status, 'failed');
@@ -574,7 +598,7 @@ test('node spend from a prior run counts toward the item cap: the new run opens 
   const r2 = f.store.createRun({ item_id: f.item.id, template: 'change', attempt: 2 });
   f.store.updateRun(r2.id, { branch: f.wt.branch, worktree: f.wt.path });
   f.store.transitionRun(r2.id, 'pending', 'running');
-  f.ctx = { ...f.ctx, config: { ...config, caps: { ...config.caps, itemCostUsd: 0.015 } }, runId: r2.id };
+  f.ctx = { ...f.ctx, config: { ...config, caps: capOf(0.015) }, runId: r2.id };
   await runChange(f.ctx);
 
   // build 1 runs ($0.01 prior + $0.01 = $0.02 ≥ $0.015), so review 1 is replaced by a cost gate

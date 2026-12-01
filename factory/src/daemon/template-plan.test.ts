@@ -67,10 +67,11 @@ test('nextStep: plan → gate → decision; cost cap; interrupted rows', () => {
   const gate = (id: number, node: string, kind: string, decision: Gate['decision'] = null, question = 'q') =>
     ({ id, node, kind, question, decision, closed_at: decision ? 'x' : null }) as Gate;
   const step = (nodeRuns: NodeRun[], gates: Gate[] = [], itemCost = 0) =>
-    nextStep({ run, nodeRuns, gates, retro: false, config: cfg, itemCost, costApprovals: 0 });
+    nextStep({ run, nodeRuns, gates, retro: false, config: cfg, itemCost, tier: null, approvedSpend: 0 });
   const done = nr(1, 'plan', 'completed', '{}');
   assert.deepEqual(step([]), { kind: 'plan' });
-  assert.deepEqual(step([], [], cfg.caps.itemCostUsd), { kind: 'open_cost_gate', node: 'plan', spent: cfg.caps.itemCostUsd, cap: cfg.caps.itemCostUsd });
+  const cap = cfg.caps.itemCostUsd.standard;
+  assert.deepEqual(step([], [], cap), { kind: 'open_cost_gate', node: 'plan', spent: cap, cap });
   assert.deepEqual(step([done]), { kind: 'open_plan_gate' });
   const pg = nr(2, 'plan_gate', 'running');
   assert.deepEqual(step([done, pg]), { kind: 'open_plan_gate', row: pg });
