@@ -1,18 +1,18 @@
 import type { ActiveRun, ItemSummary, MainHealth } from './api.ts';
 
-export type Kind = 'running' | 'waiting' | 'stalled';
+export type Kind = 'running' | 'waiting' | 'applying' | 'stalled';
 
 /**
  * One rule for the Running page and the sidebar count. Stalled: the item is closed, or the run has neither an open gate nor a running node.
- * Waiting: paused behind an open gate. Running: status `running` with a running node, the same runs the engine counts toward maxParallel.
- * A `paused` run with a running node but no open gate (merge rejection: gate decided, daemon still closing the PR) is none of the three
- * by status, so it falls to stalled for those moments rather than inflating the running count.
+ * Waiting: paused behind an open gate. Applying: paused with no open gate but a running node (merge rejection: gate decided, daemon still
+ * closing the PR); it is neither Running now nor Waiting on you. Running: status `running` with a running node. The engine counts every
+ * `running` run toward maxParallel, so a `running` run that classifies as stalled still occupies a slot.
  */
 export function classify({ run, item, node_runs, gates }: ActiveRun): Kind {
   const live = node_runs.some((n) => n.status === 'running');
   const gated = gates.some((g) => g.closed_at === null);
   if (item.status === 'done' || item.status === 'cancelled' || (!gated && !live)) return 'stalled';
-  if (run.status === 'paused' && gated) return 'waiting';
+  if (run.status === 'paused') return gated ? 'waiting' : 'applying';
   return run.status === 'running' && live ? 'running' : 'stalled';
 }
 

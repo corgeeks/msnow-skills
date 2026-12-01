@@ -23,7 +23,7 @@ function Page() {
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []); // elapsed ticks live
   if (!runs) return error ? <p className="text-destructive">{error.message}</p> : <Skeleton className="h-40 w-full" />;
   const by = (s: Kind) => runs.filter((r) => classify(r) === s);
-  const running = by('running'), waiting = by('waiting'), stalled = by('stalled');
+  const running = by('running'), waiting = by('waiting'), applying = by('applying'), stalled = by('stalled');
   const queued = items?.filter((i) => i.status === 'queued').sort((a, b) => b.priority - a.priority || a.id - b.id); // dispatch order
   const maxParallel = health?.maxParallel;
   return (
@@ -49,6 +49,18 @@ function Page() {
           </Surface>
         ))}
       </RunSection>
+      {applying.length > 0 && (
+        <RunSection name="applying" title="Applying a decision" count={applying.length} empty="">
+          {applying.map((d) => (
+            <Surface key={d.run.id} data-run={d.run.id} title={<RunTitle d={d} />}>
+              <Inline space="200" className="text-sm">
+                <StatusBadge status={d.run.status} />
+                <span className="text-muted-foreground">gate decided; node <span className="text-foreground">{d.node_runs.findLast((n) => n.status === 'running')?.node}</span> is applying it</span>
+              </Inline>
+            </Surface>
+          ))}
+        </RunSection>
+      )}
       <RunSection name="stalled" title="Stalled" count={stalled.length} empty="Nothing stalled">
         {stalled.map((d) => (
           <Surface key={d.run.id} data-run={d.run.id} title={<RunTitle d={d} />}>
