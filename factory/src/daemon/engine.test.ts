@@ -223,6 +223,14 @@ test('red main blocks dispatch; rechecking an already-red SHA emits no duplicate
   assert.deepEqual({ sha: engine.mainHealth()?.sha, status: engine.mainHealth()?.status }, { sha, status: 'red' });
 });
 
+test('the first green check emits main.green once, so a UI showing "unchecked" refetches', async (t) => {
+  const { store, engine, mainEvents } = setup(t);
+  store.createItem({ title: 'a', status: 'queued' });
+  await engine.tick();
+  await engine.tick();
+  assert.deepEqual(mainEvents().map((e) => e.type), ['main.green']);
+});
+
 test('a fix on origin/main resumes dispatch and emits main.green', async (t) => {
   const { store, engine, calls, pushMain, mainEvents } = setup(t);
   pushMain({ BROKEN: 'x' });

@@ -2,6 +2,7 @@ import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { tx } from './db.ts';
 import type { Bus } from './bus.ts';
 import type {
+  ActiveRun,
   BatchItem, BatchResult, EventType, FactoryEvent, Gate, GateDecision, GateWithPr, ItemDetail, ItemStatus,
   ItemSummary, NodeRun, NodeStatus, Project, ProjectSummary, Retro, Run, RunStatus, WorkItem,
 } from '../shared/types.ts';
@@ -133,6 +134,17 @@ export function createStore(db: DatabaseSync, bus: Bus) {
     const item = getItem(id);
     emit('item.created', { item_id: id }, { ...item, depends_on });
     return item;
+  }
+
+  const listNodeRuns = (runId: number) => all<NodeRun>(`SELECT * FROM node_runs WHERE run_id = ? ORDER BY id`, runId);
+
+  /** open=true: open gates only. Otherwise open first, then closed by closed_at desc, max 100. */
+  function listGates(f: { open?: boolean; run_id?: number } = {}): GateWithPr[] {
+    return all<GateWithPr>(
+      `SELECT g.*, r.pr_number, r.pr_url FROM gates g JOIN runs r ON r.id = g.run_id
+       WHERE (?1 IS NULL OR g.run_id = ?1) AND (?2 = 0 OR g.closed_at IS NULL)
+       ORDER BY g.closed_at IS NOT NULL, g.closed_at DESC, g.id LIMIT 100`,
+      f.run_id ?? null, f.open ? 1 : 0);
   }
 
   return {
@@ -322,6 +334,12 @@ export function createStore(db: DatabaseSync, bus: Bus) {
     listRuns(f: { item_id?: number } = {}): Run[] {
       return all<Run>(`SELECT * FROM runs WHERE (?1 IS NULL OR item_id = ?1) ORDER BY id`, f.item_id ?? null);
     },
+    /** Every pending/running/paused run with its nodes, gates and item, oldest first. */
+    listActiveRuns(): ActiveRun[] {
+      return all<Run>(`SELECT * FROM runs WHERE status IN ('pending', 'running', 'paused') ORDER BY id`).map((run) => ({
+        run, node_runs: listNodeRuns(run.id), gates: listGates({ run_id: run.id }), item: getItem(run.item_id),
+      }));
+    },
     updateRun(id: number, p: RunPatch): Run {
       return mutate(() => {
         const changed = patch('runs', id, RUN_COLS, p, false);
@@ -365,7 +383,7 @@ export function createStore(db: DatabaseSync, bus: Bus) {
         return nr;
       });
     },
-    listNodeRuns: (runId: number) => all<NodeRun>(`SELECT * FROM node_runs WHERE run_id = ? ORDER BY id`, runId),
+    listNodeRuns,
 
     // ── gates ──
     getGate,
@@ -389,14 +407,7 @@ export function createStore(db: DatabaseSync, bus: Bus) {
         return gate;
       });
     },
-    /** open=true: open gates only. Otherwise open first, then closed by closed_at desc, max 100. */
-    listGates(f: { open?: boolean; run_id?: number } = {}): GateWithPr[] {
-      return all<GateWithPr>(
-        `SELECT g.*, r.pr_number, r.pr_url FROM gates g JOIN runs r ON r.id = g.run_id
-         WHERE (?1 IS NULL OR g.run_id = ?1) AND (?2 = 0 OR g.closed_at IS NULL)
-         ORDER BY g.closed_at IS NOT NULL, g.closed_at DESC, g.id LIMIT 100`,
-        f.run_id ?? null, f.open ? 1 : 0);
-    },
+    listGates,
 
     /** Every gate of a run, oldest first; uncapped (unlike listGates) so engine decisions and prompts see the full history. */
     listRunGates: (runId: number) => all<Gate>(`SELECT * FROM gates WHERE run_id = ? ORDER BY id`, runId),

@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { Stack, Surface } from '@/components/layout';
 import { StatusBadge } from '@/components/status-badge';
@@ -6,12 +7,11 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { ActivityPanel } from '@/components/runs/activity-panel';
 import { GateCard } from '@/components/runs/gate-card';
 import { Trace } from '@/components/runs/trace';
-import { FlowGraph, type FlowNode } from '@/components/flow/flow-graph';
+import { FlowGraph } from '@/components/flow/flow-graph';
 import { api, ApiError } from '@/lib/api';
 import { useResource } from '@/lib/events';
 import { formatCost, formatDuration, formatTime } from '@/lib/format';
-import { templateGraph } from '@/lib/templates';
-import type { Gate, NodeRun } from '@/lib/api';
+import { templateGraph, workflowNodes } from '@/lib/templates';
 
 export const Route = createFileRoute('/runs/$id')({ component: Page });
 
@@ -30,20 +30,11 @@ function NotFound() {
   );
 }
 
-/** Template graph decorated with each node's latest run, iteration count, and open gate. */
-function workflowNodes(graph: NonNullable<ReturnType<typeof templateGraph>>, nodeRuns: NodeRun[], gates: Gate[]): FlowNode[] {
-  return graph.nodes.map((n) => {
-    const runs = nodeRuns.filter((r) => r.node === n.id);
-    const latest = runs.at(-1);
-    const awaiting = gates.some((g) => g.node === n.id && g.closed_at === null);
-    const sub = [runs.length > 1 ? `×${runs.length}` : '', awaiting ? 'awaiting decision' : ''].filter(Boolean).join(' · ');
-    return { ...n, status: awaiting ? 'awaiting' : latest?.status, sublabel: sub || undefined };
-  });
-}
-
 function RunView({ id }: { id: number }) {
   const { data, error } = useResource(api.run(id), { refetchOn: ['run.updated', 'node.updated', 'gate.opened', 'gate.closed'] });
   const item = useResource(data ? api.item(data.run.item_id) : null, { refetchOn: ['item.updated'] }).data;
+  const loaded = !!data;
+  useEffect(() => { if (loaded) document.getElementById(location.hash.slice(1))?.scrollIntoView(); }, [loaded]); // `/runs/<id>#gate-<gid>` deep link; the cards render after the fetch
   if (error instanceof ApiError && error.status === 404) return <NotFound />;
   if (!data) return error ? <p className="text-destructive">{error.message}</p> : <Skeleton className="h-40 w-full" />;
   const { run, node_runs, gates } = data;

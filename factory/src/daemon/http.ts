@@ -198,6 +198,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
       },
     },
     { method: 'GET', pattern: /^\/api\/runs$/, handler: ({ q }) => store.listRuns({ item_id: intParam(q, 'item') }) },
+    { method: 'GET', pattern: /^\/api\/runs\/active$/, handler: () => store.listActiveRuns() },
     {
       method: 'GET', pattern: /^\/api\/runs\/(\d+)$/, handler: ({ m }) => {
         const run = store.getRun(Number(m[1]));

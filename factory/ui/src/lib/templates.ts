@@ -1,4 +1,5 @@
-import type { Template } from '../../../src/shared/types.ts';
+import type { Gate, NodeRun, Template } from '../../../src/shared/types.ts';
+import type { FlowNode } from '@/components/flow/flow-graph';
 
 export interface TemplateGraph {
   nodes: { id: string; label: string }[];
@@ -26,3 +27,14 @@ export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
 /** `run.template` is a plain string from the API; an unknown one has no graph. */
 export const templateGraph = (t: string): TemplateGraph | undefined =>
   Object.hasOwn(TEMPLATE_GRAPHS, t) ? TEMPLATE_GRAPHS[t as Template] : undefined;
+
+/** Template graph decorated with each node's latest run, iteration count, and open gate. */
+export function workflowNodes(graph: TemplateGraph, nodeRuns: NodeRun[], gates: Gate[]): FlowNode[] {
+  return graph.nodes.map((n) => {
+    const runs = nodeRuns.filter((r) => r.node === n.id);
+    const latest = runs.at(-1);
+    const awaiting = gates.some((g) => g.node === n.id && g.closed_at === null);
+    const sub = [runs.length > 1 ? `×${runs.length}` : '', awaiting ? 'awaiting decision' : ''].filter(Boolean).join(' · ');
+    return { ...n, status: awaiting ? 'awaiting' : latest?.status, sublabel: sub || undefined };
+  });
+}

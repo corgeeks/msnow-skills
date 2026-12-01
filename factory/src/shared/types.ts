@@ -64,6 +64,7 @@ export interface BatchResult { ids: Record<string, number>; created: string[]; s
 export interface ItemSummary extends WorkItem { open_deps: number }   // GET /api/items
 export interface ItemDetail { item: WorkItem; deps: WorkItem[]; dependents: WorkItem[]; children: WorkItem[]; runs: Run[] }
 export interface RunDetail { run: Run; node_runs: NodeRun[]; gates: GateWithPr[] }
+export type ActiveRun = RunDetail & { item: WorkItem }   // GET /api/runs/active: runs in pending|running|paused, by id
 export interface Retro {
   run_id: number; failures: string[]; findings: string[]; rework_count: number;
   cost_usd: number; duration_s: number; notes: string;

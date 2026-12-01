@@ -58,7 +58,7 @@ function DecisionForm({ gate }: { gate: GateWithPr }) {
 export function GateCard({ gate, context }: { gate: GateWithPr; context?: ReactNode }) {
   const label = gate.closed_at === null ? 'open' : gate.decision ?? 'open';
   return (
-    <Card size="sm">
+    <Card size="sm" id={`gate-${gate.id}`}>
       <CardHeader>
         <CardTitle className="flex flex-wrap items-center gap-2">
           <span>Gate #{gate.id}</span>
