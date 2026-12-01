@@ -59,10 +59,10 @@ function Page() {
           Search
           <Input className="w-64" value={search.q ?? ''} placeholder="Title or #id" onChange={(e) => set({ q: e.target.value || undefined })} />
         </label>
-        <label className="flex flex-col gap-1 text-sm">
-          Sort by
+        <Stack space="050" className="text-sm">
+          <label htmlFor="sort-key">Sort by</label>
           <Inline space="050">
-            <select className={selectCls} value={search.sort ?? 'id'} onChange={(e) => set({ sort: e.target.value === 'id' ? undefined : (e.target.value as SortKey) })}>
+            <select id="sort-key" className={selectCls} value={search.sort ?? 'id'} onChange={(e) => set({ sort: e.target.value === 'id' ? undefined : (e.target.value as SortKey) })}>
               {SORT_KEYS.map((k) => <option key={k} value={k}>{k}</option>)}
             </select>
             <select aria-label="Sort direction" className={selectCls} value={search.dir ?? 'asc'} onChange={(e) => set({ dir: e.target.value === 'desc' ? 'desc' : undefined })}>
@@ -70,7 +70,7 @@ function Page() {
               <option value="desc">desc</option>
             </select>
           </Inline>
-        </label>
+        </Stack>
         <label className="flex h-8 items-center gap-2 text-sm">
           <Switch checked={search.parents !== false} onCheckedChange={(on) => set({ parents: on ? undefined : false })} />
           Show parents

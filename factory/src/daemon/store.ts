@@ -26,6 +26,7 @@ export type NodeRunPatch = Partial<Pick<NodeRun, 'model' | 'session_file' | 'cos
 export interface NewGate { run_id: number; node: string; kind: string; question: string; recommendation?: string | null }
 
 const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
+const CLOSED: Record<ItemStatus, boolean> = { draft: false, ready: false, queued: false, active: false, blocked: false, done: true, cancelled: true };
 const ITEM_COLS = ['type', 'title', 'body', 'spec_path', 'tier', 'test_cmd', 'priority', 'template'] as const;
 const RUN_COLS = ['branch', 'worktree', 'pr_number', 'pr_url', 'head_sha', 'cost_usd', 'started_at', 'ended_at'] as const;
 const NODE_COLS = ['model', 'session_file', 'cost_usd', 'output', 'started_at', 'ended_at'] as const;
@@ -105,8 +106,8 @@ export function createStore(db: DatabaseSync, bus: Bus) {
 
   function insertItem(i: NewItem): number {
     const row = one<{ id: number }>(
-      `INSERT INTO work_items (parent_id, type, title, body, spec_path, tier, test_cmd, priority, template, status, source_ref)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      `INSERT INTO work_items (parent_id, type, title, body, spec_path, tier, test_cmd, priority, template, status, source_ref, closed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${i.status === 'done' || i.status === 'cancelled' ? NOW : 'NULL'}) RETURNING id`,
       i.parent_id ?? null, i.type ?? 'task', i.title, i.body ?? '', i.spec_path ?? null, i.tier ?? null,
       i.test_cmd ?? null, i.priority ?? 0, i.template ?? 'change', i.status ?? 'draft', i.source_ref ?? null)!;
     return row.id;
@@ -169,10 +170,7 @@ export function createStore(db: DatabaseSync, bus: Bus) {
     listItems(f: { status?: ItemStatus; parent_id?: number; type?: string } = {}): ItemSummary[] {
       return all<ItemSummary>(
         `SELECT w.*, (SELECT count(*) FROM item_deps d JOIN work_items x ON x.id = d.depends_on_id
-                      WHERE d.item_id = w.id AND x.status <> 'done') AS open_deps,
-                CASE WHEN w.status IN ('done','cancelled') THEN
-                  (SELECT max(e.at) FROM events e WHERE e.item_id = w.id AND e.type IN ('item.created','item.updated')
-                     AND json_extract(e.data, '$.status') = w.status) END AS closed_at
+                      WHERE d.item_id = w.id AND x.status <> 'done') AS open_deps
          FROM work_items w
          WHERE (?1 IS NULL OR w.status = ?1) AND (?2 IS NULL OR w.parent_id = ?2) AND (?3 IS NULL OR w.type = ?3)
          ORDER BY w.id`,
@@ -199,7 +197,10 @@ export function createStore(db: DatabaseSync, bus: Bus) {
 
     transitionItem(id: number, from: ItemStatus, to: ItemStatus): WorkItem {
       return mutate(() => {
-        cas('work_items', id, from, to, `updated_at = ${NOW}`);
+        // Same-status writes keep closed_at. A real transition into done/cancelled stamps it (done↔cancelled re-stamps);
+        // a transition from done/cancelled to a non-closed status clears it; other transitions leave it (already NULL).
+        const closedAt = from === to ? 'closed_at' : CLOSED[to] ? NOW : CLOSED[from] ? 'NULL' : 'closed_at';
+        cas('work_items', id, from, to, `updated_at = ${NOW}, closed_at = ${closedAt}`);
         emit('item.updated', { item_id: id }, { status: to, from });
         return getItem(id);
       });

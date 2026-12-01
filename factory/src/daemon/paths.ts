@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export function resolvePaths(root?: string) {
   root ??= execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
@@ -7,6 +8,7 @@ export function resolvePaths(root?: string) {
   const liveDir = join(factoryDir, 'live');
   return {
     root,
+    packageDir: fileURLToPath(new URL('../..', import.meta.url)), // the factory package; independent of the target repo
     factoryDir,
     configFile: join(factoryDir, 'config.json'),
     committedDb: join(factoryDir, 'factory.db'),
@@ -15,6 +17,6 @@ export function resolvePaths(root?: string) {
     mainWorktree: join(factoryDir, 'main'),
     worktreesDir: join(factoryDir, 'worktrees'),
     sessionsDir: join(factoryDir, 'sessions'),
-    uiDir: join(root, 'factory', 'ui', 'dist'),
+    uiDir: fileURLToPath(new URL('../../ui/dist', import.meta.url)),
   };
 }

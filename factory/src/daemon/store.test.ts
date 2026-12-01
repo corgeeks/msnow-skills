@@ -64,16 +64,19 @@ test('dispatchableItems: queued, deps done, priority order', () => {
   assert.equal(store.getItemDetail(blocked.id).deps[0].id, dep.id);
 });
 
-test('listItems closed_at is the terminal transition, not later edits', () => {
-  const { store } = setup();
+test('listItems closed_at is the persisted column: a same-status PATCH keeps it, so the Closed order is stable', () => {
+  const { store, db } = setup();
   const a = store.createItem({ title: 'a', status: 'queued' });
-  const open = () => store.listItems().find((i) => i.id === a.id)!;
-  assert.equal(open().closed_at, null);
+  const b = store.createItem({ title: 'b', status: 'queued' });
   store.transitionItem(a.id, 'queued', 'done');
-  const closed = open().closed_at;
-  assert.ok(closed);
+  store.transitionItem(b.id, 'queued', 'done');
+  db.prepare(`UPDATE work_items SET closed_at = '2020-01-01T00:00:00.000Z' WHERE id = ?`).run(a.id);
+  const order = () => store.listItems().filter((i) => i.closed_at).toSorted((x, y) => x.closed_at!.localeCompare(y.closed_at!)).map((i) => i.id);
+  assert.deepEqual(order(), [a.id, b.id]);
+  store.transitionItem(a.id, 'done', 'done');
   store.updateItem(a.id, { body: 'edited' });
-  assert.equal(open().closed_at, closed);
+  assert.equal(store.listItems().find((i) => i.id === a.id)!.closed_at, '2020-01-01T00:00:00.000Z');
+  assert.deepEqual(order(), [a.id, b.id]);
 });
 
 test('createItemsBatch resolves refs, is idempotent, and rolls back on cycle', () => {
@@ -159,4 +162,37 @@ test('events publish in sequence order even when a subscriber writes re-entrantl
   store.atomic(() => { store.createItem({ title: 'a' }); store.createItem({ title: 'b' }); });
   assert.deepEqual(seen.map((e) => e.seq), seen.map((e) => e.seq).toSorted((x, y) => x - y));
   assert.equal(seen.length, 3);
+});
+
+test('closed_at is stamped on entering done or cancelled, re-stamped on done↔cancelled, cleared only on leaving a closed status; same-status writes keep it', () => {
+  const { store, db } = setup();
+  const kid = store.createItem({ title: 'k', status: 'active' });
+  const other = store.createItem({ title: 'o', status: 'ready' });
+  assert.equal(store.getItem(kid.id).closed_at, null);
+  store.transitionItem(kid.id, 'active', 'done');
+  assert.match(store.getItem(kid.id).closed_at!, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+  db.prepare(`UPDATE work_items SET closed_at = 'closed' WHERE id = ?`).run(kid.id);
+  store.transitionItem(kid.id, 'done', 'done');
+  assert.equal(store.getItem(kid.id).closed_at, 'closed');
+  store.transitionItem(kid.id, 'done', 'cancelled');
+  assert.notEqual(store.getItem(kid.id).closed_at, 'closed');
+  assert.notEqual(store.getItem(kid.id).closed_at, null);
+  store.transitionItem(kid.id, 'cancelled', 'ready');
+  assert.equal(store.getItem(kid.id).closed_at, null);
+  store.transitionItem(other.id, 'ready', 'cancelled');
+  assert.notEqual(store.getItem(other.id).closed_at, null);
+  store.transitionItem(other.id, 'cancelled', 'ready');
+  assert.equal(store.getItem(other.id).closed_at, null);
+});
+
+test('closed_at is set at creation when the initial status is done or cancelled, single and batch', () => {
+  const { store } = setup();
+  const done = store.createItem({ title: 'd', status: 'done' });
+  assert.notEqual(done.closed_at, null);
+  const res = store.createItemsBatch([
+    { ref: 'c', title: 'c', status: 'cancelled' },
+    { ref: 'r', title: 'r', status: 'ready' },
+  ]);
+  assert.notEqual(store.getItem(res.ids.c).closed_at, null);
+  assert.equal(store.getItem(res.ids.r).closed_at, null);
 });

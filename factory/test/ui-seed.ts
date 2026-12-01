@@ -1,4 +1,4 @@
-// Dev seed server for UI browser checks: node factory/test/ui-seed.ts [--port 7317] [--activity-ms 250]
+// Dev seed server for UI browser checks: node factory/test/ui-seed.ts [--port 7317] [--activity-ms 250] [--main-red]
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,14 +10,15 @@ import { createApiServer } from '../src/daemon/http.ts';
 import { planMarkdown } from '../src/daemon/template-plan.ts';
 import type { BatchItem, BatchResult, NodeStatus, RunStatus, Template } from '../src/shared/types.ts';
 
-const { values } = parseArgs({ options: { port: { type: 'string', default: '7317' }, 'activity-ms': { type: 'string', default: '250' } } });
+const { values } = parseArgs({ options: { port: { type: 'string', default: '7317' }, 'activity-ms': { type: 'string', default: '250' }, 'main-red': { type: 'boolean', default: false } } });
 const port = Number(values.port), activityMs = Number(values['activity-ms']);
 
 const dir = mkdtempSync(join(tmpdir(), 'factory-ui-seed-'));
 const db = openDb(join(dir, 'factory.db'));
 const bus = createBus();
 const store = createStore(db, bus);
-const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), root: import.meta.dirname });
+const mainHealth = values['main-red'] ? () => ({ sha: 'deadbeefcafe', status: 'red' as const, checked_at: new Date().toISOString() }) : undefined;
+const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), root: import.meta.dirname, mainHealth });
 await new Promise<void>((r) => server.listen(port, '127.0.0.1', r));
 const base = `http://127.0.0.1:${port}`;
 
@@ -84,6 +85,15 @@ const R4 = run(ids.t5, 'running', { ...pr(14), branch: `factory/${ids.t5}-1` });
 for (const n of ['build', 'test', 'review', 'pr']) node(R4, n, 'completed');
 const g4 = store.openGate({ run_id: R4, node: 'merge', kind: 'merge', question: 'Merge PR #14?', recommendation: 'Approve: docs only.' }).id;
 
+const planFlow = [
+  '```mermaid',
+  'flowchart LR',
+  '  store["store.ts: itemCostUsd"] --> route["GET /api/items/:id/cost"]',
+  '  route --> cli["factory cost CLI"]',
+  '  route --> ui["items view: Spend row"]',
+  '```',
+].join('\n');
+
 const R5 = run(ids.tp, 'paused', {}, 'plan');
 node(R5, 'plan', 'completed', 1, { model: 'anthropic/claude-opus-5-5', cost_usd: 0.42 });
 node(R5, 'plan_gate', 'running');
@@ -102,10 +112,16 @@ const g5 = store.openGate({
       { title: 'Show spend on the item detail page', tier: 'standard', template: 'change', depends_on: [1],
         body: 'Do:\n\n- add a `Spend` row to the item header `dl` in `items.$id.tsx`, fetched with `useResource`\n- show `—` while loading or on error, `$x.xx of $y.yy` otherwise\n- refetch on `run.updated`, like the runs table\n\nOut of scope: a spend chart or per-run breakdown.\n\nDone when: `npm run build:ui --prefix factory` passes and the row renders for an item with runs.' },
     ],
-  }),
+  }) + '\n\n' + planFlow,
 }).id;
 
-console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, g1, g3, g4, g5 }));
+// Review failure gate whose latest test failed: Override is offered but the daemon refuses it (error-path demo).
+const R6 = run(ids.t3, 'paused', { branch: `factory/${ids.t3}-1` });
+node(R6, 'build', 'completed');
+node(R6, 'test', 'failed');
+const g6 = store.openGate({ run_id: R6, node: 'review', kind: 'failure', question: 'Review requested changes twice. Override and merge anyway?' }).id;
+
+console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, R6, g1, g3, g4, g5, g6 }));
 
 let n = 0;
 const timer = setInterval(() => {

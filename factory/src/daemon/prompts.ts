@@ -3,14 +3,20 @@ import { readFileSync } from 'node:fs';
 export interface ExecutorVars {
   item_id: number; title: string; body: string; spec: string; spec_path: string; prd_path: string;
   test_cmd: string; iteration: number; failure_output: string; review_findings: string;
-  human_notes: string; resume: boolean;
+  human_notes: string; resume: boolean; architecture_doc: string | null;
 }
 export interface ReviewerVars {
   item_id: number; title: string; body: string; spec: string; spec_path: string;
-  test_cmd: string; diff: string; test_output: string; human_notes: string;
+  test_cmd: string; diff: string; test_output: string; human_notes: string; architecture_doc: string | null;
 }
-/** ancestors: rendered ancestor titles/bodies, root first; human_notes: closed gates' notes across all of the item's runs. */
-export interface PlannerVars { item_id: number; title: string; body: string; ancestors: string; human_notes: string }
+/**
+ * ancestors: rendered ancestor titles/bodies, root first; human_notes: closed gates' notes across all of the item's runs;
+ * previous_*: the latest earlier proposal (markdown, its attempt, its gate decision and note); '' on a first plan.
+ */
+export interface PlannerVars {
+  item_id: number; title: string; body: string; ancestors: string; human_notes: string; architecture_doc: string | null;
+  previous_proposal: string; previous_attempt: number; previous_decision: string;
+}
 export interface Finding { severity: 'blocking' | 'advisory'; text: string }
 export interface Verdict { verdict: 'approve' | 'changes'; findings: Finding[] }
 export const NO_VERDICT_FINDING: Finding = { severity: 'blocking', text: 'reviewer returned no parseable verdict' };
@@ -42,9 +48,9 @@ export function render(tpl: string, vars: Vars): string {
   return out.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(val(k)));
 }
 
-export const buildExecutorPrompt = (v: ExecutorVars): string => render(EXECUTOR, { ...v });
-export const buildPlannerPrompt = (v: PlannerVars): string => render(PLANNER, { ...v });
-export const buildReviewerPrompt = (v: ReviewerVars): string => render(REVIEWER, { ...v });
+export const buildExecutorPrompt = (v: ExecutorVars): string => render(EXECUTOR, { ...v, architecture_doc: v.architecture_doc ?? '' });
+export const buildPlannerPrompt = (v: PlannerVars): string => render(PLANNER, { ...v, architecture_doc: v.architecture_doc ?? '' });
+export const buildReviewerPrompt = (v: ReviewerVars): string => render(REVIEWER, { ...v, architecture_doc: v.architecture_doc ?? '' });
 
 export function parseVerdict(finalText: string): Verdict {
   const blocks = [...finalText.matchAll(/^```json[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gim)];

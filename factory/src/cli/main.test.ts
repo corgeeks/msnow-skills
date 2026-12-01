@@ -143,6 +143,15 @@ test('status --json and show --json keys; show 999', async () => {
   assert.match(stderr, /^not_found:/);
 });
 
+test('brief prints the item brief; bad id exits 1 or 64', async () => {
+  const id = await add('--title', 'briefable', '--body', 'BRIEF BODY');
+  assert.equal(await run('brief', String(id)), 0, stderr);
+  assert.match(stdout, new RegExp(`^# Brief: #${id} briefable\\n[\\s\\S]*BRIEF BODY\\n$`));
+  assert.equal(await run('brief', '999'), 1);
+  assert.match(stderr, /^not_found:/);
+  assert.equal(await run('brief'), 64);
+});
+
 test('unreachable daemon exits 2', async () => {
   const s = http.createServer();
   await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
@@ -158,7 +167,7 @@ test('usage errors exit 64; --help exits 0', async () => {
   }
   assert.equal(await cli([]), 64);
   assert.equal(await cli(['--help']), 0);
-  assert.match(stdout, /node factory\/src\/cli\/main\.ts/);
+  assert.match(stdout, /node <factory-checkout>\/factory\/src\/cli\/main\.ts/);
 });
 
 test('stdout closed early exits 0 without an unhandled error', async () => {
