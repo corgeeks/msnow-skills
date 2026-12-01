@@ -635,3 +635,20 @@ test('touches_factory: false when the factory package is outside the repo, true 
   await runChange(inside.ctx);
   assert.deepEqual(JSON.parse(inside.row('merge', 1)!.output!), { touches_factory: true });
 });
+
+test('touches_factory: leading-space package dir is detected; a diff elsewhere is not; package at the repo root sees the whole diff', async (t) => {
+  const editIn = (dir: string) => (c: { role: 'build' | 'review'; n: number }) => c.role === 'build'
+    ? ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p '${dir}' && echo ${c.n} > '${dir}'/f${c.n}.txt`]
+    : defaultScript(c);
+  const touches = async (changed: string, pkg: (root: string) => string) => {
+    const f = setup(t, { script: editIn(changed) });
+    f.ctx.paths.packageDir = pkg(f.root);
+    await runChange(f.ctx);
+    f.decide('approve');
+    await runChange(f.ctx);
+    return JSON.parse(f.row('merge', 1)!.output!).touches_factory;
+  };
+  assert.equal(await touches(' factory', (r) => join(r, ' factory')), true);
+  assert.equal(await touches('other', (r) => join(r, ' factory')), false);
+  assert.equal(await touches('anything', (r) => r), true);
+});

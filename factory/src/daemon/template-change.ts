@@ -1,16 +1,16 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { git, gitSigningOffEnv } from './git.ts';
+import { git, GitError, gitSigningOffEnv } from './git.ts';
 import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
-import { costGate, drive, humanNotes, isCostGate, latest, runKit, type StepInput } from './run-kit.ts';
+import { costGate, drive, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
 import type { Store } from './store.ts';
 import type { Bus } from './bus.ts';
 import type { Forge } from './forge.ts';
 import type { runSession } from './omp.ts';
 import type * as Worktrees from './worktrees.ts';
-import type { Config, Gate, NodeRun, Run, WorkItem } from '../shared/types.ts';
+import { isCostGate, type Config, type Gate, type NodeRun, type Run, type WorkItem } from '../shared/types.ts';
 
 export interface ChangeContext {
   runId: number; stopped: () => boolean;
@@ -66,7 +66,7 @@ function derive({ run, nodeRuns, gates, retro, config }: StepInput): Step {
   const terminal = run.status === 'completed' || run.status === 'cancelled' || run.status === 'failed';
   // A rejected cost gate ends the run even if recovery left an interrupted node behind: retrying it would only reopen the gate.
   const last = latest(gates);
-  if (last && isCostGate(last, run.item_id) && last.decision === 'reject') return terminal ? { kind: retro ? 'done' : 'retro' } : { kind: 'failure_reject' };
+  if (last && isCostGate(last) && last.decision === 'reject') return terminal ? { kind: retro ? 'done' : 'retro' } : { kind: 'failure_reject' };
   const interrupted = nodeRuns.find((n) => n.status === 'failed' && n.output === INTERRUPTED);
   if (interrupted) {
     const { node, iteration } = interrupted;
@@ -102,7 +102,7 @@ function derive({ run, nodeRuns, gates, retro, config }: StepInput): Step {
   if (test?.status === 'completed' && (!review || review.status === 'failed')) return { kind: 'review', iteration: it };
 
   const approved = (nodes: string[]) =>
-    gates.filter((g) => g.kind === 'failure' && g.decision === 'approve' && nodes.includes(g.node) && !isCostGate(g, run.item_id)).length;
+    gates.filter((g) => g.kind === 'failure' && g.decision === 'approve' && nodes.includes(g.node) && !isCostGate(g)).length;
   if (build.status === 'failed' || test?.status === 'failed') {
     const failed = new Set(nodeRuns.filter((n) => (n.node === 'build' || n.node === 'test') && n.status === 'failed')
       .map((n) => n.iteration)).size;
@@ -171,9 +171,20 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
     if (touches) console.log(RESTART_HINT);
     k.writeRetro(Math.max(1, buildIteration(rows)), reviewFindings(rows), touches ? RESTART_HINT : '');
   };
-  // Repo-relative prefix of the factory package; null when the package lives outside the repo (nothing in a diff can touch it).
+  // Repo-relative factory package dir ('' = the repo root); null when it lives outside the repo (nothing in a diff can touch it).
   const pkgRel = relative(paths.root, paths.packageDir);
-  const pkgPrefix = pkgRel === '..' || pkgRel.startsWith('..' + sep) || isAbsolute(pkgRel) ? null : pkgRel === '' ? '' : pkgRel.split(sep).join('/') + '/';
+  const pkgDir = pkgRel === '..' || pkgRel.startsWith('..' + sep) || isAbsolute(pkgRel) ? null : pkgRel.split(sep).join('/');
+  // `git diff --quiet` exits 1 when the diff scoped to the literal package path is non-empty; no path parsing, so odd dir names are safe.
+  const touchesPackage = (cwd: string): boolean => {
+    if (pkgDir === null) return false;
+    try {
+      git(cwd, ['diff', '--quiet', 'origin/main...HEAD', ...(pkgDir === '' ? [] : ['--', `:(literal)${pkgDir}`])]);
+      return false;
+    } catch (e) {
+      if (e instanceof GitError && e.status === 1) return true;
+      throw e;
+    }
+  };
   const common = (i: WorkItem, cwd: string) => ({
     item_id: i.id, title: i.title, body: i.body,
     spec: i.spec_path ? readFileSync(join(cwd, i.spec_path), 'utf8') : '',
@@ -325,7 +336,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         if (mg?.status === 'running') close(mg, 'completed');
         const n = r.pr_number!;
         begin('merge', s.iteration, s.row);
-        const touches = pkgPrefix !== null && existsSync(w) && git(w, ['diff', '--name-only', '-z', 'origin/main...HEAD']).split('\0').some((l) => l.startsWith(pkgPrefix));
+        const touches = existsSync(w) && touchesPackage(w);
         if ((await forge.prState(n)).state !== 'MERGED') {
           halt();
           await forge.mergePr(n, r.head_sha!);
