@@ -7,7 +7,6 @@ import { Badge } from '@/components/ui/badge';
 import { IssueTable } from '@/components/items/issue-table';
 import { Stack, Inline, Surface } from '@/components/layout';
 import { Markdown } from '@/components/markdown';
-import { splitBody } from '@/lib/done-when';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
@@ -40,7 +39,6 @@ function Page() {
     ['Updated', formatTime(item.updated_at)], ['Spec', item.spec_path], ['Test command', item.test_cmd], ['Source', item.source_ref],
   ];
   const runs = [...data.runs].sort((a, b) => b.attempt - a.attempt);
-  const [description, criteria] = splitBody(item.body);
 
   return (
     <Stack space="200">
@@ -69,11 +67,7 @@ function Page() {
       </Surface>
 
       <Surface title="Description">
-        {description.trim() ? <Markdown text={description} /> : <p className="text-sm text-muted-foreground">No description</p>}
-      </Surface>
-
-      <Surface title="Acceptance Criteria">
-        {criteria ? <Markdown text={criteria} /> : <p className="text-sm text-muted-foreground">No acceptance criteria stated</p>}
+        <Markdown text={item.body} acceptance />
       </Surface>
 
       <Surface title="Depends On"><IssueTable items={data.deps} /></Surface>

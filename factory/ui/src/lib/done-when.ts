@@ -1,37 +1,36 @@
-import { fromMarkdown } from 'mdast-util-from-markdown';
+// Remark plugin for the item page (D-63): the acceptance criteria are everything from the first `Done when` marker on.
+// The body stays one document, so reference definitions, escapes and footnotes resolve as they would unsplit.
 
-type Node = ReturnType<typeof fromMarkdown>['children'][number];
+type Node = { type: string; depth?: number; value?: string; children?: Node[]; data?: Record<string, unknown> };
 
-const text = (n: Node): string => ('value' in n ? n.value : 'children' in n ? (n.children as Node[]).map(text).join('') : '');
+const text = (n: Node): string => n.value ?? (n.children ?? []).map(text).join('');
+const same = (n: Node, s: string) => text(n).trim().toLowerCase() === s;
 
-function* walk(n: Node): Generator<Node> {
-  yield n;
-  if ('children' in n) for (const c of n.children as Node[]) yield* walk(c);
-}
+const isMarker = (n: Node) =>
+  (n.type === 'heading' && n.depth === 2 && same(n, 'done when')) ||
+  (n.type === 'paragraph' && n.children?.[0]?.type === 'strong' && same(n.children[0], 'done when:'));
 
-/**
- * Splits an item body into [description, acceptance criteria] at the first top-level depth-2 heading
- * (ATX or Setext) whose text is exactly `Done when` (any case). Parsing the Markdown keeps examples inside
- * code from splitting. Reference links survive the split: the document's definitions (first one per label,
- * as CommonMark resolves them, including ones nested in blockquotes or lists) are re-emitted at the top of
- * both halves, so a definition already in a half cannot override the original.
- */
-export function splitBody(body: string): [string, string] {
-  const root = fromMarkdown(body);
-  const at = root.children.find((n) => n.type === 'heading' && n.depth === 2 && text(n).trim().toLowerCase() === 'done when');
-  if (!at) return [body, ''];
-  const seen = new Set<string>();
-  const defs = root.children
-    .flatMap((n) => [...walk(n)])
-    .flatMap((n) => {
-      // `[^x]: ...` is a footnote under GFM, not a link definition
-      if (n.type !== 'definition' || n.identifier.startsWith('^') || seen.has(n.identifier)) return [];
-      seen.add(n.identifier);
-      const title = n.title == null ? '' : ` "${n.title.replace(/[\\"]/g, '\\$&')}"`;
-      return [`[${n.label ?? n.identifier}]: <${n.url.replace(/[\\<>]/g, '\\$&')}>${title}`];
-    })
-    .join('\n');
-  const withDefs = (s: string) => (s.trim() && defs ? `${defs}\n\n${s}` : s);
-  const start = at.position!.start.offset!;
-  return [withDefs(body.slice(0, start)), withDefs(body.slice(start))];
-}
+// Code nodes are leaves, so an example inside a fence never matches.
+const hasMarker = (n: Node): boolean => isMarker(n) || (n.children ?? []).some(hasMarker);
+
+// Class strings live here so Tailwind sees them.
+const SECTION = [
+  'mt-4 rounded-xl bg-surface-sunken p-4 ring-1 ring-foreground/10',
+  "before:mb-2 before:block before:text-lg before:font-semibold before:content-['Acceptance_Criteria']",
+  '[&>:first-child]:mt-0 [&>:last-child]:mb-0',
+];
+
+const section = (children: Node[]): Node => ({
+  type: 'acceptanceCriteria',
+  children,
+  data: { hName: 'section', hProperties: { className: SECTION, ariaLabel: 'Acceptance criteria' } },
+});
+
+export const remarkDoneWhen = () => (tree: Node) => {
+  const kids = tree.children ?? [];
+  // The first top-level block containing a marker holds the first marker in document order.
+  const i = kids.findIndex(hasMarker);
+  tree.children = i < 0
+    ? [...kids, section([{ type: 'paragraph', children: [{ type: 'text', value: 'No acceptance criteria stated' }] }])]
+    : [...kids.slice(0, i), section(kids.slice(i))];
+};

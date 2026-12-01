@@ -4,53 +4,70 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { splitBody } from './done-when.ts';
+import { remarkDoneWhen } from './done-when.ts';
 
-const html = (md: string) => renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm] }, md));
-const hrefs = (md: string) => [...html(md).matchAll(/<a href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m) => [m[2], m[1]]);
+const html = (md: string) => renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, remarkDoneWhen] }, md));
+/** [description html, criteria html] around the acceptance-criteria section; criteria is '' when absent or placeholder. */
+const split = (md: string): [string, string] => {
+  const m = /^([\s\S]*?)<section[^>]*>([\s\S]*)<\/section>/.exec(html(md))!;
+  return [m[1], m[2].includes('No acceptance criteria stated') ? '' : m[2]];
+};
+const hrefs = (h: string) => [...h.matchAll(/<a href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m) => [m[2], m[1]]);
 
-test('splits at an ATX or Setext depth-2 Done when heading, any case', () => {
-  assert.deepEqual(splitBody('Intro\n\n## Done when\n\n- a'), ['Intro\n\n', '## Done when\n\n- a']);
-  assert.deepEqual(splitBody('Intro\n\nDone when\n---\n- a'), ['Intro\n\n', 'Done when\n---\n- a']);
-  assert.deepEqual(splitBody('Intro\n\n## DONE WHEN\n\n- a'), ['Intro\n\n', '## DONE WHEN\n\n- a']);
+test('planner-style bold Done when starts the section', () => {
+  const [d, c] = split('**Do:** x\n\n**Done when:** y\n\n- z');
+  assert.match(d, /Do:/);
+  assert.doesNotMatch(d, /Done when/);
+  assert.match(c, /Done when:<\/strong> y/);
+  assert.match(c, /<li>z<\/li>/);
 });
 
-test('no heading, wrong depth, extra text or a bold line does not split', () => {
-  const bodies = ['Just text', '# Done when\n\nx', '### Done when\n\nx', '## Done when##\n\nx', '## Done when ready\n\nx',
-    '**Done when:** x', '**Done when ready**', '> ## Done when\n\nx'];
-  for (const b of bodies) assert.deepEqual(splitBody(b), [b, ''], b);
+test('a depth-2 Done when heading (any case) starts the section', () => {
+  for (const md of ['Intro\n\n## Done when\n\n- a', 'Intro\n\nDONE WHEN\n---\n- a']) {
+    const [d, c] = split(md);
+    assert.match(d, /Intro/);
+    assert.match(c, /<h2>/i);
+    assert.match(c, /<li>a<\/li>/);
+  }
 });
 
-test('a bold Done when before the real heading stays in the description', () => {
-  const [d, c] = splitBody('Do x.\n\n**Done when:** see below\n\n## Done when\n\n- real');
-  assert.match(d, /\*\*Done when:\*\* see below/);
-  assert.equal(c, '## Done when\n\n- real');
+test('no marker, wrong depth, extra text or a code example: no criteria', () => {
+  const bodies = ['Just text', '# Done when\n\nx', '### Done when\n\nx', '## Done when ready\n\nx', '**Done when ready**',
+    '```md\n## Done when\n```\n', 'Example:\n\n    **Done when:** x\n'];
+  for (const b of bodies) {
+    const [d, c] = split(b);
+    assert.equal(c, '', b);
+    assert.ok(!d.includes('<section'), b);
+    assert.match(html(b), /No acceptance criteria stated/);
+  }
 });
 
-test('a fenced Done when example does not split; the real heading after it does', () => {
-  const [d, c] = splitBody('Example:\n\n```md\n## Done when\n```\n\n## Done when\n\n- real');
-  assert.ok(d.includes('```md\n## Done when'));
-  assert.equal(c, '## Done when\n\n- real');
-  const body = '```md\n## Done when\n```\n';
-  assert.deepEqual(splitBody(body), [body, '']);
+test('a fenced example before the real marker does not split', () => {
+  const [d, c] = split('Example:\n\n```md\n## Done when\n```\n\n## Done when\n\n- real');
+  assert.match(d, /## Done when/);
+  assert.match(c, /<li>real<\/li>/);
 });
 
-test('reference links defined after the marker render in the description', () => {
-  const [d, c] = splitBody('Read the [design][ui].\n\n## Done when\n\nSee [spec][s].\n\n[ui]: /items/2\n[s]: /spec "The spec"\n');
-  assert.deepEqual(hrefs(d), [['design', '/items/2']]);
-  assert.deepEqual(hrefs(c), [['spec', '/spec']]);
+test('the first marker in document order wins, including inside a list', () => {
+  const [d, c] = split('Intro\n\n- a\n\n  ## Done when\n\n  - nested\n\n**Done when:** later');
+  assert.match(d, /Intro/);
+  assert.match(c, /nested/);
+  assert.match(c, /later/);
 });
 
-test('multiline definitions inside a blockquote after the heading still resolve', () => {
-  const [d] = splitBody('See [a][x].\n\n## Done when\n\n> [x]:\n>   /deep\n>   "T"\n');
-  assert.deepEqual(hrefs(d), [['a', '/deep']]);
+test('a reference link and a footnote defined after the marker resolve on both sides', () => {
+  const md = 'See [ui][u] and a note[^n].\n\n**Done when:** read [spec][s] and[^n].\n\n[u]: /items/2\n[s]: /spec "The spec"\n[^n]: The note.\n';
+  const out = html(md);
+  const [d, c] = split(md);
+  assert.deepEqual(hrefs(d).filter(([t]) => t === 'ui'), [['ui', '/items/2']]);
+  assert.deepEqual(hrefs(c).filter(([t]) => t === 'spec'), [['spec', '/spec']]);
+  assert.match(d, /href="#user-content-fn-n"/);
+  assert.match(c, /href="#user-content-fn-n"/);
+  assert.equal(out.match(/id="user-content-fn-n"/g)?.length, 1);
+  assert.doesNotMatch(out, /\[\^n\]/);
 });
 
-test('the first definition of a label wins in both halves', () => {
-  const [d, c] = splitBody('See [a][x].\n\n[x]: /first\n\n## Done when\n\nAlso [b][x].\n\n[x]: /second\n');
-  assert.deepEqual(hrefs(d), [['a', '/first']]);
-  assert.deepEqual(hrefs(c), [['b', '/first']]);
-  const [d2, c2] = splitBody('See [a][x].\n\n## Done when\n\n[x]: /late\n\nAlso [b][x].\n\n[x]: /later\n');
-  assert.deepEqual(hrefs(d2), [['a', '/late']]);
-  assert.deepEqual(hrefs(c2), [['b', '/late']]);
+test('definition escapes and spaced footnote labels survive the plugin', () => {
+  assert.deepEqual(hrefs(split('[a][x]\n\n## Done when\n\nz\n\n[x]: /a&amp;copy;\n')[0]), [['a', '/a&amp;copy;']]);
+  assert.deepEqual(hrefs(split('[the link][^my link]\n\n## Done when\n\nz\n\n[^my link]: /destination\n')[0]), [['the link', '/destination']]);
 });
