@@ -148,3 +148,21 @@ test('events publish in sequence order even when a subscriber writes re-entrantl
   assert.deepEqual(seen.map((e) => e.seq), seen.map((e) => e.seq).toSorted((x, y) => x - y));
   assert.equal(seen.length, 3);
 });
+
+test('closed_at is set on done or cancelled (including roll-up) and cleared on any other transition', () => {
+  const { store } = setup();
+  const parent = store.createItem({ title: 'p', status: 'active' });
+  const kid = store.createItem({ title: 'k', status: 'active', parent_id: parent.id });
+  const other = store.createItem({ title: 'o', status: 'ready' });
+  assert.equal(store.getItem(kid.id).closed_at, null);
+  store.transitionItem(kid.id, 'active', 'done');
+  assert.match(store.getItem(kid.id).closed_at!, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+  store.transitionItem(parent.id, 'active', 'done'); // the call engine roll-up makes
+  assert.notEqual(store.getItem(parent.id).closed_at, null);
+  store.transitionItem(kid.id, 'done', 'ready');
+  assert.equal(store.getItem(kid.id).closed_at, null);
+  store.transitionItem(other.id, 'ready', 'cancelled');
+  assert.notEqual(store.getItem(other.id).closed_at, null);
+  store.transitionItem(other.id, 'cancelled', 'ready');
+  assert.equal(store.getItem(other.id).closed_at, null);
+});

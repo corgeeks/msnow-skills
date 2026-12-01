@@ -105,8 +105,8 @@ export function createStore(db: DatabaseSync, bus: Bus) {
 
   function insertItem(i: NewItem): number {
     const row = one<{ id: number }>(
-      `INSERT INTO work_items (parent_id, type, title, body, spec_path, tier, test_cmd, priority, template, status, source_ref)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      `INSERT INTO work_items (parent_id, type, title, body, spec_path, tier, test_cmd, priority, template, status, source_ref, closed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${i.status === 'done' || i.status === 'cancelled' ? NOW : 'NULL'}) RETURNING id`,
       i.parent_id ?? null, i.type ?? 'task', i.title, i.body ?? '', i.spec_path ?? null, i.tier ?? null,
       i.test_cmd ?? null, i.priority ?? 0, i.template ?? 'change', i.status ?? 'draft', i.source_ref ?? null)!;
     return row.id;
@@ -196,7 +196,7 @@ export function createStore(db: DatabaseSync, bus: Bus) {
 
     transitionItem(id: number, from: ItemStatus, to: ItemStatus): WorkItem {
       return mutate(() => {
-        cas('work_items', id, from, to, `updated_at = ${NOW}`);
+        cas('work_items', id, from, to, `updated_at = ${NOW}, closed_at = ${to === 'done' || to === 'cancelled' ? NOW : 'NULL'}`);
         emit('item.updated', { item_id: id }, { status: to, from });
         return getItem(id);
       });

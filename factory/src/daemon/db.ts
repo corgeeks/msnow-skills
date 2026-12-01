@@ -88,6 +88,14 @@ ALTER TABLE gates_new RENAME TO gates;
 CREATE INDEX gates_open ON gates(run_id) WHERE closed_at IS NULL;`,
   // v3: work_items.template. No CHECK: allowed values live in TEMPLATES (app code), so a new template needs no migration.
   `ALTER TABLE work_items ADD COLUMN template TEXT NOT NULL DEFAULT 'change';`,
+  // v4: work_items.closed_at (opened = created_at). Backfill: the latest item.updated event that set the current
+  // closed status (`data.status`, as written by transitionItem), else updated_at.
+  `ALTER TABLE work_items ADD COLUMN closed_at TEXT;
+UPDATE work_items SET closed_at = coalesce(
+  (SELECT e.at FROM events e WHERE e.item_id = work_items.id AND e.type = 'item.updated'
+     AND json_extract(e.data, '$.status') = work_items.status ORDER BY e.seq DESC LIMIT 1),
+  updated_at)
+WHERE status IN ('done', 'cancelled');`,
 ];
 
 export function schemaVersion(db: DatabaseSync): number {
