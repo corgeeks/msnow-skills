@@ -261,6 +261,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `lib/format.ts` | Cost and time formatting. |
 | `lib/utils.ts` | shadcn `cn` re-export. |
 | `components/layout.tsx` | `Stack`, `Inline` (fixed `space` scale) and `Surface` (titled container); see `ui-design.md`. |
+| `components/main-health.tsx` | Header indicator, shown only while `main` is red in `GET /api/health`: abnormal tone, labeled `main red · dispatch blocked`. |
 | `components/status-badge.tsx` | `StatusBadge` and the HMI `TONE` palette, shared with gate decision badges. |
 | `index.css` | Theme tokens, including the `surface-sunken` / `surface` / `surface-raised` / `surface-overlay` elevation colors. |
 | `routes/__root.tsx` | App shell: sidebar layout, tooltip provider, sunken canvas. |
@@ -535,8 +536,8 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 
 ### D-54 UI elevation surfaces and HMI status palette
 - Context: The UI was white-on-white with many status hues, so nothing stood out.
-- Decision: Four elevation tokens (`surface-sunken`, `surface`, `surface-raised`, `surface-overlay`) with a grey canvas; `Stack`/`Inline`/`Surface` primitives on a fixed spacing scale; status colors follow HP-HMI: grey normal, blue-grey in progress, amber needs a human (`blocked`, `paused`, open gate), red abnormal (`failed`). Details in [ui-design.md](ui-design.md).
-- Consequences: `blocked` changes from red to amber. `--card` maps to `surface-raised`, `--popover` to `surface-overlay`.
+- Decision: Four elevation tokens (`surface-sunken`, `surface`, `surface-raised`, `surface-overlay`) with a grey canvas; `Stack`/`Inline`/`Surface` primitives on a fixed spacing scale; status colors follow HP-HMI: grey normal, blue-grey in progress, amber needs a human (`blocked`, `paused`, open gate), red abnormal (`failed`, red `main`, shown in the header as a labeled indicator because it blocks dispatch). Details in [ui-design.md](ui-design.md).
+- Consequences: `blocked` changes from red to amber. `--card` maps to `surface-raised`, `--popover` to `surface-overlay`. Light `--destructive` darkens to red-700 so API error text meets AA on the grey canvas. The UI now reads `GET /api/health` (refetched on `main.red`/`main.green`).
 
 ## 9. Open risks and v1 backlog
 

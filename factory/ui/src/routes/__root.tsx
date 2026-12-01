@@ -1,5 +1,6 @@
 import { Link, Outlet, createRootRoute } from '@tanstack/react-router';
 import { AppSidebar } from '@/components/app-sidebar';
+import { MainHealthIndicator } from '@/components/main-health';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
 import { Separator } from '@/components/ui/separator';
 import { TooltipProvider } from '@/components/ui/tooltip';
@@ -16,6 +17,7 @@ function RootLayout() {
             <SidebarTrigger />
             <Separator orientation="vertical" className="h-4" />
             <span className="text-sm text-muted-foreground">Software factory</span>
+            <MainHealthIndicator />
           </header>
           <main className="flex-1 p-6"><Outlet /></main>
         </SidebarInset>

@@ -50,6 +50,8 @@ Palette (`TONE` in `status-badge.tsx`):
 | Normal, neutral grey | `draft`, `pending`, `ready`, `queued`, `done`, `completed`, `cancelled`, `skipped`; gate decisions `approve`, `reject`, `override` |
 | In progress, subtle blue-grey | `active`, `running` |
 | Needs a human, amber | `blocked`, `paused`, open gate |
-| Abnormal, red | `failed` |
+| Abnormal, red | `failed`; red `main` (`main red · dispatch blocked` indicator in the header, from `GET /api/health`) |
 
-Text contrast must be at least WCAG AA (4.5:1) in light and dark mode; `--muted-foreground` is tuned for it on `surface-sunken`.
+Text contrast must be at least WCAG AA (4.5:1) in light and dark mode; `--muted-foreground` and `--destructive` (API error text) are tuned for it on `surface-sunken`.
+
+The main-health indicator (`main-health.tsx`) appears only while `origin/main` is red, because red main blocks all dispatch (D-46) and would otherwise look like an idle factory. It uses the abnormal tone with a text label and refreshes on `main.red`/`main.green` events.
