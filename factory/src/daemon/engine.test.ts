@@ -285,7 +285,7 @@ test('stop() kills a running main check', async (t) => {
   assert.equal(engine.mainHealth(), undefined);
 });
 
-test('a factory.db-only commit on red main emits main.red for the new SHA without re-running the command', async (t) => {
+test('a factory.db-only commit on red main reuses the result and emits nothing: the status did not change', async (t) => {
   const { store, engine, testRuns, pushMain, mainEvents } = setup(t);
   const red = pushMain({ BROKEN: 'x' });
   store.createItem({ title: 'a', status: 'queued' });
@@ -294,9 +294,27 @@ test('a factory.db-only commit on red main emits main.red for the new SHA withou
   await engine.tick();
   await engine.tick();
   assert.equal(testRuns(), 1);
-  assert.deepEqual(mainEvents().map((e) => [e.type, e.data.sha, e.data.exit_code]), [['main.red', red, 1], ['main.red', dbSha, 1]]);
-  assert.match(String(mainEvents()[1].data.output), /broken main/);
+  assert.deepEqual(mainEvents().map((e) => [e.type, e.data.sha]), [['main.red', red]]);
   assert.equal(engine.mainHealth()?.sha, dbSha);
+  assert.equal(engine.mainHealth()?.status, 'red');
+});
+
+test('main returning to a cached red SHA re-emits main.red; re-checking while red emits nothing', async (t) => {
+  const { repos, store, engine, testRuns, pushMain, mainEvents } = setup(t);
+  store.createItem({ title: 'a', status: 'queued' });
+  const red = pushMain({ BROKEN: 'x' });
+  await engine.tick();
+  const green = pushMain({ BROKEN: null });
+  await engine.tick();
+  store.createItem({ title: 'b', status: 'queued' }); // a green main is not fetched while nothing is dispatchable
+  git(repos.root, ['push', '--force', 'origin', `${red}:main`]); // origin/main back to the red SHA
+  await engine.tick();
+  await engine.tick();
+  assert.equal(testRuns(), 2); // the red SHA's result is cached: no third run
+  assert.deepEqual(mainEvents().map((e) => [e.type, e.data.sha]), [['main.red', red], ['main.green', green], ['main.red', red]]);
+  assert.equal(mainEvents()[2].data.exit_code, 1);
+  assert.match(String(mainEvents()[2].data.output), /broken main/);
+  assert.deepEqual({ sha: engine.mainHealth()?.sha, status: engine.mainHealth()?.status }, { sha: red, status: 'red' });
 });
 
 test('origin is fetched at most once per poll interval', async (t) => {

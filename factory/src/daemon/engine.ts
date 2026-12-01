@@ -93,9 +93,11 @@ export function createEngine(deps: EngineDeps) {
           r = { status: t.code === 0 ? 'green' : 'red', checked_at: now(), exit_code: t.code, output: t.tail.split('\n').slice(-50).join('\n') };
         }
         mainResults.set(sha, r);
-        if (r.status === 'red') store.recordEvent('main.red', { sha, exit_code: r.exit_code, output: r.output });
       }
-      if (main?.status === 'red' && r.status === 'green') store.recordEvent('main.green', { sha });
+      // Events fire on status transitions only; a cached result counts (main went back to a red SHA).
+      const was = main?.status;
+      if (r.status === 'red' && was !== 'red') store.recordEvent('main.red', { sha, exit_code: r.exit_code, output: r.output });
+      else if (r.status === 'green' && was === 'red') store.recordEvent('main.green', { sha });
       main = { sha, status: r.status, checked_at: r.checked_at };
     }, due);
     return green();
