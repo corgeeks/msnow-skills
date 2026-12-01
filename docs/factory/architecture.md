@@ -272,7 +272,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `lib/format.ts` | Cost and time formatting. |
 | `lib/templates.ts` | Static workflow graphs per template, mirroring sections 5 and 5a; an unknown template has none. |
 | `lib/status-colors.ts` | Node status colors shared by the graph and the trace; `awaiting` (amber) marks a node with an open gate. |
-| `components/flow/flow-graph.tsx` | Read-only `@xyflow/react` DAG: own longest-path layered layout (back edges dashed, ignored by layout), optional per-node `href`. |
+| `components/flow/flow-graph.tsx` | Read-only `@xyflow/react` DAG: own longest-path layered layout (back edges dashed, ignored by layout), optional per-node `href`, `compact` mode (smaller boxes and spacing, same text size). |
 | `components/runs/trace.tsx` | Run waterfall: one row per node run, bar offset/width relative to the run's start..end (or now), clamping rows outside it; running rows ignore `ended_at` and tick each second. |
 | `lib/utils.ts` | shadcn `cn` re-export. |
 | `components/layout.tsx` | `Stack`, `Inline` (fixed `space` scale) and `Surface` (titled container); see `ui-design.md`. |
@@ -281,12 +281,15 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `index.css` | Theme tokens, including the `surface-sunken` / `surface` / `surface-raised` / `surface-overlay` elevation colors. |
 | `routes/__root.tsx` | App shell: sidebar layout, tooltip provider, sunken canvas. |
 | `routes/index.tsx` | Work-item tree with URL-held filters (multiselect `type`/`status`, `q`), `parents` switch and `sort`/`dir` (D-62). Closed = the persisted `work_items.closed_at` (D-57) served by `GET /api/items`; same-status writes and body edits do not move it. With `parents` off, matches attach to their nearest shown ancestor, so siblings sort together at every depth. |
-| `routes/items.$id.tsx` | Item detail: fields, template badge, deps, dependents, children, runs. |
+| `components/items/issue-table.tsx` | `IssueTable`: id, title link, type, status, template, updated; used for deps, dependents and children. |
+| `routes/items.$id.tsx` | Item detail: sunken page of `Surface`s (title, metadata, description with acceptance criteria, deps, dependents, children, runs). The body renders as one Markdown document; `remarkDoneWhen` (`lib/done-when.ts`, item page only) wraps the first `Done when` marker in document order (a depth-2 heading with text `Done when`, or a paragraph led by bold `Done when:`) and everything after it, up to the end of the document, in a `section` styled as the acceptance-criteria surface. Only root-level blocks are markers: one inside a list, blockquote, footnote or code never matches; without a marker the section reads `No acceptance criteria stated` (D-85). |
 | `routes/runs.$id.tsx` | Run detail: header, workflow graph (latest node status, `×n` = number of node runs of that node, amber `awaiting decision` on a node with an open gate), trace, gates, live activity. |
-| `routes/running.tsx` | Running tab: one `Surface` per active run (item, run, template, status, elapsed, cost, current node, template `FlowGraph` with live node status, a link to each open gate's card on `/runs/<id>#gate-<gate id>`, which the run page scrolls to), the `queued` items in dispatch order with their undone deps, and the main-health badge from `/api/health` (red main blocks dispatch). Refetches on `run.*`, `node.updated`, `gate.*`, `item.updated`, `main.*`. |
+| `routes/running.tsx` | Running tab: one `Surface` per active run (item, run, template, status, elapsed, cost, current node, compact template `FlowGraph` with live node status, a link to each open gate's card on `/runs/<id>#gate-<gate id>`, which the run page scrolls to), the `queued` items in dispatch order with their undone deps, and the main-health badge from `/api/health` (red main blocks dispatch). Refetches on `run.*`, `node.updated`, `gate.*`, `item.updated`, `main.*`. |
 | `routes/gates.tsx` | Open and recently closed gates with selectable approve/reject commands. A `plan` gate's recommendation renders as scrollable markdown. |
 
 ## 8. Decision log
+
+Decision-log entries are named after the work item that makes them: `D-<item id>`, or `D-<item id>a`, `D-<item id>b` when one item makes several. Existing entries D-01…D-63 keep their numbers.
 
 ### D-01 Build, don't adopt Archon
 - Context: Archon has DAG workflows, SQLite, worktrees, GitHub flow.
@@ -503,7 +506,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 
 ### D-44 Executor and reviewer keep this doc in sync
 - Context: The executor changed prompt behavior described here without updating the doc, which cost a review round (#52, gate 8).
-- Decision: `prompts/executor.md` requires a change that alters behavior, interfaces, data model, or decisions in this doc to update the relevant section in the same change, plus a D-NN entry for any design decision. `prompts/reviewer.md` flags changes that make this doc inaccurate.
+- Decision: `prompts/executor.md` requires a change that alters behavior, interfaces, data model, or decisions in this doc to update the relevant section in the same change, plus a decision-log entry named `D-<item id>` for any design decision. `prompts/reviewer.md` flags changes that make this doc inaccurate.
 - Consequences: The doc is checked by prompt rule, not by a tool; a reviewer can miss drift.
 
 ### D-45 Daemon reaches GitHub over HTTPS with the gh token
@@ -599,9 +602,19 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 - Decision: `projects(key, name, description, last_seq)` (migration v5) and `work_items.project_key`/`project_seq`. `KEY-n` is a label only: `project_seq` is the project's `last_seq` + 1, bumped in the creating transaction, so keys are never reused (after `FAC-1` moves out of an otherwise empty project the next item is `FAC-2`; a `COALESCE(MAX(project_seq), 0) + 1` rule, as first specified, would reissue `FAC-1` and was dropped); a child without a project inherits its parent's; moving an item assigns the next seq in the target project; null clears both. Keys match `^[A-Z][A-Z0-9]{1,9}$`, checked in app code.
 - Consequences: Ids, API paths, branches (`factory/<id>-<attempt>`) and PR titles (`#<id> <title>`) are unchanged. `factory status` and `show` print `KEY-n` beside `#id`. A project's labels can have gaps where items moved away. Renaming or deleting projects, UI and JIRA sync are out of scope.
 
-### D-64 Running tab reuses the run-page graph; `main.green` on the first green check
+### D-85 Item body is one Markdown document with a wrapped acceptance-criteria section
+- Context: Splitting the body into two Markdown strings broke anything that resolves across the split (reference link definitions with their escapes, GFM footnotes, duplicate footnote anchors), and a regex split matched inside fenced code.
+- Decision: The item page renders `item.body` as one document. `remarkDoneWhen` (`ui/src/lib/done-when.ts`, passed only by the item page) finds the first root-level marker: a depth-2 heading whose text is `Done when` (any case), or a paragraph whose first child is bold text `Done when:`. It wraps that block and every later root-level block in a `section` on the `surface` token (distinct from the sunken canvas). Nested blocks (lists, quotes, footnote definitions) and code are never markers. With no marker it appends a section saying `No acceptance criteria stated`.
+- Consequences: One parse, so definitions, escapes and footnotes behave exactly as in an unsplit body, and footnote anchors stay unique. The description and criteria are not separate Surfaces. A marker nested in a list or blockquote is ordinary description text. The plugin has no dependencies beyond the `react-markdown` pipeline; its test renders with `react-markdown` and runs in `build:ui` (`npm --prefix ui test`).
+
+### D-101 Decision ids name their work item
+- Context: Parallel items branched from the same `main` and each picked the next number, so every decision log merge after the first conflicted in this doc and needed a renumber.
+- Decision: New entries are `D-<item id>` (`D-<item id>a`, `D-<item id>b` for several); `prompts/executor.md` renders the item's own id. Existing D-01…D-63 are unchanged.
+- Consequences: Every open item's id is above 63, so new ids cannot collide with existing entries, and no entry needs renumbering. Parallel branches can still conflict where they append entries. No tool or lint enforces the scheme.
+
+### D-88 Running tab reuses the run-page graph; `main.green` on the first green check
 - Context: the Running tab needs a live workflow graph per active run and the main-health state. `main.green` fired only on red→green, so a page that loaded `main: null` (unchecked) never refetched after a first green check.
-- Decision: the tab renders the same `FlowGraph` and `workflowNodes` (`lib/templates.ts`) as the run page, one `Surface` per run, fed by `GET /api/runs/active`. Each open-gate link targets `/runs/$id#gate-<id>` (the gate card on its run page, so the link resolves even past the 100-gate cap of `/api/gates`). The engine also publishes `main.green` on the first green check.
+- Decision: the tab renders the run page's `FlowGraph` with `compact` (smaller boxes, gaps and canvas padding; text size, textual statuses and local horizontal scroll unchanged) and `workflowNodes` (`lib/templates.ts`), one `Surface` per run, fed by `GET /api/runs/active`. Each open-gate link targets `/runs/$id#gate-<id>` (the gate card on its run page, so the link resolves even past the 100-gate cap of `/api/gates`). The engine also publishes `main.green` on the first green check.
 - Consequences: `main.green` now means "main is known green", not only a recovery; consumers that care about recovery must track the previous state themselves.
 
 ## 9. Open risks and v1 backlog
