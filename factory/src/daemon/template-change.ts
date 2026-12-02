@@ -297,7 +297,8 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         k.cur = s.row ?? begin('merge_gate', s.iteration);
         // The reviewable diff is itself an artifact: written to the staging dir as `changes.diff` (replacing anything the agent left there), and also handed to ingest from memory, which stores it first so it always fits the gate caps and survives an unwritable or unlistable staging dir.
         // The marker counts toward the 2 MiB cap; the cut falls on a line boundary.
-        const { data, truncated } = await gitBytes(w, ['diff', '--no-color', '--no-ext-diff', 'origin/main...HEAD'], MAX_DIFF);
+        // Against the PR head SHA the merge gate approves (r.head_sha, the SHA mergePr is pinned to), not the checkout's HEAD.
+        const { data, truncated } = await gitBytes(w, ['diff', '--no-color', '--no-ext-diff', `origin/main...${r.head_sha ?? 'HEAD'}`], MAX_DIFF);
         halt();
         const diff = truncated ? cutDiff(data) : data;
         try { k.writeStaged('changes.diff', diff); } catch (e) { console.error(`factory: run ${runId}: staging changes.diff failed: ${errorMessage(e)}`); }

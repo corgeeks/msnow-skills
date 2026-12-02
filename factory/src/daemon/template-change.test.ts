@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
@@ -223,6 +223,28 @@ test('merge gate carries changes.diff and the build\'s staged files; skipped fil
   await runChange(f.ctx);
   assert.equal(existsSync(staging()), false);
   assert.ok(existsSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[1].sha256)));
+});
+
+test('merge gate changes.diff is the PR head the gate merges, not the checkout\'s HEAD', async (t) => {
+  const f: ReturnType<typeof setup> = setup(t, {
+    script: ({ role }) => role === 'build'
+      ? ['FAKE_OMP_SCENARIO=edit', 'FAKE_OMP_EDIT=mkdir -p factory && echo 1 > factory/f1.txt']
+      : ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`],
+  });
+  const comment = f.ctx.forge.commentPr;
+  f.ctx.forge.commentPr = async (...a: Parameters<typeof comment>) => { // after the PR head is recorded: move the checkout to a detached, different commit
+    git(f.wt.path, ['checkout', '--detach']);
+    writeFileSync(join(f.wt.path, 'other.txt'), 'x\n');
+    git(f.wt.path, ['add', 'other.txt']);
+    git(f.wt.path, ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-m', 'other']);
+    return comment(...a);
+  };
+  await runChange(f.ctx);
+  const [g] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.notEqual(f.store.getRun(f.runId).head_sha, worktrees.headSha(f.wt.path));
+  const diff = readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts.find((a) => a.name === 'changes.diff')!.sha256), 'utf8');
+  assert.match(diff, /^diff --git a\/factory\/f1\.txt/m);
+  assert.doesNotMatch(diff, /other\.txt/);
 });
 
 test('merge gate diff over 2 MiB is cut within the cap; an agent-planted changes.diff symlink is replaced, not written through', async (t) => {

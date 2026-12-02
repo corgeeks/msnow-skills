@@ -375,3 +375,14 @@ test('artifacts: a symlinked store root is a 404, not a read of its target', asy
   const r = await call('GET', `/api/artifacts/${a.id}`);
   assert.deepEqual([r.status, r.json.error.message], [404, 'artifact not on this clone']);
 });
+
+test('artifacts: a store root that is a regular file is a 404, not a 500', async (t) => {
+  const { store, call, dir } = await setup(t);
+  const run = store.createRun({ item_id: store.createItem({ title: 'g' }).id, template: 't' });
+  rmSync(join(dir, 'artifacts'), { recursive: true, force: true });
+  writeFileSync(join(dir, 'artifacts'), 'not a dir');
+  const gate = store.openGate({ run_id: run.id, node: 'n', kind: 'k', question: 'q?', artifacts: [{ name: 'x.png', mime: 'image/png', size: 6, sha256: 'a'.repeat(64) }] });
+  const [a] = store.listGates({ run_id: run.id }).find((g) => g.id === gate.id)!.artifacts;
+  const r = await call('GET', `/api/artifacts/${a.id}`);
+  assert.deepEqual([r.status, r.json.error.message], [404, 'artifact not on this clone']);
+});
