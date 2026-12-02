@@ -113,7 +113,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
   // Runs AFTER the terminal transaction, best-effort: the human's decision is already recorded, so a failing
   // removal is logged and the worktree/branch leak (cosmetic) rather than failing the run and losing the decision.
   const cleanup = (r: Run) => {
-    try { wt.removeWorktree(paths.root, r.worktree!, { deleteBranch: r.branch }); }
+    try { k.unstage(); wt.removeWorktree(paths.root, r.worktree!, { deleteBranch: r.branch }); }
     catch (e) { console.error(`factory: run ${runId}: plan cleanup failed: ${errorMessage(e)}`); }
   };
 
@@ -144,6 +144,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
           item_id: i.id, title: i.title, body: i.body, ancestors: ancestors.join('\n\n'), human_notes: humanNotes(store.listItemGates(i.id)), architecture_doc: config.architectureDoc,
           previous_proposal: prev?.markdown ?? '', previous_attempt: prev?.run.attempt ?? 0,
           previous_decision: prev?.gate?.decision ? `${prev.gate.decision}${prev.gate.note ? `: ${prev.gate.note}` : ''}` : 'no decision recorded',
+          artifacts_dir: k.stage(),
         });
         const o = await k.session('plan', prompt, model, w);
         if (k.contain(w, pre)) reverted = true;
@@ -161,7 +162,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
           store.openGate({
             run_id: runId, node: 'plan_gate', kind: 'plan',
             question: `Approve plan for #${i.id} ${i.title} (${plan.children.length} children)?`,
-            recommendation: planMarkdown(plan) + (plan.reverted ? '\n\nNote: the planner modified the worktree; its changes were reverted.' : ''),
+            ...k.attach(planMarkdown(plan) + (plan.reverted ? '\n\nNote: the planner modified the worktree; its changes were reverted.' : ''), { markdown: true }),
           });
           k.setRun('running', 'paused');
         });

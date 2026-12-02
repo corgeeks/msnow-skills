@@ -46,7 +46,9 @@ export interface Gate {
 export const costGatePrefix = (itemId: number) => `Item #${itemId} has spent $`;
 export const isCostGate = (g: Gate) => g.kind === 'failure' && /^Item #\d+ has spent \$/.test(g.question);
 /** A gate with its run's PR; pr_url is null until the run opens one. */
-export interface GateWithPr extends Gate { pr_number: number | null; pr_url: string | null }
+/** A file attached to a gate (D-112); served by GET /api/artifacts/:id. */
+export interface GateArtifact { id: number; gate_id: number; name: string; mime: string; size: number; sha256: string }
+export interface GateWithPr extends Gate { pr_number: number | null; pr_url: string | null; artifacts: GateArtifact[] }
 export interface FactoryEvent {
   seq: number; item_id: number | null; run_id: number | null; node: string | null;
   type: EventType; data: Record<string, unknown>; at: string;

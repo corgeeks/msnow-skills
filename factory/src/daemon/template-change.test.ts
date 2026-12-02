@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
@@ -8,7 +8,7 @@ import { createStore } from './store.ts';
 import { runSession, type SessionOptions } from './omp.ts';
 import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
-import { INTERRUPTED, nextStep, RESTART_HINT, REVERTED, runChange, type ChangeContext } from './template-change.ts';
+import { cutDiff, INTERRUPTED, nextStep, RESTART_HINT, REVERTED, runChange, type ChangeContext } from './template-change.ts';
 import { costGateSpend, type StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { testText } from './retro.ts';
@@ -189,7 +189,7 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null } 
     decide: (decision: 'approve' | 'reject', note?: string) => store.decideGate(store.listGates({ run_id: run.id, open: true })[0].id, decision, note),
   };
   f.ctx = {
-    runId: run.id, stopped: () => f.stop, store, bus, config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions') },
+    runId: run.id, stopped: () => f.stop, store, bus, config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') },
     worktrees, forge, committer: { flush: async (reason) => { flushes.push(reason); } },
     runSession: (prompt: string, opts: SessionOptions) => {
       const role = opts.model === config.roles.executor.standard ? 'build' : 'review';
@@ -201,6 +201,113 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null } 
   };
   return f;
 }
+
+test('merge gate carries changes.diff and the build\'s staged files; skipped files reach the recommendation; staging is removed after the outcome', async (t) => {
+  const staging = () => join(f.dir, 'artifacts', 'runs', String(f.runId));
+  const f: ReturnType<typeof setup> = setup(t, {
+    script: ({ role }) => role === 'build'
+      ? ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p factory && echo 1 > factory/f1.txt && echo '<p>hi</p>' > '${staging()}/mock.html' && echo x > '${staging()}/tool.exe' && echo x > '${staging()}/*b*.exe'`]
+      : ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`],
+  });
+  await runChange(f.ctx);
+  assert.ok(f.prompts[0].prompt.includes(staging()));
+  const [g] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.deepEqual(g.artifacts.map((a) => [a.name, a.mime]), [['changes.diff', 'text/x-diff'], ['mock.html', 'text/html']]);
+  assert.match(g.recommendation!, /^approve — tests pass[\s\S]*\n\nArtifacts skipped: \*b\*\.exe \(invalid name\)\n\nArtifacts skipped: tool\.exe \(unsupported type\)$/);
+  const diff = readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[0].sha256), 'utf8');
+  assert.match(diff, /^diff --git a\/factory\/f1\.txt/m);
+  assert.equal(readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[1].sha256), 'utf8'), '<p>hi</p>\n');
+  assert.equal(readFileSync(join(staging(), 'changes.diff'), 'utf8'), diff); // staged while the gate is open
+
+  f.decide('approve');
+  await runChange(f.ctx);
+  assert.equal(existsSync(staging()), false);
+  assert.ok(existsSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[1].sha256)));
+});
+
+test('merge gate changes.diff is the PR head the gate merges, not the checkout\'s HEAD', async (t) => {
+  const f: ReturnType<typeof setup> = setup(t, {
+    script: ({ role }) => role === 'build'
+      ? ['FAKE_OMP_SCENARIO=edit', 'FAKE_OMP_EDIT=mkdir -p factory && echo 1 > factory/f1.txt']
+      : ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`],
+  });
+  const comment = f.ctx.forge.commentPr;
+  f.ctx.forge.commentPr = async (...a: Parameters<typeof comment>) => { // after the PR head is recorded: move the checkout to a detached, different commit
+    git(f.wt.path, ['checkout', '--detach']);
+    writeFileSync(join(f.wt.path, 'other.txt'), 'x\n');
+    git(f.wt.path, ['add', 'other.txt']);
+    git(f.wt.path, ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-m', 'other']);
+    return comment(...a);
+  };
+  await runChange(f.ctx);
+  const [g] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.notEqual(f.store.getRun(f.runId).head_sha, worktrees.headSha(f.wt.path));
+  const diff = readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts.find((a) => a.name === 'changes.diff')!.sha256), 'utf8');
+  assert.match(diff, /^diff --git a\/factory\/f1\.txt/m);
+  assert.doesNotMatch(diff, /other\.txt/);
+});
+
+test('merge gate diff over 2 MiB is cut within the cap; an agent-planted changes.diff symlink is replaced, not written through', async (t) => {
+  const staging = () => join(f.dir, 'artifacts', 'runs', String(f.runId));
+  const f: ReturnType<typeof setup> = setup(t, {
+    script: ({ role }) => role === 'build'
+      ? ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p factory && seq 1 400000 > factory/big.txt && echo keep > '${f.dir}/victim.txt' && ln -s '${f.dir}/victim.txt' '${staging()}/changes.diff'`]
+      : ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`],
+  });
+  await runChange(f.ctx);
+  const [g] = f.store.listGates({ run_id: f.runId, open: true });
+  const diff = g.artifacts.find((a) => a.name === 'changes.diff')!;
+  assert.ok(diff.size <= 2 << 20 && diff.size > (2 << 20) - 4096, `size ${diff.size}`);
+  const text = readFileSync(join(f.dir, 'artifacts', 'blobs', diff.sha256), 'utf8');
+  assert.match(text, /\n# diff truncated\n$/);
+  assert.equal(statSync(join(f.dir, 'artifacts', 'blobs', diff.sha256)).size, diff.size);
+  assert.equal(readFileSync(join(f.dir, 'victim.txt'), 'utf8'), 'keep\n');
+});
+
+test('merge gate keeps changes.diff when the agent leaves the staging dir unwritable or unlistable, and reports the latter', { skip: process.getuid?.() === 0 }, async (t) => {
+  for (const [mode, listed] of [[0o555, true], [0, false]] as const) {
+    const staging = () => join(f.dir, 'artifacts', 'runs', String(f.runId));
+    t.after(() => { try { chmodSync(staging(), 0o755); } catch { /* already removed */ } }); // before setup's cleanup deletes the tree
+    const f: ReturnType<typeof setup> = setup(t, {
+      script: ({ role }) => role === 'build'
+        ? ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p factory && echo 1 > factory/f1.txt && echo hi > '${staging()}/a.txt' && chmod ${mode.toString(8)} '${staging()}'`]
+        : ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`],
+    });
+    await runChange(f.ctx);
+    const [g] = f.store.listGates({ run_id: f.runId, open: true });
+    assert.deepEqual(g.artifacts.map((a) => a.name), listed ? ['changes.diff', 'a.txt'] : ['changes.diff']);
+    assert.match(readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[0].sha256), 'utf8'), /^diff --git a\/factory\/f1\.txt/m);
+    assert.equal(g.recommendation!.includes('Artifacts skipped: (staging dir) (unreadable: EACCES)'), !listed);
+    assert.equal(f.store.getRun(f.runId).status, 'paused');
+  }
+});
+
+test('merge gate still opens, with a skip notice, when the artifact store root cannot be searched', { skip: process.getuid?.() === 0 }, async (t) => {
+  const store = () => join(f.dir, 'artifacts');
+  t.after(() => { try { chmodSync(store(), 0o755); } catch { /* already removed */ } });
+  const f: ReturnType<typeof setup> = setup(t, {
+    script: ({ role }) => role === 'build'
+      ? ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p factory && echo 1 > factory/f1.txt && chmod 0 '${store()}'`]
+      : ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`],
+  });
+  await runChange(f.ctx);
+  const [g] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.deepEqual(g.artifacts, []);
+  assert.ok(g.recommendation!.includes('Artifacts skipped: (artifact store) (unreadable: EACCES)'));
+  assert.equal(f.store.getRun(f.runId).status, 'paused');
+});
+
+test('cutDiff: the result never exceeds 2 MiB, including a newline exactly at the marker boundary', () => {
+  const MAX = 2 << 20, marker = '# diff truncated\n';
+  for (const nl of [MAX - marker.length - 1, MAX - marker.length, MAX - marker.length + 1]) {
+    const data = Buffer.alloc(MAX, 'a');
+    data[100] = 10;
+    data[nl] = 10;
+    const out = cutDiff(data);
+    assert.ok(out.length <= MAX, `newline at ${nl}: ${out.length}`);
+    assert.ok(out.toString().endsWith(`\n${marker}`));
+  }
+});
 
 test('happy path: merge gate, approve, merge, retro', async (t) => {
   const f = setup(t);

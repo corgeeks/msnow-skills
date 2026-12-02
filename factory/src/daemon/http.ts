@@ -1,6 +1,7 @@
 import http from 'node:http';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
+import { symlinked } from './artifacts.ts';
 import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
 import { git } from './git.ts';
@@ -109,8 +110,8 @@ function checkOverride(store: Store, root: string, gateId: number): void {
   if (tip !== sha) bad(`branch ${run.branch} is at ${tip ?? 'nothing'}, not the tested commit ${sha}`);
 }
 
-export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; root: string; mainHealth?: () => MainHealth | undefined }): http.Server {
-  const { store, bus, root } = opts;
+export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; root: string; artifactsDir: string; mainHealth?: () => MainHealth | undefined }): http.Server {
+  const { store, bus, root, artifactsDir } = opts;
   const uiDir = resolve(opts.uiDir);
 
   const routes: Route[] = [
@@ -218,6 +219,39 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     { method: 'GET', pattern: /^\/api\/events$/, handler: ({ q }) => store.listEvents({ after: intParam(q, 'after'), limit: intParam(q, 'limit') }) },
   ];
 
+  /** A regular blob file read through one fd, never following a symlink; undefined if absent (or not a regular file). */
+  function readBlob(path: string): Buffer | undefined {
+    let fd: number;
+    try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (e) {
+      if (['ENOENT', 'ELOOP', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return undefined;
+      throw e;
+    }
+    try { return fstatSync(fd).isFile() ? readFileSync(fd) : undefined; } finally { closeSync(fd); }
+  }
+
+  /** D-112: bytes come only from blobs/<sha256> (hash from the row, validated); the CSP sandbox keeps staged HTML/SVG from reaching the daemon's origin. */
+  function serveArtifact(res: http.ServerResponse, id: number): void {
+    const a = store.getArtifact(id);
+    const blobs = join(artifactsDir, 'blobs');
+    let data: Buffer | undefined;
+    try {
+      data = /^[0-9a-f]{64}$/.test(a.sha256) && !symlinked(artifactsDir, blobs) ? readBlob(join(blobs, a.sha256)) : undefined; // a symlinked store root or blobs dir would serve files from outside the store
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOTDIR') throw e; // a store root that is a regular file holds no blob: a miss, not a 500
+    }
+    if (!data) return sendErr(res, 404, 'not_found', 'artifact not on this clone');
+    res.writeHead(200, {
+      'Content-Type': a.mime,
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Disposition': `inline; filename="${a.name}"`,
+      'Cache-Control': 'private, max-age=31536000, immutable',
+      'Content-Security-Policy': a.mime === 'text/html'
+        ? "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:"
+        : "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
+    });
+    res.end(data);
+  }
+
   function events(req: http.IncomingMessage, res: http.ServerResponse, q: URLSearchParams): void {
     const raw = req.headers['last-event-id'] ?? q.get('after');
     const after = raw != null && /^\d+$/.test(String(raw)) ? Number(raw) : undefined;
@@ -268,6 +302,8 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     try {
       if ((method === 'POST' || method === 'PATCH' || method === 'DELETE') && !guardMutation(req, res)) return;
       if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
+        const art = method === 'GET' ? url.pathname.match(/^\/api\/artifacts\/(\d+)$/) : null;
+        if (art) return serveArtifact(res, Number(art[1]));
         for (const r of routes) {
           const m = r.method === method ? url.pathname.match(r.pattern) : null;
           if (!m) continue;

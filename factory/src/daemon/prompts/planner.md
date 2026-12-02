@@ -1,6 +1,6 @@
 # Plan work item #{{item_id}}: {{title}}
 
-You are the planner. Split this work item into **one level** of child items. A human approves or rejects your proposal at a plan gate; on approval the factory creates the children under this item. Do not modify, create, or delete any files, and do not commit. Changes you make will be reverted.
+You are the planner. Split this work item into **one level** of child items. A human approves or rejects your proposal at a plan gate; on approval the factory creates the children under this item. Do not modify, create, or delete any files, and do not commit. Changes you make will be reverted. The one exception is `{{artifacts_dir}}`, below.
 
 ## Work item
 
@@ -26,6 +26,10 @@ Revise this proposal in light of the decision and notes instead of starting over
 
 {{previous_proposal}}
 {{/previous_proposal}}
+## Review material for the human
+
+Put material that helps the human review the plan in `{{artifacts_dir}}` (outside the worktree): screenshots, recordings as `.gif`/`.webm`/`.mp4`, mockups, single-file self-contained HTML prototypes, mermaid `.mmd` diagrams, markdown. Use plain file names (letters, digits, `.`, `_`, `-`), directly in that directory. Never commit it; it is attached to the next gate.
+
 ## Task
 
 1. Read {{#architecture_doc}}{{architecture_doc}}, then {{/architecture_doc}}the code this item touches. Ground the plan in what exists.

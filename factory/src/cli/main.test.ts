@@ -21,7 +21,7 @@ before(async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-cli-'));
   const bus = createBus();
   store = createStore(openDb(path.join(dir, 'f.db')), bus);
-  server = createApiServer({ store, bus, uiDir: path.join(dir, 'ui'), root: dir });
+  server = createApiServer({ store, bus, uiDir: path.join(dir, 'ui'), root: dir, artifactsDir: path.join(dir, 'artifacts') });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   port = String((server.address() as AddressInfo).port);
 });
