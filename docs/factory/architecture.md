@@ -73,7 +73,7 @@ flowchart LR
 
 ## 4. Data model (as implemented)
 
-Source: `factory/src/daemon/db.ts` (`MIGRATIONS[0]`) and `factory/src/shared/types.ts`. Patterns borrowed from Archon: CAS status updates (`UPDATE … WHERE status = ?`, then check one row changed, else `ConflictError`), an append-only events log, durable gates. Status columns change only through store CAS helpers. Timestamps are ISO-8601 UTC strings with milliseconds.
+Source: `factory/src/daemon/db.ts` (the `MIGRATIONS` array; one entry per migration, `gate_artifacts` is v6) and `factory/src/shared/types.ts`. Patterns borrowed from Archon: CAS status updates (`UPDATE … WHERE status = ?`, then check one row changed, else `ConflictError`), an append-only events log, durable gates. Status columns change only through store CAS helpers. Timestamps are ISO-8601 UTC strings with milliseconds.
 
 | Table | Columns | Notes |
 |-------|---------|-------|
