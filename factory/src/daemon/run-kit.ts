@@ -85,21 +85,23 @@ async function readHead(path: string, max: number): Promise<string> {
   } finally { await fh.close(); }
 }
 
-/** Entry points an extension directory declares in its package.json (`omp.extensions`, else legacy `pi.extensions`); [] if none, absent or unparsable. A manifest that is not a regular file throws (`NOTREG`): it is opened nonblocking, so a named pipe can neither hang the daemon before the session timeout exists nor be read. */
-function declaredEntries(dir: string): string[] {
+/** Entries an extension directory's package.json declares (`omp.extensions`, else legacy `pi.extensions`) as parsed, so `.length` tells whether the manifest is authoritative and only string entries can load; [] if none, absent or unparsable. A manifest that is not a regular file throws (`NOTREG`): it is opened nonblocking, so a named pipe can neither hang the daemon before the session timeout exists nor be read. */
+function declaredEntries(dir: string): unknown[] {
   let fd: number;
   try { fd = openSync(join(dir, 'package.json'), constants.O_RDONLY | constants.O_NONBLOCK); } catch { return []; }
   try {
     if (!fstatSync(fd).isFile()) throw Object.assign(new Error('manifest is not a regular file'), { code: 'NOTREG' });
     const pkg = JSON.parse(readFileSync(fd, 'utf8'));
     const e = (pkg.omp ?? pkg.pi)?.extensions;
-    return Array.isArray(e) ? e.map(String) : [];
+    return Array.isArray(e) ? e : [];
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'NOTREG') throw err;
     return [];
   } finally { closeSync(fd); }
 }
-const hasIndex = (dir: string) => existsSync(join(dir, 'index.ts')) || existsSync(join(dir, 'index.js'));
+// omp requires an index to be a file; a directory named index.ts resolves to nothing.
+const isFile = (p: string) => { try { return statSync(p).isFile(); } catch { return false; } };
+const hasIndex = (dir: string) => isFile(join(dir, 'index.ts')) || isFile(join(dir, 'index.js'));
 /** What omp can load from a declared entry path: a file, or a directory with index.ts/index.js (a directory without one resolves to nothing). */
 function loadable(p: string): boolean {
   try {
@@ -107,22 +109,24 @@ function loadable(p: string): boolean {
     return st.isFile() || (st.isDirectory() && hasIndex(p));
   } catch { return false; }
 }
-/** A directory's own entry: a non-empty manifest is authoritative (entries resolve like `path.resolve(dir, e)`, so absolute ones stand; one existing entry suffices, even if the rest are missing); else index.ts/index.js. */
+/** A directory's own entry: a non-empty manifest is authoritative (string entries resolve like `path.resolve(dir, e)`, so absolute ones stand; non-string entries load nothing; one existing entry suffices, even if the rest are missing); else index.ts/index.js. */
 function dirEntry(dir: string): boolean {
   const declared = declaredEntries(dir);
-  return declared.length ? declared.some((e) => loadable(resolve(dir, e))) : hasIndex(dir);
+  return declared.length ? declared.some((e) => typeof e === 'string' && loadable(resolve(dir, e))) : hasIndex(dir);
 }
 
-/** Whether omp (19.x, extension-loading.md "If configured path is a directory") finds an extension in `dir`: its own entry, else a one-level scan for *.ts/*.js and subdirectories whose own entry (`dirEntry`) exists. */
+/** Whether omp (19.x, extension-loading.md "If configured path is a directory") finds an extension in `dir`: its own entry, else a one-level scan for *.ts/*.js and subdirectories whose own entry (`dirEntry`) exists. The scan covers every child (no early exit) because omp reads every child manifest, so a non-regular one past a valid entry still throws. */
 function loadsExtension(dir: string): boolean {
   if (dirEntry(dir)) return true;
   if (declaredEntries(dir).length) return false; // authoritative manifest: no index/scan fallback even when every entry is missing
-  return readdirSync(dir).some((name) => {
+  let found = false;
+  for (const name of readdirSync(dir)) {
     const p = join(dir, name);
     let st;
-    try { st = statSync(p); } catch { return false; }
-    return st.isDirectory() ? dirEntry(p) : st.isFile() && /\.(ts|js)$/.test(name);
-  });
+    try { st = statSync(p); } catch { continue; }
+    if (st.isDirectory() ? dirEntry(p) : st.isFile() && /\.(ts|js)$/.test(name)) found = true;
+  }
+  return found;
 }
 
 export type RunKit = ReturnType<typeof runKit>;
@@ -217,13 +221,15 @@ export function runKit(ctx: ChangeContext) {
       const extensions = [...new Set(r.extensions.map(abs))].map((e) => {
         // Readable and loadable before omp spawns: omp swallows a load failure, which would end a review node as a `changes` verdict instead of failing it.
         try {
-          if (statSync(e).isDirectory()) {
+          const st = statSync(e);
+          if (st.isDirectory()) {
             accessSync(e, constants.R_OK | constants.X_OK);
             if (!loadsExtension(e)) throw Object.assign(new Error('empty'), { code: 'NOENTRY' });
-          } else accessSync(e, constants.R_OK);
+          } else if (!st.isFile()) throw Object.assign(new Error('not a file'), { code: 'NOTFILE' });
+          else accessSync(e, constants.R_OK);
         } catch (err) {
           const code = (err as NodeJS.ErrnoException).code;
-          throw new Error(`session profile extension ${code === 'ENOENT' ? 'not found' : code === 'NOENTRY' ? 'directory has no extension entry omp can load' : code === 'NOTREG' ? 'manifest is not a regular file' : 'not readable'}: ${e}`);
+          throw new Error(`session profile extension ${code === 'ENOENT' ? 'not found' : code === 'NOENTRY' ? 'directory has no extension entry omp can load' : code === 'NOTREG' ? 'manifest is not a regular file' : code === 'NOTFILE' ? 'is not a regular file or directory' : 'not readable'}: ${e}`);
         }
         return e;
       });

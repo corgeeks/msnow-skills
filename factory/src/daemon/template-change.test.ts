@@ -957,6 +957,33 @@ test('extension directory preflight follows omp entry resolution: absolute manif
   const fifo = await pack((root) => execFileSync('mkfifo', [join(root, 'pack', 'package.json')]));
   assert.equal(fifo.row('review', 1)?.status, 'failed');
   assert.match(fifo.row('review', 1)!.output!, /manifest is not a regular file/);
+
+  // omp scans every child: a valid entry does not excuse a later sibling whose manifest is a FIFO.
+  const sibling = await pack((root) => {
+    writeFileSync(join(root, 'pack', 'a.ts'), '');
+    mkdirSync(join(root, 'pack', 'z'));
+    execFileSync('mkfifo', [join(root, 'pack', 'z', 'package.json')]);
+  });
+  assert.equal(sibling.row('review', 1)?.status, 'failed');
+  assert.match(sibling.row('review', 1)!.output!, /manifest is not a regular file/);
+
+  // An index must be a file; manifest entries must be strings.
+  const dirIndex = await pack((root) => mkdirSync(join(root, 'pack', 'index.ts')));
+  assert.equal(dirIndex.row('review', 1)?.status, 'failed');
+  assert.match(dirIndex.row('review', 1)!.output!, /no extension entry/);
+
+  const nonString = await pack((root) => manifest(root, '', [1 as unknown as string, null as unknown as string]));
+  assert.equal(nonString.row('review', 1)?.status, 'failed');
+  assert.match(nonString.row('review', 1)!.output!, /no extension entry/);
+
+  // A top-level extension path that is a FIFO never reaches omp.
+  const fifoExt = profiled(t, false);
+  fifoExt.ctx.config = { ...fifoExt.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['ext.ts'] }] };
+  rmSync(join(fifoExt.root, 'ext.ts'));
+  execFileSync('mkfifo', [join(fifoExt.root, 'ext.ts')]);
+  await runChange(fifoExt.ctx);
+  assert.equal(fifoExt.row('review', 1)?.status, 'failed');
+  assert.match(fifoExt.row('review', 1)!.output!, /not a regular file or directory/);
 });
 
 test('capAppend cuts to 64 KiB with a closing note and leaves multi-byte characters whole', () => {
