@@ -923,6 +923,35 @@ test('an extension directory omp can load passes through; one with no entry fail
   assert.equal(a[a.indexOf('-e') + 1], join(g.root, 'pack'));
 });
 
+test('extension directory preflight follows omp entry resolution: absolute manifest entries pass, a lone child with a missing entry fails, a FIFO manifest fails without blocking', async (t) => {
+  const pack = async (setup: (root: string) => void) => {
+    const f = profiled(t, false);
+    f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['pack'] }] };
+    mkdirSync(join(f.root, 'pack'));
+    setup(f.root);
+    await runChange(f.ctx);
+    return f;
+  };
+  const manifest = (root: string, sub: string, entries: string[]) => {
+    mkdirSync(join(root, 'pack', sub), { recursive: true });
+    writeFileSync(join(root, 'pack', sub, 'package.json'), JSON.stringify({ omp: { extensions: entries } }));
+  };
+
+  const abs = await pack((root) => manifest(root, '', [join(root, 'ext.ts')]));
+  assert.equal(abs.row('review', 1)?.status, 'completed');
+
+  const lone = await pack((root) => manifest(root, 'child', ['./missing.ts']));
+  assert.equal(lone.row('review', 1)?.status, 'failed');
+  assert.match(lone.row('review', 1)!.output!, /no extension entry/);
+
+  const ok = await pack((root) => { manifest(root, 'child', ['./a.ts']); writeFileSync(join(root, 'pack', 'child', 'a.ts'), ''); });
+  assert.equal(ok.row('review', 1)?.status, 'completed');
+
+  const fifo = await pack((root) => execFileSync('mkfifo', [join(root, 'pack', 'package.json')]));
+  assert.equal(fifo.row('review', 1)?.status, 'failed');
+  assert.match(fifo.row('review', 1)!.output!, /manifest is not a regular file/);
+});
+
 test('capAppend cuts to 64 KiB with a closing note and leaves multi-byte characters whole', () => {
   assert.equal(capAppend('short'), 'short');
   const cut = capAppend('é'.repeat(40_000));

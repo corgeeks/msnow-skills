@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { accessSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, closeSync, existsSync, fstatSync, lstatSync, openSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -85,24 +85,36 @@ async function readHead(path: string, max: number): Promise<string> {
   } finally { await fh.close(); }
 }
 
-/** Entry points an extension directory declares in its package.json (`omp.extensions`, else legacy `pi.extensions`); [] if none or unreadable. */
+/** Entry points an extension directory declares in its package.json (`omp.extensions`, else legacy `pi.extensions`); [] if none, absent or unparsable. A manifest that is not a regular file throws (`NOTREG`): it is opened nonblocking, so a named pipe can neither hang the daemon before the session timeout exists nor be read. */
 function declaredEntries(dir: string): string[] {
+  let fd: number;
+  try { fd = openSync(join(dir, 'package.json'), constants.O_RDONLY | constants.O_NONBLOCK); } catch { return []; }
   try {
-    const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+    if (!fstatSync(fd).isFile()) throw Object.assign(new Error('manifest is not a regular file'), { code: 'NOTREG' });
+    const pkg = JSON.parse(readFileSync(fd, 'utf8'));
     const e = (pkg.omp ?? pkg.pi)?.extensions;
     return Array.isArray(e) ? e.map(String) : [];
-  } catch { return []; }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'NOTREG') throw err;
+    return [];
+  } finally { closeSync(fd); }
 }
 const hasIndex = (dir: string) => existsSync(join(dir, 'index.ts')) || existsSync(join(dir, 'index.js'));
-
-/** Whether omp (19.1.0, extension-loading.md "If configured path is a directory") finds an extension in `dir`: a non-empty manifest with an existing entry (authoritative), else index.ts/index.js, else a one-level scan for *.ts/*.js, subdirectories with an index or a manifest. */
-function loadsExtension(dir: string): boolean {
+/** A directory's own entry: a non-empty manifest is authoritative (entries resolve like `path.resolve(dir, e)`, so absolute ones stand; one existing entry suffices, even if the rest are missing); else index.ts/index.js. */
+function dirEntry(dir: string): boolean {
   const declared = declaredEntries(dir);
-  if (declared.length) return declared.some((e) => existsSync(join(dir, e)));
-  if (hasIndex(dir)) return true;
+  return declared.length ? declared.some((e) => existsSync(resolve(dir, e))) : hasIndex(dir);
+}
+
+/** Whether omp (19.x, extension-loading.md "If configured path is a directory") finds an extension in `dir`: its own entry, else a one-level scan for *.ts/*.js and subdirectories whose own entry (`dirEntry`) exists. */
+function loadsExtension(dir: string): boolean {
+  if (dirEntry(dir)) return true;
+  if (declaredEntries(dir).length) return false; // authoritative manifest: no index/scan fallback even when every entry is missing
   return readdirSync(dir).some((name) => {
     const p = join(dir, name);
-    try { return statSync(p).isDirectory() ? hasIndex(p) || declaredEntries(p).length > 0 : /\.(ts|js)$/.test(name); } catch { return false; }
+    let sub: boolean;
+    try { sub = statSync(p).isDirectory(); } catch { return false; }
+    return sub ? dirEntry(p) : /\.(ts|js)$/.test(name);
   });
 }
 
@@ -204,7 +216,7 @@ export function runKit(ctx: ChangeContext) {
           } else accessSync(e, constants.R_OK);
         } catch (err) {
           const code = (err as NodeJS.ErrnoException).code;
-          throw new Error(`session profile extension ${code === 'ENOENT' ? 'not found' : code === 'NOENTRY' ? 'directory has no extension entry omp can load' : 'not readable'}: ${e}`);
+          throw new Error(`session profile extension ${code === 'ENOENT' ? 'not found' : code === 'NOENTRY' ? 'directory has no extension entry omp can load' : code === 'NOTREG' ? 'manifest is not a regular file' : 'not readable'}: ${e}`);
         }
         return e;
       });
