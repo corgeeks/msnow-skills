@@ -33,7 +33,7 @@ Spec file: `{{spec_path}}`
 
 Review the diff against the item's accepted spec, not against your own idea of what it should do.
 
-1. Go through each **Do** item and each **Done when** criterion one at a time. Record each as met or unmet, with evidence: `file:line`, a test name, or command output. Run the test command (`{{test_cmd}}`) if useful.
+1. Go through each **Do** item and each **Done when** criterion one at a time. An item imported from a PRD task spec has its completion checklist under **Acceptance Criteria**; treat each of those as a **Done when** criterion, with the same evidence and severity rules. Record each as met or unmet, with evidence: `file:line`, a test name, or command output. Run the test command (`{{test_cmd}}`) if useful.
 2. Check that the diff does not break existing behaviour or tests.
 3. Check that the diff does not itself make a change **Out of scope** forbids.
 
@@ -51,7 +51,7 @@ End your reply with exactly one fenced `json` block, and nothing after it:
 
 `findings` lists concrete, actionable problems and notes. Each has a severity:
 
-- `blocking` means exactly one of: a Do item is not done; a Done when criterion is unmet; the diff breaks existing behaviour or tests; the diff adds a security or data-loss defect on a path real use reaches. Each blocking finding names the criterion or the broken behaviour.
+- `blocking` means exactly one of: a Do item is not done; a Done when (or Acceptance Criteria) criterion is unmet; the diff breaks existing behaviour or tests; the diff adds a security or data-loss defect on a path real use reaches. Each blocking finding names the criterion or the broken behaviour.
 - `advisory`: everything else: robustness against inputs or environments the spec does not mention, error-message wording, style, follow-ups. Advisory findings go to the human at the merge gate and never trigger rework.
 
 Rules:
