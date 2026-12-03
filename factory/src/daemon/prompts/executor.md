@@ -41,7 +41,9 @@ The reviewer requested these changes. **Done when** is your stopping condition: 
 
 {{review_findings}}
 
-Before committing, go through every reviewer finding and every instruction in the human notes one at a time and confirm the diff handles each. A reviewer finding may instead be out of scope or obsolete; a human instruction may not. The commit message ends with one line per finding or instruction saying what changed (or why the finding was not implemented or is obsolete).
+{{#architecture_doc}}Correcting a statement in {{architecture_doc}} that your diff made false is part of the required change, not scope expansion, even when the item does not name a doc update; make that correction (and a reviewer finding that cites it is not out of scope).
+
+{{/architecture_doc}}Before committing, go through every reviewer finding and every instruction in the human notes one at a time and confirm the diff handles each. A reviewer finding may instead be out of scope or obsolete; a human instruction may not. The commit message ends with one line per finding or instruction saying what changed (or why the finding was not implemented or is obsolete).
 {{/review_findings}}
 ## Review material for the human
 

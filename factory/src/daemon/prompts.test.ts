@@ -53,6 +53,12 @@ test('unknown var throws', () => {
   assert.throws(() => render('{{#nope}}x{{/nope}}', {}), /nope/);
 });
 
+test('executor rework: architecture-doc correction is not scope expansion', () => {
+  const base = { item_id: 1, title: 't', body: 'b', spec: '', spec_path: '', prd_path: '', human_notes: '', resume: false, failure_output: '', review_findings: 'F', artifacts_dir: '/tmp/art', test_cmd: 'npm test', iteration: 1 };
+  assert.ok(buildExecutorPrompt({ ...base, architecture_doc: 'docs/a.md' }).includes('Correcting a statement in docs/a.md that your diff made false is part of the required change, not scope expansion'));
+  assert.ok(!buildExecutorPrompt({ ...base, architecture_doc: null }).includes('made false'));
+});
+
 test('reviewer render', () => {
   const out = buildReviewerPrompt({ item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: '+added line', test_output: 'ok', human_notes: '', architecture_doc: 'docs/factory/architecture.md' });
   assert.ok(out.includes('+added line'));
