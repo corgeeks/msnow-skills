@@ -48,7 +48,7 @@ test('renderBrief: item, ancestors, children with deps, runs, gates, latest prop
   assert.deepEqual(md.split('\n').filter((l) => l.includes('```') && !l.startsWith('> ')), []);
   // every line of the body and proposal is inside a quote
   assert.match(md, /\n> BIG BODY\n/);
-  assert.match(md, /## Last retro \(run #\d+\)\n\nnotes: RETRO NOTES\nfindings:\n- FINDING ONE/);
+  assert.match(md, /## Last retro \(run #\d+\)\n\nnotes:\n\n> RETRO NOTES\n\nfindings:\n\n> FINDING ONE/);
 });
 
 test('renderBrief: a bare item has no optional sections; missing item throws', () => {
@@ -60,30 +60,40 @@ test('renderBrief: a bare item has no optional sections; missing item throws', (
   assert.throws(() => renderBrief(store, 999), /not found/);
 });
 
-test('renderBrief: unclosed fences and CR line breaks in body, note and proposal cannot swallow later sections', () => {
+const HOSTILE = ['\n```\nunclosed', '\r```\runclosed'];
+const FIELDS = ['title', 'body', 'proposal', 'gate note', 'retro notes', 'retro finding'];
+
+/** A brief whose one free-text field holds `hostile`; every other field is benign. */
+function briefWith(field: string, hostile: string): string {
   const store = createStore(openDb(join(mkdtempSync(join(tmpdir(), 'factory-brief-')), 'f.db')), createBus());
-  const item = store.createItem({ title: 'fenced', body: 'intro\n```\nunclosed body', template: 'plan' });
+  const item = store.createItem({ title: field === 'title' ? `fenced${hostile}` : 'fenced', body: field === 'body' ? `intro${hostile}` : 'BODY', template: 'plan' });
+  store.createItem({ title: 'kid', parent_id: item.id });
   const run = store.createRun({ item_id: item.id, template: 'plan', attempt: 1 });
   const pn = store.createNodeRun({ run_id: run.id, node: 'plan', iteration: 1 });
-  store.updateNodeRun(pn.id, { output: JSON.stringify({ ...plan, summary: 'S\r```\runclosed proposal' }), cost_usd: 0 });
+  store.updateNodeRun(pn.id, { output: JSON.stringify({ ...plan, summary: field === 'proposal' ? `S${hostile}` : 'S' }), cost_usd: 0 });
   store.transitionNodeRun(pn.id, 'pending', 'running');
   store.transitionNodeRun(pn.id, 'running', 'completed');
   const gate = store.openGate({ run_id: run.id, node: 'plan_gate', kind: 'plan', question: 'Approve?' });
-  store.decideGate(gate.id, 'reject', 'a\r```\rb\r\nc');
-  store.recordRetro({ run_id: run.id, failures: [], findings: ['F'], rework_count: 0, cost_usd: 0, duration_s: 1, notes: 'N' });
-  store.createItem({ title: 'kid', parent_id: item.id });
-  const md = renderBrief(store, item.id);
-  assert.doesNotMatch(md, /\r/);
-  // outside quotes there is no fence, so every later heading renders as a heading
-  assert.deepEqual(md.split('\n').filter((l) => l.includes('```') && !l.startsWith('>')), []);
-  for (const h of ['## Children', '## Runs', '## Gates', '## Latest plan proposal', '## Last retro']) assert.match(md, new RegExp(`\n${h}`));
-});
+  store.decideGate(gate.id, 'reject', field === 'gate note' ? `a${hostile}b` : 'N');
+  store.recordRetro({ run_id: run.id, failures: [], findings: [field === 'retro finding' ? `F${hostile}` : 'F'], rework_count: 0, cost_usd: 0, duration_s: 1, notes: field === 'retro notes' ? `N${hostile}` : 'N' });
+  return renderBrief(store, item.id);
+}
 
-test('renderBrief: a note of half a million lines renders without exceeding the argument limit', () => {
+for (const field of FIELDS) for (const hostile of HOSTILE) {
+  test(`renderBrief: an unclosed fence in ${field} (${JSON.stringify(hostile)}) cannot swallow later sections`, () => {
+    const md = briefWith(field, hostile);
+    assert.doesNotMatch(md, /\r/);
+    // escaped titles and quoted free text carry every backtick, so no fence line sits outside a quote
+    assert.deepEqual(md.split('\n').filter((l) => l.includes('```') && !l.startsWith('> ')), []);
+    for (const h of ['## Item', '## Children', '## Runs', '## Gates', '## Latest plan proposal', '## Last retro']) assert.match(md, new RegExp(`^${h}`, 'm'));
+  });
+}
+
+test('renderBrief: a multiline note close to the 1 MiB body limit renders without throwing', () => {
   const store = createStore(openDb(join(mkdtempSync(join(tmpdir(), 'factory-brief-')), 'f.db')), createBus());
   const item = store.createItem({ title: 'huge', template: 'plan' });
   const run = store.createRun({ item_id: item.id, template: 'plan', attempt: 1 });
   const gate = store.openGate({ run_id: run.id, node: 'plan_gate', kind: 'plan', question: 'Approve?' });
-  store.decideGate(gate.id, 'reject', '\n'.repeat(500_000));
+  store.decideGate(gate.id, 'reject', 'x\r'.repeat(1 << 19));
   assert.match(renderBrief(store, item.id), /## Gates/);
 });

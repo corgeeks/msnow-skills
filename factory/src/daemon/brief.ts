@@ -1,8 +1,11 @@
 import type { Store } from './store.ts';
 import { lastProposal } from './template-plan.ts';
 
-/** Free text (note, body, proposal) as one blockquote: a fence or heading inside it cannot open or close a block in the surrounding text. CRLF and bare CR are line breaks to Markdown, so they are normalized first; one joined string keeps huge inputs off the argument list. */
+/** Free text (note, body, proposal, finding) as one blockquote: a fence or heading inside it cannot open or close a block in the surrounding text. CRLF and bare CR are line breaks to Markdown, so they are normalized first; one joined string keeps huge inputs off the argument list. */
 const quote = (text: string) => text.replace(/\r\n?/g, '\n').split('\n').map((l) => `> ${l}`.trimEnd()).join('\n');
+
+/** A title as one Markdown-escaped line: line breaks become spaces, and inline syntax (code spans, emphasis, links, HTML) is backslash-escaped. */
+const oneLine = (text: string) => text.replace(/\r\n?|\n/g, ' ').trim().replace(/[\\`*_[\]<>|~&]/g, '\\$&');
 
 /** Markdown snapshot of everything the store knows about an item, so a human can resume a planning session in a harness days later. */
 export function renderBrief(store: Store, itemId: number): string {
@@ -10,7 +13,7 @@ export function renderBrief(store: Store, itemId: number): string {
   const detail = store.getItemDetail(itemId);
   const out: string[] = [];
 
-  out.push(`# Brief: #${item.id} ${item.title}`, '', '## Item', '',
+  out.push(`# Brief: #${item.id} ${oneLine(item.title)}`, '', '## Item', '',
     `- status: ${item.status}`, `- template: ${item.template}`, `- tier: ${item.tier ?? '-'}`, '', item.body ? quote(item.body) : '(no body)');
 
   const ancestors: string[] = [];
@@ -18,7 +21,7 @@ export function renderBrief(store: Store, itemId: number): string {
   for (let id = item.parent_id; id !== null && !seen.has(id);) {
     seen.add(id);
     const a = store.getItem(id);
-    ancestors.unshift(`- #${a.id} ${a.title}`);
+    ancestors.unshift(`- #${a.id} ${oneLine(a.title)}`);
     id = a.parent_id;
   }
   if (ancestors.length) out.push('', '## Ancestors (root first)', '', ...ancestors);
@@ -27,7 +30,7 @@ export function renderBrief(store: Store, itemId: number): string {
     out.push('', '## Children', '');
     for (const c of detail.children) {
       const deps = store.getDeps(c.id).map((d) => `#${d.id}`).join(', ');
-      out.push(`- #${c.id} ${c.title} [${c.status}] (deps: ${deps || 'none'})`);
+      out.push(`- #${c.id} ${oneLine(c.title)} [${c.status}] (deps: ${deps || 'none'})`);
     }
   }
 
@@ -60,8 +63,8 @@ export function renderBrief(store: Store, itemId: number): string {
   for (const r of detail.runs.toReversed()) {
     const retro = store.getRetro(r.id);
     if (!retro) continue;
-    out.push('', `## Last retro (run #${r.id})`, '', `notes: ${retro.notes || '-'}`);
-    if (retro.findings.length) out.push('findings:', ...retro.findings.map((f) => `- ${f}`));
+    out.push('', `## Last retro (run #${r.id})`, '', 'notes:', '', retro.notes ? quote(retro.notes) : '-');
+    if (retro.findings.length) out.push('', 'findings:', '', retro.findings.map((f) => quote(f)).join('\n\n'));
     break;
   }
 
