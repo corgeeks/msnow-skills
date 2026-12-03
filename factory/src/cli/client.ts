@@ -69,7 +69,7 @@ export async function latestSeq(api: Client, signal?: AbortSignal): Promise<numb
     if (s === undefined) hi = lo + step; else lo = s;
   }
   while (lo < hi) {
-    const mid: number = (lo + hi + 1) >> 1;
+    const mid = Math.floor((lo + hi + 1) / 2); // not `>> 1`: seqs may pass 2^31
     const s = await next(mid - 1); // first seq >= mid, if any
     if (s === undefined) hi = mid - 1; else lo = s;
   }

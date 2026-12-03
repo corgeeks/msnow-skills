@@ -10,7 +10,7 @@ import { createBus } from '../daemon/bus.ts';
 import { openDb } from '../daemon/db.ts';
 import { createApiServer } from '../daemon/http.ts';
 import { createStore, type Store } from '../daemon/store.ts';
-import { createClient, latestSeq } from './client.ts';
+import { createClient, latestSeq, type Client } from './client.ts';
 import { main } from './main.ts';
 
 let server: http.Server;
@@ -395,7 +395,7 @@ test('watch and wait survive a dropped connection during an in-stream item or ru
     sigint();
     assert.equal(await w, 0);
     const types = stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l)).map((e) => `${e.type}:${e.item_id}`);
-    assert.deepEqual(types.filter((t) => t.startsWith('item.created')).slice(0, 1), [`item.created:${child}`]); // not lost, not repeated
+    assert.ok(types.includes(`item.created:${child}`)); // the grandchild's creation (its parent lookup failed, so it is deferred and may come out after later events) is not lost
     assert.equal(new Set(types).size, types.length);
   } finally { px.close(); }
 });
@@ -652,4 +652,68 @@ test('latestSeq finds the head with single-event probes; wait replays in small p
     assert.equal(await cli(['wait', String(d), '--timeout', '10', '--port', px.port]), 0, stderr);
     assert.ok(urls.length > 0 && urls.every((u) => Number(/limit=(\d+)/.exec(u)![1]) <= 50), urls.join(' '));
   } finally { px.close(); }
+});
+
+test('latestSeq bisects sparse sequences past 2^31 without a negative probe', async () => {
+  const seqs = [5, 2 ** 30 + 3, 2 ** 31 + 11, 2 ** 32 + 1, 2 ** 32 + 9];
+  const api = { get: async (p: string) => {
+    const after = Number(/after=(\d+)/.exec(p)![1]);
+    assert.ok(after >= 0, p);
+    return seqs.filter((s) => s > after).slice(0, 1).map((seq) => ({ seq }));
+  } } as unknown as Client;
+  assert.equal(await latestSeq(api), 2 ** 32 + 9);
+});
+
+test('wait reports an open gate on the root although a later descendant request fails', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'EaR');
+    const child = await add('--title', 'EaC', '--parent', String(root));
+    const g = store.openGate({ run_id: store.createRun({ item_id: root, template: 't' }).id, node: 'n', kind: 'plan', question: 'first?' });
+    px.fault.before = (url) => (url === `/api/items/${child}` ? 503 : undefined);
+    assert.equal(await cli(['wait', String(root), '--timeout', '10', '--port', px.port]), 3, stderr);
+    assert.match(stdout, new RegExp(`^gate #${g.id} plan on #${root}: first\\?\n$`));
+  } finally { px.close(); }
+});
+
+test('a child created under an unrelated parent whose lookup fails does not stall watch or wait', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'DfR');
+    const other = await add('--title', 'DfO');
+    px.fault.before = (url) => (url === `/api/items/${other}` ? 503 : undefined);
+    const w = cli(['watch', String(root), '--json', '--port', px.port]);
+    const p = cli(['wait', String(root), '--timeout', '10', '--port', px.port]);
+    await new Promise((r) => setTimeout(r, 300));
+    const stranger = store.createItem({ title: 'stranger kid', parent_id: other }).id; // unplaceable now: held
+    const child = store.createItem({ title: 'kid', parent_id: root }).id;
+    const g = store.openGate({ run_id: store.createRun({ item_id: child, template: 't' }).id, node: 'n', kind: 'plan', question: 'deferred?' });
+    assert.equal(await p, 3, stderr);
+    assert.match(stdout, new RegExp(`gate #${g.id} plan on #${child}: deferred\\?`));
+    await until(() => stdout.includes('"gate.opened"'));
+    sigint();
+    assert.equal(await w, 0);
+    const created = stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l)).filter((e) => e.type === 'item.created').map((e) => e.item_id);
+    assert.deepEqual(created, [child]);
+    assert.ok(!created.includes(stranger));
+  } finally { px.close(); }
+});
+
+test('watch stops reading frames while stdout is backed up; SIGINT ends the wait for drain', async () => {
+  const root = await add('--title', 'BpR');
+  const lines: string[] = [];
+  const orig = process.stdout.write.bind(process.stdout);
+  const o = mock.method(process.stdout, 'write', (s: unknown, ...a: never[]) => (typeof s === 'string' ? (lines.push(s), false) : orig(s as Uint8Array, ...a)));
+  try {
+    const w = main(['watch', String(root), '--port', port]);
+    await new Promise((r) => setTimeout(r, 200));
+    for (let i = 0; i < 3; i++) store.createItem({ title: `bp${i}`, parent_id: root });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(lines.length, 1, lines.join(''));
+    process.stdout.emit('drain');
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(lines.length, 2, lines.join(''));
+    sigint(); // while waiting for the next drain
+    assert.equal(await w, 0);
+  } finally { o.mock.restore(); }
 });
