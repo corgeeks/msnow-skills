@@ -37,11 +37,11 @@ The previous iteration failed with this output. Fix the cause:
 {{#review_findings}}
 ## Rework: reviewer findings
 
-The reviewer requested these changes. Address every one, except where a finding conflicts with the human's additional requirements above (those take precedence; a finding they supersede is obsolete):
+The reviewer requested these changes. **Done when** is your stopping condition: fix the unmet criteria these findings cite, and do not widen scope. A finding that asks for work beyond the item's Do / Done when is not implemented; answer it in the commit message instead. Findings the human's additional requirements above supersede are obsolete (those take precedence).
 
 {{review_findings}}
 
-Before committing, go through every reviewer finding and every instruction in the human notes one at a time and confirm the diff handles each. The commit message ends with one line per finding or instruction saying what changed (or why it is obsolete).
+Before committing, go through every reviewer finding and every instruction in the human notes one at a time and confirm the diff handles each, or that it is out of scope or obsolete. The commit message ends with one line per finding or instruction saying what changed (or why it was not implemented or is obsolete).
 {{/review_findings}}
 ## Review material for the human
 

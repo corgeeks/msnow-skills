@@ -34,6 +34,8 @@ test('executor: resume and failure sections', () => {
   assert.ok(out.includes('A previous session was interrupted'));
   assert.ok(out.includes('BOOM 42') && out.includes('- fix x') && out.includes('try y'));
   assert.ok(out.includes('one line per finding or instruction'));
+  assert.ok(out.includes('**Done when** is your stopping condition') && out.includes('do not widen scope'));
+  assert.ok(out.includes('A finding that asks for work beyond the item\'s Do / Done when is not implemented; answer it in the commit message instead.'));
   assert.ok(!buildExecutorPrompt(exec).includes('one line per finding or instruction'));
   assert.ok(!out.includes('{{'));
 });
@@ -52,11 +54,14 @@ test('reviewer render', () => {
   assert.ok(out.includes('+added line'));
   assert.ok(out.includes('Do not modify, create, or delete any files, and do not commit. Changes you make will be reverted and reported.'));
   assert.ok(out.includes('{ "verdict": "approve" | "changes", "findings": [{ "severity": "blocking" | "advisory", "text": "..." }] }'));
-  assert.ok(out.includes('a correctness, security, data-loss, or spec-violation problem in code or docs that this diff adds or changes, fixable within this item\'s scope'));
+  assert.ok(out.includes('Go through each **Do** item and each **Done when** criterion one at a time. Record each as met or unmet, with evidence'));
+  assert.ok(out.includes('`blocking` means exactly one of: a Do item is not done; a Done when criterion is unmet; the diff breaks existing behaviour or tests; the diff adds a security or data-loss defect on a path real use reaches.'));
+  assert.ok(out.includes('robustness against inputs or environments the spec does not mention'));
+  assert.ok(!out.includes('Check correctness') && !out.includes('every blocking problem'));
   assert.ok(out.includes('with text starting `Follow-up: `'));
   assert.ok(out.includes('A statement in docs/factory/architecture.md that this diff makes false'));
   assert.ok(out.includes('the branch being behind `origin/main`'));
-  assert.ok(out.includes('one finding per root cause'));
+  assert.ok(out.includes('Report every unmet criterion in this round, one finding per root cause'));
   assert.ok(!buildReviewerPrompt({ item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'd', test_output: 'ok', human_notes: '', architecture_doc: null }).includes('that this diff makes false'));
   assert.ok(out.includes('Flag changes that make docs/factory/architecture.md inaccurate.'));
   assert.ok(!/\{\{\w/.test(out));
