@@ -380,8 +380,8 @@ test('watch and wait survive a dropped connection during an in-stream item or ru
     const w = cli(['watch', String(root), '--json', '--port', px.port]);
     const p = cli(['wait', String(root), '--timeout', '20', '--port', px.port]);
     await new Promise((r) => setTimeout(r, 300));
-    px.fault.prefix = '/api/items/'; px.fault.fail = 2; // the child's ancestry lookup, in both commands
-    const child = store.createItem({ title: 'fc', parent_id: root }).id;
+    px.fault.prefix = '/api/items/'; px.fault.fail = 2; // the ancestry lookup of the grandchild's parent, which is created after it, in both commands
+    const child = store.createItemsBatch([{ ref: 'g', parent_ref: 'c', title: 'fc' }, { ref: 'c', title: 'fcc' }], root).ids.g;
     await until(() => px.fault.hits >= 2);
     store.createItem({ title: 'fc2', parent_id: root });
     px.fault.prefix = '/api/runs/'; px.fault.fail = 1;
@@ -506,17 +506,79 @@ test('wait returns 3 when startup replay sees a closed gate and a newer open gat
   } finally { px.close(); }
 });
 
-test('wait reports a gate that was open at start although replaying an unrelated event cannot resolve its item', async () => {
+test('wait reports a gate that was open at start although replaying an unrelated item\'s event cannot resolve it', async () => {
   const px = await faultyProxy();
   try {
     const root = await add('--title', 'StR');
+    const other = await add('--title', 'StO');
     const g = store.openGate({ run_id: store.createRun({ item_id: root, template: 't' }).id, node: 'n', kind: 'plan', question: 'stalled?' });
-    let other = 0;
+    let fired = false;
     px.fault.before = (url) => {
-      if (!other && url === `/api/items/${root}`) other = store.createItem({ title: 'unrelated' }).id; // an event after the start seq
-      if (other && url === `/api/items/${other}`) return 503;
+      if (!fired && url === `/api/items/${root}`) { fired = true; store.transitionItem(other, 'draft', 'ready'); } // an event after the start seq
+      if (fired && url === `/api/items/${other}`) return 503;
     };
     assert.equal(await cli(['wait', String(root), '--timeout', '10', '--port', px.port]), 3, stderr);
     assert.match(stdout, new RegExp(`^gate #${g.id} plan on #${root}: stalled\\?\n$`));
   } finally { px.close(); }
+});
+
+test('an unrelated root created after start needs no lookup, even while lookups of it fail', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'UrR');
+    const w = cli(['watch', String(root), '--json', '--port', px.port]);
+    const p = cli(['wait', String(root), '--timeout', '10', '--port', px.port]);
+    await new Promise((r) => setTimeout(r, 300));
+    const other = store.createItem({ title: 'stranger' }).id;
+    px.fault.before = (url) => (url === `/api/items/${other}` ? 503 : undefined);
+    const child = store.createItem({ title: 'kid', parent_id: root }).id;
+    const g = store.openGate({ run_id: store.createRun({ item_id: child, template: 't' }).id, node: 'n', kind: 'plan', question: 'unrelated?' });
+    assert.equal(await p, 3, stderr);
+    assert.match(stdout, new RegExp(`gate #${g.id} plan on #${child}: unrelated\\?`));
+    await until(() => stdout.includes('"gate.opened"'));
+    sigint();
+    assert.equal(await w, 0);
+    const created = stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l)).filter((e) => e.type === 'item.created').map((e) => e.item_id);
+    assert.deepEqual(created, [child]);
+  } finally { px.close(); }
+});
+
+test('wait re-reads the gates on every pass: a gate opening during the final pass is not missed', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'FpR');
+    const child = await add('--title', 'FpC', '--parent', String(root));
+    const a = store.createRun({ item_id: root, template: 't' });
+    const b = store.createRun({ item_id: child, template: 't' });
+    store.transitionItem(child, 'draft', 'done');
+    let hits = 0;
+    let want = 0;
+    px.fault.before = (url) => { // run A is read first; each read of B is followed by a gate opening on A
+      if (url !== `/api/runs/${b.id}`) return;
+      hits++;
+      if (hits === 1) store.decideGate(store.openGate({ run_id: a.id, node: 'n', kind: 'plan', question: 'g1?' }).id, 'approve');
+      if (hits === 2) want = store.openGate({ run_id: a.id, node: 'n', kind: 'merge', question: 'g2?' }).id;
+    };
+    assert.equal(await cli(['wait', String(root), '--timeout', '10', '--port', px.port]), 3, stderr);
+    assert.ok(want && hits === 2, `hits ${hits}`);
+    assert.match(stdout, new RegExp(`^gate #${want} merge on #${root}: g2\\?\n$`));
+  } finally { px.close(); }
+});
+
+test('unrelated writes do not keep wait from reporting a gate or a finished item', async () => {
+  const root = await add('--title', 'NoiseR');
+  const child = await add('--title', 'NoiseC', '--parent', String(root));
+  const noise = setInterval(() => { store.createItem({ title: 'noise' }); }, 2);
+  try {
+    const p = run('wait', String(root), '--timeout', '10');
+    await new Promise((r) => setTimeout(r, 200));
+    const g = store.openGate({ run_id: store.createRun({ item_id: child, template: 't' }).id, node: 'n', kind: 'plan', question: 'noisy?' });
+    assert.equal(await p, 3, stderr);
+    assert.match(stdout, new RegExp(`^gate #${g.id} plan on #${child}: noisy\\?\n$`));
+    const d = await add('--title', 'NoiseD');
+    const p2 = run('wait', String(d), '--timeout', '10');
+    await new Promise((r) => setTimeout(r, 200));
+    store.transitionItem(d, 'draft', 'done');
+    assert.equal(await p2, 0, stderr);
+  } finally { clearInterval(noise); }
 });

@@ -215,7 +215,8 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal) {
   for (const id of ids) await walk(id);
   // In-stream lookups outlive a daemon restart: the pending event is held while the lookup retries.
   const lookup = <T>(path: string) => retryTransient<T>(() => api.get(path, signal), signal);
-  const under = async (id: number): Promise<boolean> => {
+  // `parent` is the creation event's own parent_id: an item whose creation frame says it has none needs no lookup.
+  const under = async (id: number, parent?: number | null): Promise<boolean> => {
     const chain: number[] = []; // unresolved ancestors, nearest first
     let r: boolean | undefined;
     for (let cur: number | null = id; r === undefined;) {
@@ -223,7 +224,7 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal) {
       else if (inScope.has(cur)) r = inScope.get(cur);
       else {
         chain.push(cur);
-        cur = (await lookup<ItemDetail>(`/api/items/${cur}`)).item.parent_id;
+        cur = cur === id && parent !== undefined ? parent : (await lookup<ItemDetail>(`/api/items/${cur}`)).item.parent_id;
       }
     }
     for (const c of chain) inScope.set(c, r);
@@ -233,7 +234,9 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal) {
     runs, items, lookup,
     /** Says whether `e` belongs to the scope, and tracks the runs it creates. */
     async admit(e: FactoryEvent): Promise<boolean> {
-      if (e.item_id === null || !(await under(e.item_id))) return false;
+      if (e.item_id === null) return false;
+      const p = e.type === 'item.created' ? e.data.parent_id : undefined;
+      if (!(await under(e.item_id, typeof p === 'number' || p === null ? p : undefined))) return false;
       if (e.type === 'run.created' && e.run_id !== null) runs.set(e.run_id, e.item_id);
       return true;
     },
@@ -297,17 +300,20 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
   const terminal = (status: unknown): status is 'done' | 'cancelled' => status === 'done' || status === 'cancelled';
   try {
     // seq first, then the snapshot: anything that changes after the snapshot is also in the stream from seq
-    let cursor = await latestSeq(api, ac.signal);
+    let seen = await latestSeq(api, ac.signal); // events up to here are admitted
+    const from = seen;
     const scope = await resolveScope(api, [id], ac.signal);
     const st: { fin?: [number, string] } = {}; // first finished item seen
-    /** True when `e` is the first finished-item event. */
-    const note = (e: FactoryEvent): boolean => {
-      if (st.fin || (e.type !== 'item.updated' && e.type !== 'item.created') || !terminal(e.data.status)) return false;
-      st.fin = [e.item_id!, e.data.status];
-      return true;
-    };
     const snap = scope.items.find((i) => terminal(i.status));
     if (snap) st.fin = [snap.id, snap.status];
+    let pending = true; // gates must be (re)read: the snapshot, a gate.opened or the first finished item arrived since the last read
+    /** Admits `e`; true when it belongs to the scope. */
+    const take = async (e: FactoryEvent): Promise<boolean> => {
+      if (!(await scope.admit(e))) return false;
+      if (e.type === 'gate.opened') pending = true;
+      if (!st.fin && (e.type === 'item.updated' || e.type === 'item.created') && terminal(e.data.status)) { st.fin = [e.item_id!, e.data.status]; pending = true; }
+      return true;
+    };
     // An open gate wins over a finished item (closing an item does not close its gates), so every result waits on this check.
     // It reads every run in scope, not just the one an event names: the reads are not atomic, and a closed gate on a run says nothing about its others.
     const openGate = async (): Promise<number | undefined> => {
@@ -316,29 +322,33 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
         if (g) return gate(g, item);
       }
     };
-    // Admits the events after `cursor` (new items and runs, finished items), repeating the gate check until no event arrived meanwhile.
+    // Admits the events up to the log's head, then reads the gates if one may have opened. Events landing during the reads are admitted
+    // next, and only a gate that opened in scope sends it round again, so unrelated writes never hold it up. A gate that is read open is
+    // reported at once. Re-entrant: `seen` and `pending` survive a failed lookup.
     const settle = async (): Promise<number | undefined> => {
-      for (let n = -1; n !== cursor;) {
-        n = cursor;
-        for await (const page of eventPages(api, cursor, ac.signal)) {
-          for (const e of page) if (await scope.admit(e)) note(e);
-          cursor = page[page.length - 1].seq;
+      for (;;) {
+        for await (const page of eventPages(api, seen, ac.signal)) {
+          for (const e of page) { await take(e); seen = e.seq; }
         }
-        const code = await openGate();
-        if (code !== undefined) return code;
+        if (!pending) return;
+        pending = false;
+        try {
+          const code = await openGate();
+          if (code !== undefined) return code;
+        } catch (e) { pending = true; throw e; }
       }
     };
     // Known runs first: replaying events needs lookups of unrelated items, which must not delay a gate that is already open.
     const code = (await openGate()) ?? (await settle());
     if (code !== undefined) return code;
     if (st.fin) return finished(st.fin[0], st.fin[1]);
-    for await (const f of api.follow(cursor, ac.signal)) {
-      if (f.kind !== 'event') continue;
+    for await (const f of api.follow(from, ac.signal)) {
+      if (f.kind !== 'event' || f.event.seq <= seen) continue; // settled events are covered by a gate read
       const e = f.event;
-      cursor = Math.max(cursor, e.seq);
-      if (!(await scope.admit(e))) continue;
-      if (!note(e) && e.type !== 'gate.opened') continue;
-      // in-stream reads outlive a daemon restart; settle resumes from its cursor
+      // in-stream lookups and reads outlive a daemon restart; the pending event is held until they succeed
+      await retryTransient(async () => { await take(e); }, ac.signal);
+      seen = e.seq;
+      if (!pending) continue;
       const code = await retryTransient(settle, ac.signal);
       if (code !== undefined) return code;
       if (st.fin) return finished(st.fin[0], st.fin[1]);
