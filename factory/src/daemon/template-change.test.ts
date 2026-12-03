@@ -923,7 +923,7 @@ test('an extension directory omp can load passes through; one with no entry fail
   assert.equal(a[a.indexOf('-e') + 1], join(g.root, 'pack'));
 });
 
-test('extension directory preflight follows omp entry resolution: absolute manifest entries pass, a lone child with a missing entry fails, a FIFO manifest fails without blocking', async (t) => {
+test('extension directory preflight follows omp entry resolution: absolute manifest entries pass, a lone child with a missing entry fails, a manifest entry that is a directory needs an index, a FIFO manifest fails without blocking', async (t) => {
   const pack = async (setup: (root: string) => void) => {
     const f = profiled(t, false);
     f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['pack'] }] };
@@ -946,6 +946,13 @@ test('extension directory preflight follows omp entry resolution: absolute manif
 
   const ok = await pack((root) => { manifest(root, 'child', ['./a.ts']); writeFileSync(join(root, 'pack', 'child', 'a.ts'), ''); });
   assert.equal(ok.row('review', 1)?.status, 'completed');
+
+  const emptyDir = await pack((root) => { manifest(root, '', ['./sub']); mkdirSync(join(root, 'pack', 'sub')); });
+  assert.equal(emptyDir.row('review', 1)?.status, 'failed');
+  assert.match(emptyDir.row('review', 1)!.output!, /no extension entry/);
+
+  const indexed = await pack((root) => { manifest(root, '', ['./sub']); mkdirSync(join(root, 'pack', 'sub')); writeFileSync(join(root, 'pack', 'sub', 'index.js'), ''); });
+  assert.equal(indexed.row('review', 1)?.status, 'completed');
 
   const fifo = await pack((root) => execFileSync('mkfifo', [join(root, 'pack', 'package.json')]));
   assert.equal(fifo.row('review', 1)?.status, 'failed');

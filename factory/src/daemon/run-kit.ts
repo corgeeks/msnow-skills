@@ -100,10 +100,17 @@ function declaredEntries(dir: string): string[] {
   } finally { closeSync(fd); }
 }
 const hasIndex = (dir: string) => existsSync(join(dir, 'index.ts')) || existsSync(join(dir, 'index.js'));
+/** What omp can load from a declared entry path: a file, or a directory with index.ts/index.js (a directory without one resolves to nothing). */
+function loadable(p: string): boolean {
+  try {
+    const st = statSync(p);
+    return st.isFile() || (st.isDirectory() && hasIndex(p));
+  } catch { return false; }
+}
 /** A directory's own entry: a non-empty manifest is authoritative (entries resolve like `path.resolve(dir, e)`, so absolute ones stand; one existing entry suffices, even if the rest are missing); else index.ts/index.js. */
 function dirEntry(dir: string): boolean {
   const declared = declaredEntries(dir);
-  return declared.length ? declared.some((e) => existsSync(resolve(dir, e))) : hasIndex(dir);
+  return declared.length ? declared.some((e) => loadable(resolve(dir, e))) : hasIndex(dir);
 }
 
 /** Whether omp (19.x, extension-loading.md "If configured path is a directory") finds an extension in `dir`: its own entry, else a one-level scan for *.ts/*.js and subdirectories whose own entry (`dirEntry`) exists. */
@@ -112,9 +119,9 @@ function loadsExtension(dir: string): boolean {
   if (declaredEntries(dir).length) return false; // authoritative manifest: no index/scan fallback even when every entry is missing
   return readdirSync(dir).some((name) => {
     const p = join(dir, name);
-    let sub: boolean;
-    try { sub = statSync(p).isDirectory(); } catch { return false; }
-    return sub ? dirEntry(p) : /\.(ts|js)$/.test(name);
+    let st;
+    try { st = statSync(p); } catch { return false; }
+    return st.isDirectory() ? dirEntry(p) : st.isFile() && /\.(ts|js)$/.test(name);
   });
 }
 
