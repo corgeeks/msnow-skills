@@ -88,9 +88,13 @@ test('local overlay: tier caps are range-checked on the merged result; a local v
   writeFileSync(base, JSON.stringify({ caps: { itemCostUsd: { light: 0 } } }));
   writeFileSync(local, JSON.stringify({ caps: { itemCostUsd: { light: 2 } } }));
   assert.equal(loadConfig(base, local).caps.itemCostUsd.light, 2);
-  assert.throws(() => loadConfig(base), /caps\.itemCostUsd\.light/);
   writeFileSync(local, JSON.stringify({ caps: { itemCostUsd: { light: -1 } } }));
-  assert.throws(() => loadConfig(base, local), /caps\.itemCostUsd\.light/);
+  assert.throws(() => loadConfig(base, local), (e: Error) => e.message.startsWith(local) && !e.message.includes(base) && /caps\.itemCostUsd\.light/.test(e.message));
+  // A bad cap that only the committed file supplies is attributed to it, with or without a local file.
+  writeFileSync(local, JSON.stringify({ caps: { sessionMinutes: 5 } }));
+  for (const args of [[base], [base, local]] as const) {
+    assert.throws(() => loadConfig(args[0], args[1]), (e: Error) => e.message.startsWith(base) && !e.message.includes('undefined') && !e.message.includes(local) && /caps\.itemCostUsd\.light/.test(e.message));
+  }
 });
 
 test('read errors other than ENOENT name the file', () => {

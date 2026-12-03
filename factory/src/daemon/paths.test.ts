@@ -52,3 +52,23 @@ test('a dangling config.local.json symlink counts as present and is refused when
   writeFileSync(join(p.factoryDir, '.gitignore'), '*.local.*\n');
   assert.equal(unignoredLocalConfig(r.root, p.localConfig), null);
 });
+
+test('a tracked local config is refused even when an ignore rule matches; a negated rule does not ignore it', (t) => {
+  const r = makeRepos();
+  t.after(() => rmSync(r.dir, { recursive: true, force: true }));
+  const excludes = join(r.dir, 'excludes');
+  writeFileSync(excludes, '');
+  git(r.root, ['config', 'core.excludesFile', excludes]);
+  const p = resolvePaths(r.root);
+  mkdirSync(p.factoryDir);
+  writeFileSync(p.localConfig, '{}');
+  const ignore = join(p.factoryDir, '.gitignore');
+  writeFileSync(ignore, '*.local.*\n!config.local.json\n');
+  assert.match(unignoredLocalConfig(r.root, p.localConfig)!, /git rm --cached/); // negated
+  writeFileSync(ignore, '*.local.*\n');
+  assert.equal(unignoredLocalConfig(r.root, p.localConfig), null);
+  git(r.root, ['add', '-f', p.localConfig]);
+  assert.match(unignoredLocalConfig(r.root, p.localConfig)!, /git rm --cached/); // staged
+  git(r.root, ['rm', '-q', '--cached', p.localConfig]);
+  assert.equal(unignoredLocalConfig(r.root, p.localConfig), null);
+});

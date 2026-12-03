@@ -50,12 +50,12 @@ function merge(def: unknown, raw: unknown, path: string): unknown {
 /** Keys and types only (no range checks), so each file can be checked alone before overlaying. */
 const checkShape = (raw: unknown) => merge(DEFAULT_CONFIG, raw, '') as Config;
 
+const badTier = (c: Config) => TIERS.find((t) => !(Number.isFinite(c.caps.itemCostUsd[t]) && c.caps.itemCostUsd[t] > 0));
+
 export function parseConfig(raw: unknown): Config {
   const c = checkShape(raw);
-  for (const t of TIERS) {
-    const v = c.caps.itemCostUsd[t];
-    if (!(Number.isFinite(v) && v > 0)) throw new Error(`config: caps.itemCostUsd.${t} must be a finite number greater than 0`);
-  }
+  const t = badTier(c);
+  if (t) throw new Error(`config: caps.itemCostUsd.${t} must be a finite number greater than 0`);
   return c;
 }
 
@@ -90,9 +90,13 @@ export function loadConfig(path: string, localPath?: string): Config {
   const base = readRaw(path);
   const local = localPath === undefined ? null : readRaw(localPath);
   if (base === null && local === null) return structuredClone(DEFAULT_CONFIG);
+  const merged = base === null ? local : local === null ? base : overlay(base, local);
   try {
-    return parseConfig(base === null ? local : local === null ? base : overlay(base, local));
+    return parseConfig(merged);
   } catch (e) {
-    throw new Error(`${path} + ${localPath}: ${(e as Error).message}`);
+    // Keys and types passed per file, so only a tier cap can fail here: name the file that supplied the effective value.
+    const t = badTier(checkShape(merged))!;
+    const fromLocal = ((local as Config | null)?.caps?.itemCostUsd?.[t]) !== undefined;
+    throw new Error(`${fromLocal ? localPath : path}: ${(e as Error).message}`);
   }
 }

@@ -35,5 +35,5 @@ export function unignoredLocalConfig(root: string, file: string): string | null 
   const r = spawnSync('git', ['check-ignore', '-q', file], { cwd: root });
   if (r.status === 0) return null;
   const why = r.status === 1 ? 'git does not ignore it' : `git check-ignore failed: ${String(r.stderr).trim() || r.error?.message}`;
-  return `factory: ${file} exists but ${why}. Add \`*.local.*\` to .factory/.gitignore so it is never committed, then start again.`;
+  return `factory: ${file} exists but ${why}. The file must be untracked and matched by an ignore rule that no later '!' rule negates: add '*.local.*' to .factory/.gitignore (or fix the negation), and if it is already tracked or staged, run 'git rm --cached ${file}' first. Then start again.`;
 }
