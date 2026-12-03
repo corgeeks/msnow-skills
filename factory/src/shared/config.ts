@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { TIERS, type Config } from './types.ts';
+import { dirname, join } from 'node:path';
+import { TIERS, type Config, type SessionProfile } from './types.ts';
 
 export const DEFAULT_CONFIG: Config = {
   port: 7317,
@@ -13,6 +14,7 @@ export const DEFAULT_CONFIG: Config = {
   git: { stateCommitPrefix: 'factory: state', stateCommitDebounceSec: 60, commitState: true },
   defaultTestCmd: 'npm ci --prefix factory --prefer-offline --no-audit --no-fund && npm test --prefix factory && npm run typecheck --prefix factory',
   architectureDoc: 'docs/factory/architecture.md',
+  sessions: [],
 };
 
 // Maps whose keys are open (any string key, string value).
@@ -20,6 +22,34 @@ const OPEN_MAPS = new Set(['roles.reviewer']);
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
+
+const strings = (v: unknown, at: string): string[] => {
+  if (!Array.isArray(v) || !v.every((x) => typeof x === 'string')) throw new Error(`config: ${at} must be an array of strings`);
+  return v;
+};
+const FIELDS = ['name', 'match', 'skills', 'extensions', 'append'];
+const MATCHERS = ['nodes', 'types', 'projects'];
+
+/** `sessions` is validated explicitly: `merge` does not look inside arrays. Unique names, known fields only, strings only. */
+function sessions(raw: unknown): SessionProfile[] {
+  if (!Array.isArray(raw)) throw new Error('config: sessions must be an array');
+  const names = new Set<string>();
+  return raw.map((p, i) => {
+    const at = `sessions[${i}]`;
+    if (!isObject(p)) throw new Error(`config: ${at} must be an object`);
+    for (const k of Object.keys(p)) if (!FIELDS.includes(k)) throw new Error(`config: unknown key ${at}.${k}`);
+    if (typeof p.name !== 'string' || p.name === '') throw new Error(`config: ${at}.name must be a non-empty string`);
+    if (names.has(p.name)) throw new Error(`config: ${at}.name '${p.name}' is not unique`);
+    names.add(p.name);
+    if (!isObject(p.match)) throw new Error(`config: ${at}.match must be an object`);
+    for (const [k, v] of Object.entries(p.match)) {
+      if (!MATCHERS.includes(k)) throw new Error(`config: unknown key ${at}.match.${k}`);
+      strings(v, `${at}.match.${k}`);
+    }
+    for (const k of ['skills', 'extensions', 'append']) if (k in p) strings(p[k], `${at}.${k}`);
+    return p as unknown as SessionProfile;
+  });
+}
 
 function merge(def: unknown, raw: unknown, path: string): unknown {
   const at = path || '<root>';
@@ -39,6 +69,7 @@ function merge(def: unknown, raw: unknown, path: string): unknown {
     }
     return out;
   }
+  if (path === 'sessions') return sessions(raw);
   if (path === 'architectureDoc') {
     if (raw !== null && !(typeof raw === 'string' && raw !== '')) throw new Error(`config: ${at} must be a non-empty string or null`);
     return raw;
@@ -56,13 +87,28 @@ export function parseConfig(raw: unknown): Config {
   return c;
 }
 
-export function loadConfig(path: string): Config {
-  let text: string;
+/** Reads a JSON file; undefined if it does not exist. */
+function readJson(path: string): unknown {
   try {
-    text = readFileSync(path, 'utf8');
+    return JSON.parse(readFileSync(path, 'utf8'));
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return structuredClone(DEFAULT_CONFIG);
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw e;
   }
-  return parseConfig(JSON.parse(text));
+}
+
+/** `local` over `base`: objects merge key by key, anything else is replaced; `sessions` is the one concatenation (base first), so per-repo and per-user profiles both apply. */
+function overlay(base: unknown, local: unknown, path = ''): unknown {
+  if (path === 'sessions' && Array.isArray(base) && Array.isArray(local)) return [...base, ...local];
+  if (!isObject(base) || !isObject(local)) return local;
+  const out = { ...base };
+  for (const [k, v] of Object.entries(local)) out[k] = Object.hasOwn(base, k) ? overlay(base[k], v, path ? `${path}.${k}` : k) : v;
+  return out;
+}
+
+/** The committed config, with the sibling `config.local.json` (per-user, uncommitted) laid over it. Either may be missing. */
+export function loadConfig(path: string): Config {
+  const local = readJson(join(dirname(path), 'config.local.json'));
+  const base = readJson(path);
+  return parseConfig(local === undefined ? base ?? {} : overlay(base ?? {}, local));
 }

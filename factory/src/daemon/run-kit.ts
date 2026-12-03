@@ -1,12 +1,13 @@
 import { randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
 import { ingest, symlinked } from './artifacts.ts';
 import { git } from './git.ts';
+import { resolveProfiles } from './profiles.ts';
 import { computeRetro } from './retro.ts';
 import { ConflictError, type NodeRunPatch, type Store } from './store.ts';
 import type { ChangeContext } from './template-change.ts';
-import { costGatePrefix, isCostGate, type Config, type Gate, type ItemStatus, type NodeRun, type Run, type RunStatus, type Tier } from '../shared/types.ts';
+import { costGatePrefix, isCostGate, type Config, type Gate, type ItemStatus, type NodeRun, type Run, type RunStatus, type Tier, type WorkItem } from '../shared/types.ts';
 
 // Shared by every template runner: cost cap, gate history helpers, the per-run kit, and the re-entrant driver with fail-fast (D-41).
 
@@ -52,6 +53,16 @@ export function costGate<N extends string>(i: StepInput, node: N): { kind: 'open
   // At least one micro-dollar of headroom: a sub-micro tier cap would otherwise round to the spend it was approved at and gate again at once.
   const cap = micros(i.approvedSpend) + Math.max(1, micros(i.config.caps.itemCostUsd[i.tier ?? 'standard']));
   return micros(i.itemCost) >= cap ? { kind: 'open_cost_gate', node, spent: i.itemCost, cap: cap / 1e6 } : undefined;
+}
+
+const MAX_APPEND = 64 * 1024;
+const CUT_NOTE = '\n\n[append text truncated at 64 KiB]';
+
+/** `text` cut to MAX_APPEND bytes including a closing note; unchanged if it fits. A multi-byte character split by the cut is dropped. */
+export function capAppend(text: string): string {
+  const b = Buffer.from(text);
+  if (b.length <= MAX_APPEND) return text;
+  return b.subarray(0, MAX_APPEND - Buffer.byteLength(CUT_NOTE)).toString().replace(/\uFFFD$/, '') + CUT_NOTE;
 }
 
 export type RunKit = ReturnType<typeof runKit>;
@@ -136,9 +147,24 @@ export function runKit(ctx: ChangeContext) {
       store.recordRetro(retro);
       end('completed');
     },
-    async session(node: string, prompt: string, model: string, cwd: string) {
+    /** D-129: runs the profiles matching `i` and `node` into the session: skill instructions, persona files and personal learnings as one appended system prompt, extensions as `-e`. A missing append or extension file throws (fails the node, D-41); `.factory/learnings.local.md` is optional. */
+    async session(i: WorkItem, node: string, prompt: string, model: string, cwd: string) {
+      const r = resolveProfiles(config, { node, type: i.type, project_key: i.project_key });
+      const abs = (p: string) => (isAbsolute(p) ? p : resolve(paths.root, p));
+      const extensions = r.extensions.map((e) => {
+        if (!existsSync(abs(e))) throw new Error(`session profile extension not found: ${e}`);
+        return abs(e);
+      });
+      const learnings = join(paths.root, '.factory', 'learnings.local.md');
+      const parts = [
+        ...r.skills.map((s) => `Read skill://${s} before you start; follow it.`),
+        ...r.append.map((a) => `## ${a.profile}\n\n${readFileSync(abs(a.path), 'utf8').trim()}`),
+        ...(existsSync(learnings) ? [`## Personal learnings\n\n${readFileSync(learnings, 'utf8').trim()}`] : []),
+      ];
+      if (r.profiles.length) bus.publishActivity({ run_id: runId, node, text: `profiles: ${r.profiles.map((p) => p.name).join(', ')}`, at: now() });
       const o = await ctx.runSession(prompt, {
-        cwd, model, sessionDir: paths.sessionsDir,
+        cwd, model, sessionDir: paths.sessionsDir, extensions,
+        ...(parts.length && { appendSystemPrompt: capAppend(parts.join('\n\n')) }),
         timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
         onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
       });

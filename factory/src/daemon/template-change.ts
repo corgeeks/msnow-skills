@@ -218,7 +218,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
           resume: s.resume === true,
           artifacts_dir: k.stage(),
         });
-        const o = await session('build', prompt, model, w);
+        const o = await session(i, 'build', prompt, model, w);
         wt.commitAll(w, `factory: #${i.id} ${i.title}`);
         const ok = o.status === 'completed' && wt.commitsAhead(w, 'origin/main') > 0;
         // On success the head is recorded so an interrupted review can recover its pre-review SHA.
@@ -252,7 +252,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         const prompt = buildReviewerPrompt({
           ...common(i, w), diff: git(w, ['diff', 'origin/main...HEAD'], { maxBuffer: 256 << 20 }) /* node's 1 MiB default fails a large diff */, test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(gates),
         });
-        const o = await session('review', prompt, model, w);
+        const o = await session(i, 'review', prompt, model, w);
         const v: Verdict = o.status === 'completed' ? parseVerdict(o.finalText) : { verdict: 'changes', findings: [{ severity: 'blocking', text: `reviewer session ${o.status}` }] };
         if (k.contain(w, pre)) reverted = true;
         if (reverted) v.findings.push({ severity: 'advisory', text: REVERTED });

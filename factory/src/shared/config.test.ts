@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_CONFIG, loadConfig, parseConfig } from './config.ts';
@@ -56,4 +56,19 @@ test('architectureDoc: default, non-empty string or null accepted; anything else
   assert.equal(parseConfig({ architectureDoc: 'docs/arch.md' }).architectureDoc, 'docs/arch.md');
   assert.equal(parseConfig({ architectureDoc: null }).architectureDoc, null);
   for (const v of ['', 1, true, {}, []]) assert.throws(() => parseConfig({ architectureDoc: v }), /architectureDoc/);
+});
+
+test('config.local.json: sessions are concatenated after the committed ones, other keys override', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ port: 1, caps: { sessionMinutes: 5 }, sessions: [{ name: 'repo', match: {} }] }));
+  writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ caps: { sessionMinutes: 9 }, sessions: [{ name: 'me', match: {} }] }));
+  const c = loadConfig(join(dir, 'config.json'));
+  assert.deepEqual(c.sessions.map((p) => p.name), ['repo', 'me']);
+  assert.equal(c.caps.sessionMinutes, 9);
+  assert.equal(c.caps.sessionCostUsd, DEFAULT_CONFIG.caps.sessionCostUsd);
+  assert.equal(c.port, 1);
+  writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ sessions: [{ name: 'repo', match: {} }] }));
+  assert.throws(() => loadConfig(join(dir, 'config.json')), /not unique/);
+  writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ sessions: [{ name: 'me', match: {} }] }));
+  assert.deepEqual(loadConfig(join(dir, 'nope.json')).sessions.map((p) => p.name), ['me']); // local alone
 });

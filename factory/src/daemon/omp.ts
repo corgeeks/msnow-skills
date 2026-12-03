@@ -7,6 +7,7 @@ export interface SessionOptions {
   maxCostUsd: number;          // passed as --max-cost
   timeoutMs: number;           // enforced by the runner, NOT --max-time
   appendSystemPrompt?: string; // passed as --append-system-prompt
+  extensions?: string[];       // each passed as -e <path>
   command?: string[];          // default ['omp']; tests pass ['node', 'test/fakes/fake-omp.ts']
   onActivity?: (text: string) => void;
   graceMs?: { ready?: number; exit?: number; abort?: number }; // defaults 30000 / 10000 / 15000; tests shrink them
@@ -50,6 +51,7 @@ export function runSession(prompt: string, opts: SessionOptions): Promise<Sessio
   const [cmd, ...pre] = opts.command ?? ['omp'];
   const args = [...pre, '--mode', 'rpc', '--no-ui', '--approval-mode', 'yolo', '--model', opts.model, '--cwd', opts.cwd,
     '--session-dir', opts.sessionDir, '--max-cost', String(opts.maxCostUsd)];
+  for (const e of opts.extensions ?? []) args.push('-e', e);
   if (opts.appendSystemPrompt !== undefined) args.push('--append-system-prompt', opts.appendSystemPrompt);
 
   const { promise, resolve } = Promise.withResolvers<SessionOutcome>();

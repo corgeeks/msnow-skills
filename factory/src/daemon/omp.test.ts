@@ -128,6 +128,10 @@ test('argv flags', async () => {
   await runSession('hi', opts({ appendSystemPrompt: 'be brief' }));
   argv = JSON.parse(readFileSync(file, 'utf8'));
   assert.equal(val('--append-system-prompt'), 'be brief');
+  assert.ok(!argv.includes('-e'));
+  await runSession('hi', opts({ extensions: ['/x/a.ts', '/x/b.ts'] }));
+  argv = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual(argv.flatMap((a, i) => (a === '-e' ? [argv[i + 1]] : [])), ['/x/a.ts', '/x/b.ts']);
 });
 
 test('killAllSessions: pending session resolves crashed', async () => {

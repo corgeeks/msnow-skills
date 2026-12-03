@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
@@ -9,7 +9,7 @@ import { runSession, type SessionOptions } from './omp.ts';
 import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
 import { cutDiff, INTERRUPTED, nextStep, RESTART_HINT, REVERTED, runChange, type ChangeContext } from './template-change.ts';
-import { costGateSpend, type StepInput } from './run-kit.ts';
+import { capAppend, costGateSpend, type StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { testText } from './retro.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
@@ -781,4 +781,61 @@ test('touches_factory: leading-space package dir is detected; a diff elsewhere i
   assert.equal(await touches(' factory', (r) => join(r, ' factory')), true);
   assert.equal(await touches('other', (r) => join(r, ' factory')), false);
   assert.equal(await touches('anything', (r) => r), true);
+});
+
+// ── session profiles (D-129) ──
+
+function profiled(t: TestContext, learnings: boolean) {
+  const f: ReturnType<typeof setup> = setup(t, {
+    script: ({ role }) => [`FAKE_OMP_ARGV_FILE=${f.dir}/argv-${role}.json`, ...defaultScript({ role, n: 1 })],
+  });
+  mkdirSync(join(f.root, '.factory', 'personas'), { recursive: true });
+  writeFileSync(join(f.root, '.factory', 'personas', 'ui.md'), 'Be a picky UI reviewer.\n');
+  writeFileSync(join(f.root, 'ext.ts'), '');
+  if (learnings) writeFileSync(join(f.root, '.factory', 'learnings.local.md'), 'Prefer small diffs.\n');
+  f.ctx.config = { ...config, sessions: [
+    { name: 'ui', match: { nodes: ['build'] }, skills: ['impeccable'], extensions: ['ext.ts'], append: ['.factory/personas/ui.md'] },
+    { name: 'mine', match: {}, extensions: ['ext.ts'] },
+  ] };
+  const argv = (role: string): string[] => JSON.parse(readFileSync(join(f.dir, `argv-${role}.json`), 'utf8'));
+  const appended = (role: string) => { const a = argv(role); return a[a.indexOf('--append-system-prompt') + 1]; };
+  return Object.assign(f, { argv, appended });
+}
+
+test('profiles reach the session: -e once per extension, one append with skill line, persona and personal learnings; first activity names the profiles', async (t) => {
+  const f = profiled(t, true);
+  const acts: Activity[] = [];
+  f.bus.subscribeActivity((a) => acts.push(a));
+  await runChange(f.ctx);
+  const a = f.argv('build');
+  assert.deepEqual(a.flatMap((x, i) => (x === '-e' ? [a[i + 1]] : [])), [join(f.root, 'ext.ts')]);
+  assert.equal(a.filter((x) => x === '--append-system-prompt').length, 1);
+  assert.equal(f.appended('build'), 'Read skill://impeccable before you start; follow it.\n\n## ui\n\nBe a picky UI reviewer.\n\n## Personal learnings\n\nPrefer small diffs.');
+  assert.equal(f.appended('review'), '## Personal learnings\n\nPrefer small diffs.'); // profile 'ui' is build-only
+  assert.deepEqual(f.argv('review').filter((x) => x === '-e').length, 1); // 'mine' matches every node
+  assert.deepEqual(acts.filter((x) => x.node === 'build').map((x) => x.text).slice(0, 1), ['profiles: ui, mine']);
+});
+
+test('a missing learnings.local.md is fine; a missing append or extension file fails the node', async (t) => {
+  const f = profiled(t, false);
+  await runChange(f.ctx);
+  assert.equal(f.row('build', 1)?.status, 'completed');
+  assert.ok(!f.appended('build').includes('Personal learnings'));
+
+  for (const gone of ['.factory/personas/ui.md', 'ext.ts']) {
+    const g = profiled(t, false);
+    rmSync(join(g.root, gone));
+    await runChange(g.ctx);
+    assert.equal(g.row('build', 1)?.status, 'failed');
+    assert.match(g.row('build', 1)!.output!, /not found|ENOENT/);
+    assert.equal(g.store.getRun(g.runId).status, 'failed');
+  }
+});
+
+test('capAppend cuts to 64 KiB with a closing note and leaves multi-byte characters whole', () => {
+  assert.equal(capAppend('short'), 'short');
+  const cut = capAppend('é'.repeat(40_000));
+  assert.ok(Buffer.byteLength(cut) <= 64 * 1024);
+  assert.match(cut, /\[append text truncated at 64 KiB\]$/);
+  assert.ok(!cut.includes('\uFFFD'));
 });
