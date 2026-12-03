@@ -66,9 +66,13 @@ function Page() {
         </dl>
       </Surface>
 
-      <Surface title="Description">
-        <Markdown text={item.body} acceptance />
-      </Surface>
+      <Markdown
+        text={item.body}
+        acceptance
+        surface={(part, body) => (part === 'description'
+          ? <Surface title="Description">{body}</Surface>
+          : <Surface title="Acceptance Criteria">{body}</Surface>)}
+      />
 
       <Surface title="Depends On"><IssueTable items={data.deps} /></Surface>
       <Surface title="Dependents"><IssueTable items={data.dependents} /></Surface>

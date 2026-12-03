@@ -4,13 +4,15 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { remarkDoneWhen } from './done-when.ts';
+import { remarkDoneWhen, rehypeFootnotesLast } from './done-when.ts';
 
-const html = (md: string) => renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, remarkDoneWhen] }, md));
-/** [description html, criteria html] around the acceptance-criteria section; criteria is '' when absent or placeholder. */
+const html = (md: string) => renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, remarkDoneWhen], rehypePlugins: [rehypeFootnotesLast] }, md));
+/** [description html, criteria html]; criteria is '' when the placeholder stands in for a missing marker. */
 const split = (md: string): [string, string] => {
-  const m = /^([\s\S]*?)<section[^>]*>([\s\S]*)<\/section>/.exec(html(md))!;
-  return [m[1], m[2].includes('No acceptance criteria stated') ? '' : m[2]];
+  const h = html(md);
+  const d = /<div data-part="description"[^>]*>([\s\S]*?)<\/div>/.exec(h)![1];
+  const c = /<section data-part="criteria"[^>]*>([\s\S]*)<\/section>\n?$/.exec(h)![1];
+  return [d, c.includes('No acceptance criteria stated') ? '' : c];
 };
 const hrefs = (h: string) => [...h.matchAll(/<a href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m) => [m[2], m[1]]);
 
@@ -37,7 +39,7 @@ test('no marker, wrong depth, extra text or a code example: no criteria', () => 
   for (const b of bodies) {
     const [d, c] = split(b);
     assert.equal(c, '', b);
-    assert.ok(!d.includes('<section'), b);
+    assert.doesNotMatch(d, /No acceptance criteria stated/, b);
     assert.match(html(b), /No acceptance criteria stated/);
   }
 });
@@ -68,6 +70,19 @@ test('a reference link and a footnote defined after the marker resolve on both s
   assert.match(c, /href="#user-content-fn-n"/);
   assert.equal(out.match(/id="user-content-fn-n"/g)?.length, 1);
   assert.doesNotMatch(out, /\[\^n\]/);
+});
+
+test('footnote definitions render inside the criteria part, after its content', () => {
+  const [d, c] = split('Body[^n].\n\n## Done when\n\n- a\n\n[^n]: The note.\n');
+  assert.doesNotMatch(d, /footnotes/);
+  assert.match(c, /<li>a<\/li>[\s\S]*class="footnotes"/);
+  assert.match(c, /The note\./);
+});
+
+test('without a marker, footnotes stay in the description, not under the placeholder', () => {
+  const [d, c] = split('Body[^n].\n\n[^n]: The note.\n');
+  assert.equal(c, '');
+  assert.match(d, /class="footnotes"/);
 });
 
 test('definition escapes and spaced footnote labels survive the plugin', () => {

@@ -1,7 +1,7 @@
-import { useEffect, useId, useState, useSyncExternalStore } from 'react';
+import { type ReactNode, useEffect, useId, useState, useSyncExternalStore } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { remarkDoneWhen } from '@/lib/done-when';
+import { remarkDoneWhen, rehypeFootnotesLast } from '@/lib/done-when';
 
 // Raw HTML is escaped by react-markdown by default; never add rehype-raw here.
 
@@ -74,30 +74,49 @@ function MermaidBlock({ code }: { code: string }) {
   return <div className="my-4 overflow-x-auto [&_svg]:mx-auto" dangerouslySetInnerHTML={{ __html: out.svg }} />;
 }
 
-/** `acceptance` (item page only): wrap the body from its `Done when` marker on in an acceptance-criteria section. */
-export function Markdown({ text, acceptance = false }: { text: string; acceptance?: boolean }) {
-  return (
-    <div className="prose prose-sm dark:prose-invert max-w-none">
-      <ReactMarkdown
-        remarkPlugins={acceptance ? [remarkGfm, remarkDoneWhen] : [remarkGfm]}
-        components={{
-          a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
-          pre: ({ node, ...props }) => {
-            const code = node?.children[0];
-            if (code?.type === 'element' && [code.properties.className].flat().includes('language-mermaid')) {
-              return <MermaidBlock code={code.children.map((c) => (c.type === 'text' ? c.value : '')).join('')} />;
-            }
-            return <pre {...props} />;
-          },
-          table: ({ node: _node, ...props }) => (
-            <div className="w-0 min-w-full overflow-x-auto">
-              <table {...props} />
-            </div>
-          ),
-        }}
-      >
-        {text}
-      </ReactMarkdown>
-    </div>
+export type BodyPart = 'description' | 'criteria';
+
+const PROSE = 'prose prose-sm dark:prose-invert max-w-none';
+
+/**
+ * `acceptance` (item page only): the body splits at its `Done when` marker into a description part and a criteria part.
+ * `surface` wraps each part, so the page can place them as sibling surfaces; without it the parts are unwrapped.
+ */
+export function Markdown({ text, acceptance = false, surface = (_part, body) => body }: {
+  text: string;
+  acceptance?: boolean;
+  surface?: (part: BodyPart, body: ReactNode) => ReactNode;
+}) {
+  const md = (
+    <ReactMarkdown
+      remarkPlugins={acceptance ? [remarkGfm, remarkDoneWhen] : [remarkGfm]}
+      rehypePlugins={acceptance ? [rehypeFootnotesLast] : []}
+      components={{
+        // Same-document links (footnote references and backlinks) stay in the current tab.
+        a: ({ node: _node, ...props }) => (props.href?.startsWith('#')
+          ? <a {...props} />
+          : <a {...props} target="_blank" rel="noreferrer" />),
+        // The plugin's parts (D-107): `div` is the description; `section` is the criteria only when tagged so, else footnotes.
+        div: ({ node: _node, ...props }) => surface('description', <div className={PROSE} {...props} />),
+        section: ({ node, ...props }) => (node?.properties.dataPart === 'criteria'
+          ? surface('criteria', <section aria-label="Acceptance criteria" className={PROSE} {...props} />)
+          : <section {...props} />),
+        pre: ({ node, ...props }) => {
+          const code = node?.children[0];
+          if (code?.type === 'element' && [code.properties.className].flat().includes('language-mermaid')) {
+            return <MermaidBlock code={code.children.map((c) => (c.type === 'text' ? c.value : '')).join('')} />;
+          }
+          return <pre {...props} />;
+        },
+        table: ({ node: _node, ...props }) => (
+          <div className="w-0 min-w-full overflow-x-auto">
+            <table {...props} />
+          </div>
+        ),
+      }}
+    >
+      {text}
+    </ReactMarkdown>
   );
+  return acceptance ? md : <div className={PROSE}>{md}</div>;
 }
