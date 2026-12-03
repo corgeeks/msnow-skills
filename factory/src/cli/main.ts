@@ -297,45 +297,51 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
   const terminal = (status: unknown): status is 'done' | 'cancelled' => status === 'done' || status === 'cancelled';
   try {
     // seq first, then the snapshot: anything that changes after the snapshot is also in the stream from seq
-    const seq = await latestSeq(api, ac.signal);
+    let cursor = await latestSeq(api, ac.signal);
     const scope = await resolveScope(api, [id], ac.signal);
-    // Reconcile the events since seq first: the snapshot reads were not atomic, so a gate may have opened on an item it read earlier
-    // (or on a run it never saw) before a later read saw another item finished.
-    const replay: FactoryEvent[] = [];
-    let cursor = seq;
-    const reconcile = async () => {
-      for await (const page of eventPages(api, cursor, ac.signal)) {
-        for (const e of page) if (await scope.admit(e)) replay.push(e);
-        cursor = page[page.length - 1].seq;
+    const st: { fin?: [number, string] } = {}; // first finished item seen
+    /** True when `e` is the first finished-item event. */
+    const note = (e: FactoryEvent): boolean => {
+      if (st.fin || (e.type !== 'item.updated' && e.type !== 'item.created') || !terminal(e.data.status)) return false;
+      st.fin = [e.item_id!, e.data.status];
+      return true;
+    };
+    const snap = scope.items.find((i) => terminal(i.status));
+    if (snap) st.fin = [snap.id, snap.status];
+    // An open gate wins over a finished item (closing an item does not close its gates), so every result waits on this check.
+    // It reads every run in scope, not just the one an event names: the reads are not atomic, and a closed gate on a run says nothing about its others.
+    const openGate = async (): Promise<number | undefined> => {
+      for (const [runId, item] of scope.runs) {
+        const g = (await api.get(`/api/runs/${runId}`, ac.signal) as RunDetail).gates.find((g) => !g.closed_at);
+        if (g) return gate(g, item);
       }
     };
-    await reconcile();
-    // an open gate wins over a finished item: closing an item does not close its gates
-    for (const [runId, item] of scope.runs) {
-      const g = (await api.get(`/api/runs/${runId}`, ac.signal) as RunDetail).gates.find((g) => !g.closed_at);
-      if (g) return gate(g, item);
-    }
-    // The run reads were not atomic either: a gate may have opened on a run after it was read (and another closed before its read).
-    // Events since the replay cursor cover everything the reads can have missed; runs created there carry their gate.opened too.
-    const seen = replay.length;
-    await reconcile();
-    for (const e of replay.slice(seen)) {
-      if (e.type !== 'gate.opened') continue;
-      const g = (await scope.lookup<RunDetail>(`/api/runs/${e.run_id}`)).gates.find((g) => g.id === e.data.id);
-      if (g && !g.closed_at) return gate(g, e.item_id!);
-    }
-    const done = scope.items.find((i) => terminal(i.status));
-    if (done) return finished(done.id, done.status);
-    const fin = replay.find((e) => (e.type === 'item.updated' || e.type === 'item.created') && terminal(e.data.status));
-    if (fin) return finished(fin.item_id!, fin.data.status as string);
-    for await (const f of api.follow(cursor, ac.signal)) {
-      if (f.kind !== 'event' || !(await scope.admit(f.event))) continue;
-      const e = f.event;
-      if ((e.type === 'item.updated' || e.type === 'item.created') && terminal(e.data.status)) return finished(e.item_id!, e.data.status);
-      if (e.type === 'gate.opened') {
-        const g = (await scope.lookup<RunDetail>(`/api/runs/${e.run_id}`)).gates.find((g) => g.id === e.data.id);
-        if (g && !g.closed_at) return gate(g, e.item_id!);
+    // Admits the events after `cursor` (new items and runs, finished items), repeating the gate check until no event arrived meanwhile.
+    const settle = async (): Promise<number | undefined> => {
+      for (let n = -1; n !== cursor;) {
+        n = cursor;
+        for await (const page of eventPages(api, cursor, ac.signal)) {
+          for (const e of page) if (await scope.admit(e)) note(e);
+          cursor = page[page.length - 1].seq;
+        }
+        const code = await openGate();
+        if (code !== undefined) return code;
       }
+    };
+    // Known runs first: replaying events needs lookups of unrelated items, which must not delay a gate that is already open.
+    const code = (await openGate()) ?? (await settle());
+    if (code !== undefined) return code;
+    if (st.fin) return finished(st.fin[0], st.fin[1]);
+    for await (const f of api.follow(cursor, ac.signal)) {
+      if (f.kind !== 'event') continue;
+      const e = f.event;
+      cursor = Math.max(cursor, e.seq);
+      if (!(await scope.admit(e))) continue;
+      if (!note(e) && e.type !== 'gate.opened') continue;
+      // in-stream reads outlive a daemon restart; settle resumes from its cursor
+      const code = await retryTransient(settle, ac.signal);
+      if (code !== undefined) return code;
+      if (st.fin) return finished(st.fin[0], st.fin[1]);
     }
     return timedOut();
   } catch (e) {

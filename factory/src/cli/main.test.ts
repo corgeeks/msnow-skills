@@ -353,9 +353,10 @@ test('a permanent SSE HTTP error is an API error (exit 1), not a retry loop', as
  * (`partial`) after a 200 header and half a JSON body. `before` runs on every request ahead of forwarding it.
  */
 async function faultyProxy() {
-  const fault = { prefix: '', fail: 0, hits: 0, partial: false, before: (_url: string) => {} };
+  const fault = { prefix: '', fail: 0, hits: 0, partial: false, before: (_url: string): number | void => {} };
   const px = http.createServer((req, res) => {
-    fault.before(req.url!);
+    const status = fault.before(req.url!);
+    if (status) { res.writeHead(status, { 'content-type': 'application/json' }); res.end('{"error":{"code":"unavailable","message":"no"}}'); return; }
     if (fault.fail > 0 && req.url!.startsWith(fault.prefix)) {
       fault.fail--; fault.hits++;
       if (!fault.partial) { req.socket.destroy(); return; }
@@ -470,5 +471,52 @@ test('a dropped connection or truncated body is exit 2 at startup and a retry in
     const g = store.openGate({ run_id: store.createRun({ item_id: child, template: 't' }).id, node: 'n', kind: 'plan', question: 'cut?' });
     assert.equal(await p, 3, stderr);
     assert.match(stdout, new RegExp(`gate #${g.id} plan on #${child}: cut\\?`));
+  } finally { px.close(); }
+});
+
+test('wait returns 3 when the terminal event of a child precedes the root gate opened in the same transaction', async () => {
+  const root = await add('--title', 'TxR');
+  const child = await add('--title', 'TxC', '--parent', String(root));
+  const rootRun = store.createRun({ item_id: root, template: 't' }).id;
+  const p = run('wait', String(root), '--timeout', '10');
+  await new Promise((r) => setTimeout(r, 200));
+  const g = store.atomic(() => { store.transitionItem(child, 'draft', 'done'); return store.openGate({ run_id: rootRun, node: 'n', kind: 'merge', question: 'same txn?' }); });
+  assert.equal(await p, 3, stderr);
+  assert.match(stdout, new RegExp(`^gate #${g.id} merge on #${root}: same txn\\?\n$`));
+});
+
+test('wait returns 3 when startup replay sees a closed gate and a newer open gate on the same run', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'ClR');
+    const child = await add('--title', 'ClC', '--parent', String(root));
+    let fired = false;
+    let g2 = 0;
+    px.fault.before = (url) => { // after the root snapshot, before the child's
+      if (fired || url !== `/api/items/${child}`) return;
+      fired = true;
+      const r = store.createRun({ item_id: root, template: 't' }).id;
+      const g1 = store.openGate({ run_id: r, node: 'n', kind: 'plan', question: 'first?' });
+      store.decideGate(g1.id, 'approve');
+      g2 = store.openGate({ run_id: r, node: 'n', kind: 'merge', question: 'second?' }).id;
+      store.transitionItem(child, 'draft', 'done');
+    };
+    assert.equal(await cli(['wait', String(root), '--timeout', '10', '--port', px.port]), 3, stderr);
+    assert.match(stdout, new RegExp(`^gate #${g2} merge on #${root}: second\\?\n$`));
+  } finally { px.close(); }
+});
+
+test('wait reports a gate that was open at start although replaying an unrelated event cannot resolve its item', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'StR');
+    const g = store.openGate({ run_id: store.createRun({ item_id: root, template: 't' }).id, node: 'n', kind: 'plan', question: 'stalled?' });
+    let other = 0;
+    px.fault.before = (url) => {
+      if (!other && url === `/api/items/${root}`) other = store.createItem({ title: 'unrelated' }).id; // an event after the start seq
+      if (other && url === `/api/items/${other}`) return 503;
+    };
+    assert.equal(await cli(['wait', String(root), '--timeout', '10', '--port', px.port]), 3, stderr);
+    assert.match(stdout, new RegExp(`^gate #${g.id} plan on #${root}: stalled\\?\n$`));
   } finally { px.close(); }
 });
