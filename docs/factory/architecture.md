@@ -58,6 +58,7 @@ flowchart LR
 |------|----------|-------|---------|
 | `.factory/factory.db` | committed (default); with `git.commitState: false` the daemon writes no new snapshots | daemon (via snapshot) | Source of truth, shared by clones. Personal mode (D-60): the live DB is the only up-to-date copy; a snapshot already tracked on `origin/main` stays there but goes stale, and startup refuses to run if it exists only on `origin/main` (pull first) |
 | `.factory/config.json` | committed | human | Port, role→model map, caps, loop limits, state-commit settings (`git.stateCommitPrefix` `factory: state`, `git.stateCommitDebounceSec` 60, `git.commitState` `true`), default test command, architecture doc path |
+| `.factory/config.local.json` | gitignored (`*.local.*` in `.factory/.gitignore`) | human | Per-user overlay on `config.json` (D-128). Same keys and strict rules; the daemon refuses to start if the file exists and `git check-ignore -q` says it is not ignored |
 | `.factory/main/` | gitignored | daemon | Worktree at **detached HEAD = `origin/main`**. Your checkout already has `main` checked out, and a branch can be checked out in only one worktree. Pushes go out as `git push origin HEAD:main`. |
 | `.factory/live/` | gitignored | daemon | Live WAL DB (`factory.db`, `-wal`, `-shm`) |
 | `.factory/worktrees/<item>-<attempt>/` | gitignored | executor | `git worktree add --lock -b factory/<item>-<attempt> <path> <base>`, where `base` is the SHA that passed the main-health check (D-46), never a moving `origin/main` |
@@ -137,6 +138,8 @@ flowchart LR
 | `retro` | `computeRetro` (pure) over the node runs; `findings` keeps both kinds from every review, each prefixed `[blocking]` or `[advisory]` | | |
 
 **Code decides when work is done.** `prompt_result.status:"completed"` only means the session ended. Success is tests exiting 0, the branch having a new commit, and the parsed reviewer verdict being `approve` (no blocking finding; an advisory-only `changes` response proceeds).
+
+**Config merge order.** `loadConfig(config.json, config.local.json)`: defaults, then the committed file, then the local file if present. Each file is validated alone with the strict rules (unknown keys and wrong types are rejected; the error names the file). Objects merge key by key; scalars and arrays in the local file replace the committed value. The merged result goes through `parseConfig` again, so the tier-cap check still runs.
 
 **Budgets** (`.factory/config.json`):
 
@@ -232,7 +235,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | File | Owns |
 |------|------|
 | `types.ts` | The domain contract: status enums, `TEMPLATES`/`Template`, row types, API payload types, `Config`. |
-| `config.ts` | `DEFAULT_CONFIG` and strict config parsing (unknown keys rejected; `roles.reviewer` is an open map); missing file → defaults. |
+| `config.ts` | `DEFAULT_CONFIG` and strict config parsing (unknown keys rejected; `roles.reviewer` is an open map); missing file → defaults; `loadConfig` overlays the per-user `config.local.json` (D-128). |
 
 `factory/src/daemon/`
 
@@ -627,6 +630,11 @@ Decision-log entries are named after the work item that makes them: `D-<item id>
 - Context: Runs 28-33: round-2 blockers were out of scope for the item, doc wording, or "merge origin/main", so rework rounds were spent on things the executor could not or should not fix.
 - Decision: `prompts/reviewer.md` states: (1) blocking is a correctness, security, data-loss, or spec-violation problem in code or docs the diff adds or changes, fixable within the item's scope; (2) out-of-scope problems are advisory with text starting `Follow-up: `; (3) only when `architectureDoc` is non-null (the rule is omitted from the prompt otherwise), a statement in that doc that the diff makes false (behavior, interface, data model, or a decision the diff changes) is blocking, while wording that is imprecise or incomplete but not false, docs about unchanged behavior, and backlog or module-map polish are advisory; (4) being behind `origin/main`, decision numbers or other text taken on main since the cut, and merge conflicts are not findings; (5) the reviewer reports every blocking problem in one round, one finding per root cause. `prompts/executor.md` rework requires going through each finding and each human-notes instruction before committing, with one commit-message line per item saying what changed or why it is obsolete.
 - Consequences: Out-of-scope problems reach the human as `Follow-up:` advisories in the PR, and the human files them as items; none are created automatically. D-44 still holds for false doc statements. D-42 still holds: stored verdicts are not re-evaluated. The verdict schema and severity values are unchanged.
+
+### D-128 Per-user settings live in a gitignored overlay
+- Context: Some settings (port, models, caps, `git.commitState`) are per person; the committed `config.json` is per repo and shared by every clone.
+- Decision: `.factory/config.local.json` overlays `config.json` (merge order in section 5, Budgets). `.factory/.gitignore` ignores `*.local.*`, and `main.ts` refuses to start if the local file exists and `git check-ignore -q` reports it unignored (`unignoredLocalConfig` in `paths.ts`).
+- Consequences: No new keys. A local file can never be committed by accident; a repo whose `.factory/.gitignore` lacks the entry must add it before using the overlay.
 
 ### D-88 Running tab reuses the run-page graph; `main.green` on the first green check
 - Context: the Running tab needs a live workflow graph per active run and the main-health state. `main.green` fired only on red→green (D-98), so the first green check did not itself trigger a refetch for a page that loaded `main: null` (unchecked).

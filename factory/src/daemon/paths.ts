@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -11,6 +12,7 @@ export function resolvePaths(root?: string) {
     packageDir: fileURLToPath(new URL('../..', import.meta.url)), // the factory package; independent of the target repo
     factoryDir,
     configFile: join(factoryDir, 'config.json'),
+    localConfig: join(factoryDir, 'config.local.json'),
     committedDb: join(factoryDir, 'factory.db'),
     liveDir,
     liveDb: join(liveDir, 'factory.db'),
@@ -20,4 +22,13 @@ export function resolvePaths(root?: string) {
     artifactsDir: join(factoryDir, 'artifacts'),
     uiDir: fileURLToPath(new URL('../../ui/dist', import.meta.url)),
   };
+}
+
+/** Problem message when `file` exists but git does not ignore it (a per-user file must never be committed by accident); null when absent or ignored. */
+export function unignoredLocalConfig(root: string, file: string): string | null {
+  if (!existsSync(file)) return null;
+  const r = spawnSync('git', ['check-ignore', '-q', file], { cwd: root });
+  if (r.status === 0) return null;
+  const why = r.status === 1 ? 'git does not ignore it' : `git check-ignore failed: ${String(r.stderr).trim() || r.error?.message}`;
+  return `factory: ${file} exists but ${why}. Add \`*.local.*\` to .factory/.gitignore so it is never committed, then start again.`;
 }

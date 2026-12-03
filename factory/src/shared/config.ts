@@ -56,13 +56,40 @@ export function parseConfig(raw: unknown): Config {
   return c;
 }
 
-export function loadConfig(path: string): Config {
+/** Objects merge key by key; scalars and arrays in `over` replace `base`. */
+export function overlay(base: unknown, over: unknown): unknown {
+  if (!isObject(base) || !isObject(over)) return over;
+  const out = { ...base };
+  for (const [k, v] of Object.entries(over)) out[k] = Object.hasOwn(base, k) ? overlay(base[k], v) : v;
+  return out;
+}
+
+/** Reads and strictly validates one config file; null if it does not exist. Errors name the file. */
+function readRaw(path: string): unknown {
   let text: string;
   try {
     text = readFileSync(path, 'utf8');
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return structuredClone(DEFAULT_CONFIG);
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
     throw e;
   }
-  return parseConfig(JSON.parse(text));
+  try {
+    const raw = JSON.parse(text);
+    parseConfig(raw);
+    return raw;
+  } catch (e) {
+    throw new Error(`${path}: ${(e as Error).message}`);
+  }
+}
+
+/** Committed config, with the per-user `localPath` overlaid when it exists (D-128). */
+export function loadConfig(path: string, localPath?: string): Config {
+  const base = readRaw(path);
+  const local = localPath === undefined ? null : readRaw(localPath);
+  if (base === null && local === null) return structuredClone(DEFAULT_CONFIG);
+  try {
+    return parseConfig(base === null ? local : local === null ? base : overlay(base, local));
+  } catch (e) {
+    throw new Error(`${path} + ${localPath}: ${(e as Error).message}`);
+  }
 }
