@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { TIERS, type Config } from './types.ts';
 
 export const DEFAULT_CONFIG: Config = {
@@ -71,13 +71,23 @@ export function overlay(base: unknown, over: unknown): unknown {
   return out;
 }
 
+/** True when the entry exists but its target does not (a broken symlink): that is an error, not an absent file. */
+const isDangling = (path: string) => {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** Reads one config file and checks its keys and types (ranges are checked on the merged result); null if it does not exist. Errors name the file. */
 function readRaw(path: string): unknown {
   let text: string;
   try {
     text = readFileSync(path, 'utf8');
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT' && !isDangling(path)) return null;
     throw new Error(`${path}: ${(e as Error).message}`);
   }
   try {

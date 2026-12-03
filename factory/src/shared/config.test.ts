@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_CONFIG, loadConfig, overlay, parseConfig } from './config.ts';
@@ -112,4 +112,12 @@ test('local overlay: tier caps are range-checked on the merged result; a local v
 test('read errors other than ENOENT name the file', () => {
   const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
   assert.throws(() => loadConfig(join(dir, 'config.json'), dir), (e: Error) => e.message.startsWith(dir) && /EISDIR/.test(e.message));
+});
+
+test('local overlay: a dangling local symlink is an error naming the overlay, not an absent file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
+  const base = join(dir, 'config.json'), local = join(dir, 'config.local.json');
+  writeFileSync(base, '{}');
+  symlinkSync(join(dir, 'nowhere.json'), local);
+  assert.throws(() => loadConfig(base, local), (e: Error) => e.message.startsWith(local) && /ENOENT/.test(e.message));
 });
