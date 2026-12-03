@@ -53,7 +53,11 @@ export function createEngine(deps: EngineDeps) {
   type MainResult = Omit<MainHealth, 'sha'> & { exit_code: number | string; output: string };
   const mainResults = new Map<string, MainResult>();
   let main: MainHealth | undefined;
-  let lastFetch: number | undefined; // cleared when an item is marked done, so a dependent's base contains the merge
+  let lastFetch: number | undefined; // cleared when an item is marked done, so the next due check fetches
+  // Done transitions seen so far, and how many of them were already done when the fetch behind `main` started.
+  // A dependent is only dispatched on a `main` that covers every done transition (the fetch can fail, or finish before a dep merges).
+  let doneSeen = 0;
+  let mainCovers = 0;
   const clock = deps.clock ?? (() => performance.now());
   const mainPollMs = deps.mainPollMs ?? 60_000;
 
@@ -70,16 +74,18 @@ export function createEngine(deps: EngineDeps) {
   /**
    * Syncs `.factory/main` (in the forge queue) and tests it unless its SHA, or its code, was already tested.
    * Fetches at most once per `mainPollMs`; a green main is not re-fetched while nothing is dispatchable.
-   * Returns the SHA when main is green (the dispatch base), else undefined. Throws on infra errors, so dispatch stays closed.
+   * Returns the SHA when main is green and its fetch started after the last `done` transition (the dispatch base), else undefined. Throws on infra errors, so dispatch stays closed.
    */
   async function checkMain(dispatchable: boolean): Promise<string | undefined> {
-    const green = () => (!stopped && main?.status === 'green' ? main.sha : undefined);
+    const green = () => (!stopped && main?.status === 'green' && mainCovers === doneSeen ? main.sha : undefined);
+    let fetchedAt = 0; // done transitions seen when this call's fetch started (conservative: events during the fetch are not counted)
     // Decided inside the queue, at the fetch attempt: a failed fetch (no cached result) or a queue delay cannot cause a second fetch within the interval.
     const due = () => {
       if (main?.status === 'green' && !dispatchable) return false;
       const t = clock();
       if (lastFetch !== undefined && t - lastFetch < mainPollMs) return false;
       lastFetch = t;
+      fetchedAt = doneSeen;
       return true;
     };
     await forge.withMain(async ({ sha, path }) => {
@@ -100,6 +106,7 @@ export function createEngine(deps: EngineDeps) {
       if (r.status === 'red' && was !== 'red') store.recordEvent('main.red', { sha, exit_code: r.exit_code, output: r.output });
       else if (r.status === 'green' && was !== 'green') store.recordEvent('main.green', { sha });
       main = { sha, status: r.status, checked_at: r.checked_at };
+      mainCovers = fetchedAt;
     }, due);
     return green();
   }
@@ -204,7 +211,7 @@ export function createEngine(deps: EngineDeps) {
 
   function onEvent(e: FactoryEvent) {
     if (stopped) return;
-    if (e.type === 'item.updated' && e.data.status === 'done') lastFetch = undefined;
+    if (e.type === 'item.updated' && e.data.status === 'done') { doneSeen++; lastFetch = undefined; }
     try {
       if (e.type === 'item.updated' && e.item_id !== null && ['done', 'cancelled', 'blocked'].includes(e.data.status as string)) rollUp(e.item_id);
       if (e.type === 'gate.closed' && e.run_id !== null && store.getRun(e.run_id).status === 'paused') launch(e.run_id);
