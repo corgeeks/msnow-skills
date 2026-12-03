@@ -182,6 +182,7 @@ export async function main(argv: string[]): Promise<number> {
       case 'watch': return await watch(api, pos.map((s) => int(s, 'id')), v.activity === true, v.json === true);
       case 'wait': {
         const secs = v.timeout === undefined ? undefined : int(v.timeout as string, '--timeout');
+        if (secs !== undefined && secs > MAX_TIMEOUT_SECS) throw new UsageError(`--timeout must be at most ${MAX_TIMEOUT_SECS}`);
         return await wait(api, int(one('id'), 'id'), secs);
       }
     }
@@ -194,28 +195,46 @@ export async function main(argv: string[]): Promise<number> {
   }
 }
 
-/** The items a command follows (the given ids and every descendant) and the runs of those items; grows as events arrive. */
-async function resolveScope(api: Client, ids: number[]) {
-  const items = new Set<number>();
+/**
+ * The items a command follows (the given ids and every descendant), their runs, and a snapshot of those items.
+ * Later items are placed by walking `parent_id` up through `GET /api/items/:id`, so the order of creation events does not matter
+ * (a batch may emit a grandchild before its parent). ponytail: a cached verdict goes stale if an item is re-parented.
+ */
+async function resolveScope(api: Client, ids: number[], signal: AbortSignal) {
+  const inScope = new Map<number, boolean>();
   const runs = new Map<number, number>(); // run id -> item id
+  const items: WorkItem[] = []; // snapshot, roots first
   const walk = async (id: number): Promise<void> => {
-    if (items.has(id)) return;
-    items.add(id);
-    const d: ItemDetail = await api.get(`/api/items/${id}`);
+    if (inScope.get(id)) return;
+    inScope.set(id, true);
+    const d: ItemDetail = await api.get(`/api/items/${id}`, signal);
+    items.push(d.item);
     for (const r of d.runs) runs.set(r.id, id);
     for (const c of d.children) await walk(c.id);
   };
   for (const id of ids) await walk(id);
+  const under = async (id: number): Promise<boolean> => {
+    let r = inScope.get(id);
+    if (r === undefined) {
+      const { item }: ItemDetail = await api.get(`/api/items/${id}`, signal);
+      r = item.parent_id !== null && await under(item.parent_id);
+      inScope.set(id, r);
+    }
+    return r;
+  };
   return {
-    runs,
-    /** Updates the scope from `e` and says whether `e` belongs to it. */
-    admit(e: FactoryEvent): boolean {
-      if (e.type === 'item.created' && e.item_id !== null && items.has(Number(e.data.parent_id))) items.add(e.item_id);
-      if (e.type === 'run.created' && e.item_id !== null && e.run_id !== null && items.has(e.item_id)) runs.set(e.run_id, e.item_id);
-      return e.item_id !== null && items.has(e.item_id);
+    runs, items,
+    /** Says whether `e` belongs to the scope, and tracks the runs it creates. */
+    async admit(e: FactoryEvent): Promise<boolean> {
+      if (e.item_id === null || !(await under(e.item_id))) return false;
+      if (e.type === 'run.created' && e.run_id !== null) runs.set(e.run_id, e.item_id);
+      return true;
     },
   };
 }
+
+/** One physical line: line breaks and terminal control characters become visible escapes. */
+const oneLine = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) => (c === '\n' ? '\\n' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
 
 function describe(e: FactoryEvent): string {
   const d = e.data as Record<string, any>;
@@ -234,54 +253,67 @@ async function watch(api: Client, ids: number[], activity: boolean, json: boolea
   const stop = () => ac.abort();
   process.once('SIGINT', stop);
   try {
-    const seq = await latestSeq(api);
-    const scope = ids.length ? await resolveScope(api, ids) : undefined;
+    const seq = await latestSeq(api, ac.signal);
+    const scope = ids.length ? await resolveScope(api, ids, ac.signal) : undefined;
     for await (const f of api.follow(seq, ac.signal)) {
       const time = (f.kind === 'event' ? f.event.at : f.activity.at).slice(11, 19);
       if (f.kind === 'event') {
         const e = f.event;
-        if (scope && !scope.admit(e)) continue;
-        out(json ? JSON.stringify(e) : [time, e.item_id === null ? '-' : `#${e.item_id}`, e.run_id === null ? '-' : `run ${e.run_id}`, e.node ?? '-', e.type, describe(e)].join(' ').trimEnd());
+        if (scope && !(await scope.admit(e))) continue;
+        out(json ? JSON.stringify(e) : oneLine([time, e.item_id === null ? '-' : `#${e.item_id}`, e.run_id === null ? '-' : `run ${e.run_id}`, e.node ?? '-', e.type, describe(e)].join(' ').trimEnd()));
       } else if (activity && (!scope || scope.runs.has(f.activity.run_id))) {
         const a = f.activity;
         const item = scope?.runs.get(a.run_id);
-        out(json ? JSON.stringify({ type: 'activity', ...a }) : [time, item === undefined ? '-' : `#${item}`, `run ${a.run_id}`, a.node, 'activity', a.text].join(' '));
+        out(json ? JSON.stringify({ type: 'activity', ...a }) : oneLine([time, item === undefined ? '-' : `#${item}`, `run ${a.run_id}`, a.node, 'activity', a.text].join(' ')));
       }
     }
     return 0;
+  } catch (e) {
+    if (ac.signal.aborted) return 0; // Ctrl-C during a request
+    throw e;
   } finally { process.off('SIGINT', stop); ac.abort(); }
 }
+
+/** Longest `--timeout` in seconds that fits a Node timer (2^31-1 ms). */
+const MAX_TIMEOUT_SECS = Math.floor(2147483647 / 1000);
 
 async function wait(api: Client, id: number, secs: number | undefined): Promise<number> {
   const ac = new AbortController();
   const timer = secs === undefined ? undefined : setTimeout(() => ac.abort(), secs * 1000);
-  const finished = (status: string) => { out(`#${id} ${status}`); return status === 'done' ? 0 : 5; };
+  const finished = (item: number, status: string) => { out(`#${item} ${status}`); return status === 'done' ? 0 : 5; };
   const gate = (g: GateWithPr, item: number) => {
-    out(`gate #${g.id} ${g.kind} on #${item}: ${g.question}`);
-    if (g.recommendation) out(`  recommendation: ${g.recommendation}`);
-    if (g.pr_url) out(`  pr: ${g.pr_url}`);
+    out(oneLine(`gate #${g.id} ${g.kind} on #${item}: ${g.question}`));
+    if (g.recommendation) out(oneLine(`  recommendation: ${g.recommendation}`));
+    if (g.pr_url) out(oneLine(`  pr: ${g.pr_url}`));
     return 3;
   };
+  const terminal = (status: unknown): status is 'done' | 'cancelled' => status === 'done' || status === 'cancelled';
   try {
     // seq first, then the snapshot: anything that changes after the snapshot is also in the stream from seq
-    const seq = await latestSeq(api);
-    const scope = await resolveScope(api, [id]);
-    const { item }: ItemDetail = await api.get(`/api/items/${id}`);
-    if (item.status === 'done' || item.status === 'cancelled') return finished(item.status);
-    const open = (await api.get('/api/gates?open=1') as GateWithPr[]).find((g) => scope.runs.has(g.run_id));
-    if (open) return gate(open, scope.runs.get(open.run_id)!);
+    const seq = await latestSeq(api, ac.signal);
+    const scope = await resolveScope(api, [id], ac.signal);
+    // an open gate wins over a finished item: closing an item does not close its gates
+    for (const [runId, item] of scope.runs) {
+      const g = (await api.get(`/api/runs/${runId}`, ac.signal) as RunDetail).gates.find((g) => !g.closed_at);
+      if (g) return gate(g, item);
+    }
+    const done = scope.items.find((i) => terminal(i.status));
+    if (done) return finished(done.id, done.status);
     for await (const f of api.follow(seq, ac.signal)) {
-      if (f.kind !== 'event' || !scope.admit(f.event)) continue;
+      if (f.kind !== 'event' || !(await scope.admit(f.event))) continue;
       const e = f.event;
-      if (e.type === 'item.updated' && e.item_id === id && (e.data.status === 'done' || e.data.status === 'cancelled')) return finished(e.data.status);
+      if ((e.type === 'item.updated' || e.type === 'item.created') && terminal(e.data.status)) return finished(e.item_id!, e.data.status);
       if (e.type === 'gate.opened') {
-        const g = (await api.get(`/api/runs/${e.run_id}`) as RunDetail).gates.find((g) => g.id === e.data.id);
+        const g = (await api.get(`/api/runs/${e.run_id}`, ac.signal) as RunDetail).gates.find((g) => g.id === e.data.id);
         if (g && !g.closed_at) return gate(g, e.item_id!);
       }
     }
-    err(`timed out after ${secs}s`);
-    return 4;
+    return timedOut();
+  } catch (e) {
+    if (ac.signal.aborted) return timedOut(); // only the timer aborts before the finally below
+    throw e;
   } finally { clearTimeout(timer); ac.abort(); }
+  function timedOut() { err(`timed out after ${secs}s`); return 4; }
 }
 
 async function status(api: Client, json: boolean, pos: string[]): Promise<number> {

@@ -16,7 +16,7 @@ export class DaemonUnreachableError extends Error {
 }
 
 export interface Client {
-  get(path: string): Promise<any>;
+  get(path: string, signal?: AbortSignal): Promise<any>;
   text(path: string): Promise<string>;
   post(path: string, body: unknown): Promise<any>;
   patch(path: string, body: unknown): Promise<any>;
@@ -39,21 +39,22 @@ function parseFrame(block: string): Frame | undefined {
 }
 
 /** Highest event seq so far (0 when none). ponytail: pages through /api/events; add an endpoint if histories get huge. */
-export async function latestSeq(api: Client): Promise<number> {
+export async function latestSeq(api: Client, signal?: AbortSignal): Promise<number> {
   let seq = 0;
-  for (let page: FactoryEvent[] = await api.get('/api/events?limit=1000'); page.length; page = await api.get(`/api/events?after=${seq}&limit=1000`)) seq = page[page.length - 1].seq;
+  for (let page: FactoryEvent[] = await api.get('/api/events?limit=1000', signal); page.length; page = await api.get(`/api/events?after=${seq}&limit=1000`, signal)) seq = page[page.length - 1].seq;
   return seq;
 }
 
 export function createClient(port: number): Client {
   const base = `http://127.0.0.1:${port}`;
-  async function req(method: string, path: string, body?: unknown, text = false): Promise<any> {
+  async function req(method: string, path: string, body?: unknown, text = false, signal?: AbortSignal): Promise<any> {
     let res: Response;
     try {
       res = await fetch(`${base}${path}`, {
         method,
         headers: { 'content-type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
+        signal,
       });
     } catch (e) {
       const cause = e instanceof Error ? e.cause : undefined;
@@ -69,6 +70,10 @@ export function createClient(port: number): Client {
     while (!signal.aborted) {
       try {
         const res = await fetch(`${base}/events?after=${last}`, { signal });
+        if (!res.ok && res.status < 500 && res.status !== 408 && res.status !== 429) { // permanent: retrying cannot help
+          const data = await res.json().catch(() => null);
+          throw new ApiError(res.status, data?.error?.code ?? 'http_error', data?.error?.message ?? `HTTP ${res.status}`);
+        }
         if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
         const dec = new TextDecoder();
         let buf = '';
@@ -84,12 +89,15 @@ export function createClient(port: number): Client {
             if (frame) yield frame;
           }
         }
-      } catch { /* dropped or refused: reconnect from `last` below; abort ends the loop */ }
+      } catch (e) {
+        if (e instanceof ApiError) throw e;
+        /* dropped, refused or 5xx: reconnect from `last` below; abort ends the loop */
+      }
       await sleep(500, undefined, { signal }).catch(() => {});
     }
   }
   return {
-    get: (path: string) => req('GET', path),
+    get: (path: string, signal?: AbortSignal) => req('GET', path, undefined, false, signal),
     text: (path: string) => req('GET', path, undefined, true),
     post: (path: string, body: unknown) => req('POST', path, body),
     patch: (path: string, body: unknown) => req('PATCH', path, body),

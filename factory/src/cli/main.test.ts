@@ -278,3 +278,72 @@ test('watch resumes after a dropped connection without duplicate or missing seqs
   const s = seqs();
   assert.deepEqual(s, s.map((_, i) => s[0] + i));
 });
+
+test('wait returns 0 or 5 when a descendant finishes while the root stays active, and 3 wins over a finished item', async () => {
+  const root = await add('--title', 'DR');
+  const a = await add('--title', 'DA', '--parent', String(root));
+  const b = await add('--title', 'DB', '--parent', String(root));
+  const p = run('wait', String(root), '--timeout', '10');
+  await new Promise((r) => setTimeout(r, 200));
+  store.transitionItem(a, 'draft', 'cancelled');
+  assert.equal(await p, 5, stderr);
+  assert.match(stdout, new RegExp(`^#${a} cancelled\n$`));
+  store.transitionItem(b, 'draft', 'done');
+  assert.equal(await run('wait', String(root)), 5); // the snapshot sees a descendant already finished
+  const g = store.openGate({ run_id: store.createRun({ item_id: b, template: 't' }).id, node: 'n', kind: 'merge', question: 'late?' });
+  assert.equal(await run('wait', String(root)), 3);
+  assert.match(stdout, new RegExp(`^gate #${g.id} merge on #${b}: late\\?\n$`));
+});
+
+test('wait finds an old open gate in scope past the 100-gate cap of /api/gates', async () => {
+  const root = await add('--title', 'CapR');
+  const g = store.openGate({ run_id: store.createRun({ item_id: root, template: 't' }).id, node: 'n', kind: 'plan', question: 'old?' });
+  const other = await add('--title', 'CapO');
+  const oRun = store.createRun({ item_id: other, template: 't' }).id;
+  for (let i = 0; i < 100; i++) store.openGate({ run_id: oRun, node: 'n', kind: 'plan', question: `u${i}` });
+  assert.equal(await run('wait', String(root)), 3, stderr);
+  assert.match(stdout, new RegExp(`^gate #${g.id} plan on #${root}: old\\?\n$`));
+});
+
+test('wait and watch place a grandchild whose parent is created after it in one batch', async () => {
+  const root = await add('--title', 'BR');
+  const w = run('watch', String(root), '--json');
+  const p = run('wait', String(root), '--timeout', '10');
+  await new Promise((r) => setTimeout(r, 200));
+  const res = store.createItemsBatch([{ ref: 'g', parent_ref: 'c', title: 'grand' }, { ref: 'c', title: 'child' }], root);
+  const grand = res.ids.g;
+  store.openGate({ run_id: store.createRun({ item_id: grand, template: 't' }).id, node: 'n', kind: 'plan', question: 'deep?' });
+  assert.equal(await p, 3);
+  assert.match(stdout, new RegExp(`on #${grand}: deep\\?`));
+  await until(() => stdout.split('\n').filter((l) => l.includes('"item.created"')).length >= 2);
+  sigint();
+  assert.equal(await w, 0);
+  assert.deepEqual(stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l)).filter((e) => e.type === 'item.created').map((e) => e.item_id), [grand, res.ids.c]);
+});
+
+test('watch prints one physical line per event; wait rejects a timeout that overflows a timer', async () => {
+  const root = await add('--title', 'NL');
+  const w = run('watch', String(root));
+  await new Promise((r) => setTimeout(r, 200));
+  store.createItem({ title: 'x\ny\u001b[31m', parent_id: root });
+  await until(() => stdout.includes('item.created'));
+  sigint();
+  assert.equal(await w, 0);
+  assert.equal(stdout.trim().split('\n').length, 1);
+  assert.match(stdout, /x\\ny\\u001b\[31m/);
+  assert.equal(await run('wait', String(root), '--timeout', '2147484'), 64);
+});
+
+test('a permanent SSE HTTP error is an API error (exit 1), not a retry loop', async () => {
+  const s = http.createServer((req, res) => {
+    res.statusCode = req.url!.startsWith('/api/events') ? 200 : 404;
+    res.setHeader('content-type', 'application/json');
+    res.end(req.url!.startsWith('/api/events') ? '[]' : '{"error":{"code":"not_found","message":"no"}}');
+  });
+  await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
+  const p = String((s.address() as AddressInfo).port);
+  try {
+    assert.equal(await cli(['watch', '--port', p]), 1);
+    assert.equal(await cli(['wait', '1', '--timeout', '5', '--port', p]), 1);
+  } finally { s.close(); }
+});
