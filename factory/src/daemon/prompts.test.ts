@@ -76,6 +76,7 @@ test('reviewer render', () => {
   assert.ok(out.includes('Report every unmet criterion in this round, one finding per root cause'));
   assert.ok(out.includes('The diff itself makes a change that Out of scope forbids: that is `blocking`'));
   assert.ok(out.includes('the fix is to narrow or remove the offending change') && out.includes('A problem the diff did not cause'));
+  assert.ok(out.includes('the diff exposes an unchanged helper on a real-use path') && out.includes('it exists with or without this diff'));
   assert.ok(!buildReviewerPrompt({ item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'd', test_output: 'ok', human_notes: '', architecture_doc: null }).includes('that this diff makes false'));
   assert.ok(out.includes('Flag changes that make docs/factory/architecture.md inaccurate.'));
   assert.ok(!/\{\{\w/.test(out));
