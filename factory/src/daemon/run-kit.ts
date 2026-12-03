@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { ingest, symlinked } from './artifacts.ts';
@@ -66,10 +67,12 @@ export function capAppend(text: string): string {
   return b.subarray(0, MAX_APPEND - Buffer.byteLength(CUT_NOTE)).toString().replace(/\uFFFD$/, '') + CUT_NOTE;
 }
 
-/** The first `max` bytes of a file as text. A cut inside a multi-byte character yields U+FFFD at the very end, which `capAppend` then drops with the rest of the overflow. */
+/** The first `max` bytes of a regular file as text (anything else throws). A cut inside a multi-byte character yields U+FFFD at the very end, which `capAppend` then drops with the rest of the overflow. */
 async function readHead(path: string, max: number): Promise<string> {
-  const fh = await open(path, 'r');
+  // Nonblocking: a named pipe without a writer must not hang the open before the session timeout exists.
+  const fh = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
+    if (!(await fh.stat()).isFile()) throw new Error(`session profile file is not a regular file: ${path}`);
     const buf = Buffer.alloc(max);
     const { bytesRead } = await fh.read(buf, 0, max, 0);
     return buf.toString('utf8', 0, bytesRead);
@@ -161,7 +164,10 @@ export function runKit(ctx: ChangeContext) {
     /** D-129: runs the profiles matching `i` and `node` into the session: skill instructions, persona files and personal learnings as one appended system prompt, extensions as `-e`. A missing append or extension file throws (fails the node, D-41); `.factory/learnings.local.md` is optional. */
     async session(i: WorkItem, node: string, prompt: string, model: string, cwd: string) {
       const r = resolveProfiles(config, { node, type: i.type, project_key: i.project_key });
-      const abs = (p: string) => resolve(paths.root, p); // normalizes relative and absolute alike, so aliases of one file dedupe
+      const abs = (p: string) => {
+        if (p.trim() === '') throw new Error('session profile path is empty'); // resolve('') is the repo root, which omp would treat as extension discovery
+        return resolve(paths.root, p);
+      }; // normalizes relative and absolute alike, so aliases of one file dedupe
       const extensions = [...new Set(r.extensions.map(abs))].map((e) => {
         if (!existsSync(e)) throw new Error(`session profile extension not found: ${e}`);
         return e;

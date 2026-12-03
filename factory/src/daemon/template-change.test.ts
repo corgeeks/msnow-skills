@@ -1,5 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from './db.ts';
@@ -871,6 +872,22 @@ test('a missing learnings.local.md is fine; a missing append or extension file f
     assert.equal(g.row('build', 1)?.status, 'failed');
     assert.match(g.row('build', 1)!.output!, /not found|ENOENT/);
     assert.equal(g.store.getRun(g.runId).status, 'failed');
+  }
+});
+
+test('an empty path, or an append file that is a named pipe, fails the node instead of hanging', async (t) => {
+  for (const bad of ['empty-ext', 'blank-append', 'fifo']) {
+    const g = profiled(t, false);
+    const [prof] = g.ctx.config.sessions;
+    if (bad === 'empty-ext') prof.extensions = [''];
+    if (bad === 'blank-append') prof.append = ['  '];
+    if (bad === 'fifo') {
+      rmSync(join(g.root, '.factory', 'personas', 'ui.md'));
+      execFileSync('mkfifo', [join(g.root, '.factory', 'personas', 'ui.md')]);
+    }
+    await runChange(g.ctx);
+    assert.equal(g.row('build', 1)?.status, 'failed', bad);
+    assert.match(g.row('build', 1)!.output!, /empty|not a regular file/, bad);
   }
 });
 
