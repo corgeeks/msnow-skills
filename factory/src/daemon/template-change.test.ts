@@ -903,6 +903,17 @@ test('an unreadable extension fails the review node instead of becoming a change
   assert.equal(f.store.getRun(f.runId).status, 'failed');
 });
 
+test('an extension path that is a directory fails the node instead of reaching omp', async (t) => {
+  const f = profiled(t, false);
+  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['ext.ts'] }] };
+  rmSync(join(f.root, 'ext.ts'));
+  mkdirSync(join(f.root, 'ext.ts'));
+  await runChange(f.ctx);
+  assert.equal(f.row('review', 1)?.status, 'failed');
+  assert.match(f.row('review', 1)!.output!, /extension is not a regular file/);
+  assert.equal(f.store.getRun(f.runId).status, 'failed');
+});
+
 test('capAppend cuts to 64 KiB with a closing note and leaves multi-byte characters whole', () => {
   assert.equal(capAppend('short'), 'short');
   const cut = capAppend('é'.repeat(40_000));

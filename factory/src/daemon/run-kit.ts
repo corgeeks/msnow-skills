@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { accessSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -169,9 +169,13 @@ export function runKit(ctx: ChangeContext) {
         return resolve(paths.root, p);
       }; // normalizes relative and absolute alike, so aliases of one file dedupe
       const extensions = [...new Set(r.extensions.map(abs))].map((e) => {
-        // Readable before omp spawns: omp swallows a load failure, which would end a review node as a `changes` verdict instead of failing it.
-        try { accessSync(e, constants.R_OK); } catch (err) {
-          throw new Error(`session profile extension ${(err as NodeJS.ErrnoException).code === 'ENOENT' ? 'not found' : 'not readable'}: ${e}`);
+        // A readable regular file before omp spawns: omp swallows a load failure, which would end a review node as a `changes` verdict instead of failing it, and treats a directory as extension discovery.
+        try {
+          if (!statSync(e).isFile()) throw Object.assign(new Error('not a file'), { code: 'NOTFILE' });
+          accessSync(e, constants.R_OK);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          throw new Error(`session profile extension ${code === 'ENOENT' ? 'not found' : code === 'NOTFILE' ? 'is not a regular file' : 'not readable'}: ${e}`);
         }
         return e;
       });
