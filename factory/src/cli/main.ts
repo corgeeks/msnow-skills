@@ -196,17 +196,15 @@ export async function main(argv: string[]): Promise<number> {
   }
 }
 
-/** How long an item's first ancestry lookup may take inline before its events are deferred to a background retry. */
-const INLINE_LOOKUP_MS = 2000;
-
 /**
  * The items a command follows (the given ids and every descendant), their runs, and a snapshot of those items.
  * `visit` sees each item's detail as the snapshot arrives; a number it returns ends the snapshot there, as `early.code`.
- * Later items are placed by walking `parent_id` up through `GET /api/items/:id`, so the order of creation events does not matter
- * (a batch may emit a grandchild before its parent). ponytail: a cached verdict goes stale if an item is re-parented.
- * A placing lookup is tried once, inline (keeps events in order); if it fails or is slow, the item's events are held and the lookup
- * retries in the background, so one unplaceable item never delays an event already known to be in scope. Held events that turn
- * out to be in scope come out of `frames` later, flagged `late`, possibly after newer events.
+ * Later items are placed by their creation frame's `parent_id` when that parent is already placed (or null), else by walking `parent_id` up
+ * through `GET /api/items/:id`, so the order of creation events does not matter (a batch may emit a grandchild before its parent).
+ * ponytail: a cached verdict goes stale if an item is re-parented.
+ * Placing never waits on a request: an item whose parent is not yet placed has its events held and its ancestry looked up in the
+ * background (retrying), so a stalled or failing lookup never delays an event already known to be in scope, however many stall at once.
+ * Held events that turn out to be in scope come out of `frames` later, flagged `late`, possibly after newer events.
  */
 async function resolveScope(api: Client, ids: number[], signal: AbortSignal, visit?: (d: ItemDetail) => Promise<number | undefined>) {
   const inScope = new Map<number, boolean>();
@@ -235,8 +233,10 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal, vis
   let wake: (() => void) | undefined;
   let failure: { e: unknown } | undefined;
   const track = (e: FactoryEvent) => { if (e.type === 'run.created' && e.run_id !== null) runs.set(e.run_id, e.item_id!); };
+  // Retries while the daemon is unreachable or failing; a 4xx ends the command like any other API error.
+  const patient = (path: string) => retryTransient<ItemDetail>(() => api.get(path, signal), signal);
   // `parent` is the creation event's own parent_id: an item whose creation frame says it has none needs no lookup.
-  const under = async (id: number, parent: number | null | undefined, get: (path: string) => Promise<ItemDetail>): Promise<boolean> => {
+  const under = async (id: number, parent: number | null | undefined): Promise<boolean> => {
     const chain: number[] = []; // unresolved ancestors, nearest first
     let r: boolean | undefined;
     for (let cur: number | null = id; r === undefined;) {
@@ -244,7 +244,7 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal, vis
       else if (inScope.has(cur)) r = inScope.get(cur);
       else {
         chain.push(cur);
-        cur = cur === id && parent !== undefined ? parent : (await get(`/api/items/${cur}`)).item.parent_id;
+        cur = cur === id && parent !== undefined ? parent : (await patient(`/api/items/${cur}`)).item.parent_id;
       }
     }
     for (const c of chain) inScope.set(c, r);
@@ -269,14 +269,12 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal, vis
     rel.sort((a, b) => a.n - b.n);
     for (const { f } of rel) { if (f.kind === 'event') track(f.event); ready.push({ ...f, late: true }); }
   };
-  // Retries while the daemon is unreachable or failing; a 4xx ends the command like any other API error.
-  const patient = (path: string) => retryTransient<ItemDetail>(() => api.get(path, signal), signal);
   // ponytail: one background lookup per held creation; a daemon that stays down for a long time with many held items multiplies the retries
   const defer = (id: number, parent: number | null | undefined) => {
-    void under(id, parent, patient).then(releaseHeld, (e) => { if (!signal.aborted) failure = { e }; }).then(() => wake?.());
+    void under(id, parent).then(releaseHeld, (e) => { if (!signal.aborted) failure = { e }; }).then(() => wake?.());
   };
   /** True when `e` belongs to the scope, false when not, undefined while its item's ancestry is unresolved (the event is held). */
-  async function admit(e: FactoryEvent): Promise<boolean | undefined> {
+  function admit(e: FactoryEvent): boolean | undefined {
     const id = e.item_id;
     if (id === null) return false;
     let v = inScope.get(id);
@@ -292,14 +290,13 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal, vis
       if (e.type !== 'item.created') return false; // an item never placed has no creation event in scope: no lookup, so an unrelated item's update costs nothing
       const p = e.data.parent_id;
       const parent = typeof p === 'number' || p === null ? p : undefined;
-      // one deadline for the whole inline walk, not one per ancestor
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(INLINE_LOOKUP_MS)]);
-      try { v = await under(id, parent, (path) => api.get(path, deadline)); } catch (err) {
-        if (signal.aborted || (err instanceof ApiError && err.status < 500)) throw err;
+      v = parent === null ? false : parent === undefined ? undefined : inScope.get(parent); // no request: only a placed (or absent) parent decides now
+      if (v === undefined) {
         held.set(id, { parent, fs: [{ n: arrived++, f: { kind: 'event', event: e } }] });
         defer(id, parent);
         return undefined;
       }
+      inScope.set(id, v);
       releaseHeld(); // placing this item can place held children whose parent it is
     }
     if (v) track(e);
@@ -326,7 +323,7 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal, vis
           else if (runs.has(f.activity.run_id)) yield f;
           continue;
         }
-        const v = await admit(f.event);
+        const v = admit(f.event);
         while (ready.length) yield ready.shift()!; // released ones are older
         if (v) yield f;
       }
@@ -352,9 +349,12 @@ function describe(e: FactoryEvent): string {
   return parts.join(' ');
 }
 
+/** Set by Ctrl-C in `watch`: its pending stdout write (an idle reader, a full pipe) would otherwise keep the process alive after `watch` returns 0. */
+let interrupted = false;
+
 async function watch(api: Client, ids: number[], activity: boolean, json: boolean): Promise<number> {
   const ac = new AbortController();
-  const stop = () => ac.abort();
+  const stop = () => { interrupted = true; ac.abort(); };
   process.once('SIGINT', stop);
   // A full pipe stops frame reading (so neither live output nor a reconnect replay piles up in memory) until it drains; SIGINT ends the wait.
   const emit = async (s: string) => { if (!process.stdout.write(s + '\n')) await once(process.stdout, 'drain', { signal: ac.signal }); };
@@ -400,16 +400,17 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
     const from = seen;
     // An open gate wins over a finished item (closing an item does not close its gates), so every result waits on this check.
     // It reads every run in scope, not just the one an event names: the reads are not atomic, and a closed gate on a run says nothing about its others.
-    const runGate = async (runId: number, item: number): Promise<number | undefined> => {
+    // Returns what to report (nothing is printed until a result is chosen), or undefined when the run has no open gate.
+    const runGate = async (runId: number, item: number): Promise<(() => number) | undefined> => {
       const g = (await api.get(`/api/runs/${runId}`, ac.signal) as RunDetail).gates.find((g) => !g.closed_at);
-      if (g) return gate(g, item);
+      if (g) return () => gate(g, item);
     };
     // The snapshot checks each item's runs as that item arrives: a gate already open on the root is reported
     // without waiting for (or failing on) the requests for the rest of the tree.
     const scope = await resolveScope(api, [id], ac.signal, async (d) => {
       for (const r of d.runs) {
-        const code = await runGate(r.id, d.item.id);
-        if (code !== undefined) return code;
+        const report = await runGate(r.id, d.item.id);
+        if (report) return report();
       }
     });
     if (scope.early.code !== undefined) return scope.early.code;
@@ -422,24 +423,23 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
       if (e.type === 'gate.opened') pending = true;
       if (!st.fin && (e.type === 'item.updated' || e.type === 'item.created') && terminal(e.data.status)) { st.fin = [e.item_id!, e.data.status]; pending = true; }
     };
-    const openGate = async (): Promise<number | undefined> => {
+    const openGate = async (): Promise<(() => number) | undefined> => {
       for (const [runId, item] of scope.runs) {
-        const code = await runGate(runId, item);
-        if (code !== undefined) return code;
+        const report = await runGate(runId, item);
+        if (report) return report;
       }
     };
-    // Admits the events up to a watermark (the log's head when the pass starts, so unrelated writes arriving meanwhile cannot hold a result
-    // back, and no event older than the watermark is skipped), then reads the gates if one may have opened. A gate that is read open is
-    // reported at once; `pending` (an in-scope gate.opened or the first finished item among the events replayed meanwhile) sends it round
-    // again. Re-entrant: `seen` and `pending` survive a failed lookup. An event whose ancestry cannot be resolved now is deferred by the
-    // scope and reaches the stream loop below as a late frame.
+    // Startup only. Admits the events up to a watermark (the log's head when the pass starts, so unrelated writes arriving meanwhile cannot hold
+    // a result back, and no event older than the watermark is skipped), then reads the gates if one may have opened. A gate that is read open
+    // is reported at once; `pending` (an in-scope gate.opened or the first finished item among the events replayed meanwhile) sends it round
+    // again. An event whose ancestry cannot be resolved now is deferred by the scope and reaches the stream loop below as a late frame.
     const settle = async (): Promise<number | undefined> => {
       for (;;) {
         const mark = await latestSeq(api, ac.signal);
         for await (const page of eventPages(api, seen, mark, ac.signal)) {
           for (const e of page) {
             if (e.seq > mark) break; // the last page can run past the watermark; the next pass (or the stream) has those
-            if (await scope.admit(e)) note(e);
+            if (scope.admit(e)) note(e);
             seen = e.seq;
           }
         }
@@ -447,33 +447,47 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
         scope.take().forEach(note);
         if (!pending) return;
         pending = false;
-        try {
-          const code = await openGate();
-          if (code !== undefined) return code;
-        } catch (e) { pending = true; throw e; }
+        const report = await openGate();
+        if (report) return report();
       }
     };
     // Known runs first: replaying events needs lookups of unrelated items, which must not delay a gate that is already open.
-    const code = (await openGate()) ?? (await settle());
+    const known = await openGate();
+    const code = known ? known() : await settle();
     if (code !== undefined) return code;
     if (st.fin) return finished(st.fin[0], st.fin[1]);
-    for await (const f of scope.frames(api.follow(from, ac.signal))) {
+    // From here on, reads retry while the stream keeps being consumed, each in its own task: one failing request (a closed gate's run
+    // answering 503, `/api/events` down) cannot hide a result another read or a later frame produces. The first result wins and ends the stream.
+    let result: number | undefined;
+    let failed: { e: unknown } | undefined;
+    const sc = new AbortController();
+    const background = (read: () => Promise<(() => number) | undefined>) => {
+      void retryTransient(read, ac.signal).then(
+        (report) => { if (report && result === undefined) { result = report(); sc.abort(); } },
+        (e) => { if (!ac.signal.aborted) { failed ??= { e }; sc.abort(); } }, // a 4xx ends the command; the timer's abort is not a failure
+      );
+    };
+    let checked = false;
+    const firstFin = () => st.fin;
+    for await (const f of scope.frames(api.follow(from, AbortSignal.any([ac.signal, sc.signal])))) {
       if (f.kind !== 'event' || (!f.late && f.event.seq <= seen)) continue; // settled events are covered by a gate read
       const e = f.event;
       if (!f.late) seen = e.seq; // a late (deferred) event can be older than `seen`
       note(e);
-      // in-stream reads outlive a daemon restart; the pending event is held until they succeed
-      if (e.type === 'gate.opened' && e.run_id !== null) { // read the run it names at once, before any replay
-        const code = await retryTransient(() => runGate(e.run_id!, e.item_id!), ac.signal);
-        if (code !== undefined) return code;
-        pending = false; // a gate already closed again leaves nothing to re-read
+      if (e.type === 'gate.opened' && e.run_id !== null) { // read the run it names at once; a gate already closed again reports nothing
+        scope.runs.set(e.run_id, e.item_id!);
+        const [run, item] = [e.run_id, e.item_id!];
+        background(() => runGate(run, item));
       }
-      if (!pending) continue;
-      const code = await retryTransient(settle, ac.signal);
-      if (code !== undefined) return code;
-      if (st.fin) return finished(st.fin[0], st.fin[1]);
+      const fin = firstFin(); // (not `st.fin`: the early return above narrows it to undefined)
+      if (fin && !checked) { // a gate wins over the finished item: read every known run first
+        checked = true;
+        const [item, status] = fin;
+        background(async () => (await openGate()) ?? (() => finished(item, status)));
+      }
     }
-    return timedOut();
+    if (failed) throw failed.e;
+    return result ?? timedOut();
   } catch (e) {
     if (ac.signal.aborted) return timedOut(); // only the timer aborts before the finally below
     throw e;
@@ -572,5 +586,7 @@ if (import.meta.main) {
     if (e.code !== 'EPIPE') throw e;
     process.exit(0);
   });
-  process.exitCode = await main(process.argv.slice(2));
+  const code = await main(process.argv.slice(2));
+  process.exitCode = code;
+  if (interrupted) process.exit(code); // drops the unflushed output Ctrl-C meant to abandon
 }

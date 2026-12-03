@@ -742,22 +742,69 @@ test('watch --activity emits the activity of a deferred descendant once its scop
   } finally { px.close(); }
 });
 
-test('one 2 s deadline covers the whole inline ancestry walk, so slow lookups cannot hold back an in-scope gate', async () => {
+test('slow ancestry lookups of several unrelated creations run in the background, so they cannot hold back an in-scope gate', async () => {
   const px = await faultyProxy();
   try {
     const root = await add('--title', 'DlR');
     const u1 = await add('--title', 'u1');
-    const u2 = await add('--title', 'u2', '--parent', String(u1));
-    const u3 = await add('--title', 'u3', '--parent', String(u2));
+    const u2 = await add('--title', 'u2');
     const p = cli(['wait', String(root), '--timeout', '3', '--port', px.port]);
     await new Promise((r) => setTimeout(r, 300));
-    px.fault.delay = 1500; // each of the three ancestor lookups is under 2 s, together 4.5 s
-    store.createItem({ title: 'u4', parent_id: u3 });
+    px.fault.delay = 4000; // every item lookup outlasts the whole timeout; one inline wait each would already add up past it
+    store.createItem({ title: 'k1', parent_id: u1 });
+    store.createItem({ title: 'k2', parent_id: u2 });
     const child = store.createItem({ title: 'dk', parent_id: root }).id;
     const g = store.openGate({ run_id: store.createRun({ item_id: child, template: 't' }).id, node: 'n', kind: 'plan', question: 'quick?' });
     assert.equal(await p, 3, stderr);
     assert.match(stdout, new RegExp(`gate #${g.id} plan on #${child}: quick\\?`));
   } finally { px.close(); }
+});
+
+test('wait keeps reading the stream while a closed gate\'s run read fails: a newer open gate on another run is reported', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'SbR');
+    const c1 = await add('--title', 'SbC1', '--parent', String(root));
+    const c2 = await add('--title', 'SbC2', '--parent', String(root));
+    const p = cli(['wait', String(root), '--timeout', '10', '--port', px.port]);
+    await new Promise((r) => setTimeout(r, 300));
+    const a = store.createRun({ item_id: c1, template: 't' }).id;
+    const b = store.createRun({ item_id: c2, template: 't' }).id;
+    await new Promise((r) => setTimeout(r, 200));
+    px.fault.before = (url) => (url === `/api/runs/${a}` ? 503 : undefined);
+    store.decideGate(store.openGate({ run_id: a, node: 'n', kind: 'plan', question: 'old?' }).id, 'approve');
+    await new Promise((r) => setTimeout(r, 300));
+    const g = store.openGate({ run_id: b, node: 'n', kind: 'merge', question: 'new?' });
+    assert.equal(await p, 3, stderr);
+    assert.match(stdout, new RegExp(`^gate #${g.id} merge on #${c2}: new\\?\n$`));
+  } finally { px.close(); }
+});
+
+test('wait reports a live done item although /api/events fails once the stream is up', async () => {
+  const px = await faultyProxy();
+  try {
+    const id = await add('--title', 'DnR');
+    const p = cli(['wait', String(id), '--timeout', '10', '--port', px.port]);
+    await new Promise((r) => setTimeout(r, 300));
+    px.fault.before = (url) => (url.startsWith('/api/events') ? 503 : undefined);
+    store.transitionItem(id, 'draft', 'done');
+    assert.equal(await p, 0, stderr);
+  } finally { px.close(); }
+});
+
+test('Ctrl-C ends a real watch process whose stdout pipe is full and unread', async () => {
+  const base = await latestSeq(createClient(Number(port)));
+  const child = spawn(process.execPath, [path.join(import.meta.dirname, 'main.ts'), 'watch', '--json', '--port', port], { stdio: ['ignore', 'pipe', 'pipe'] }); // stdout is never read
+  const exited = new Promise<number | null>((r) => child.once('close', r));
+  try {
+    await new Promise((r) => setTimeout(r, 1000));
+    const at = new Date().toISOString();
+    for (let i = 1; i <= 40; i++) bus.publish({ seq: base + i, item_id: null, run_id: null, node: null, type: 'main.green', data: { sha: 'x'.repeat(20000) }, at }); // ~800 KB: far past pipe and stream buffers
+    await new Promise((r) => setTimeout(r, 1000));
+    child.kill('SIGINT');
+    const code = await Promise.race([exited, new Promise<string>((r) => setTimeout(() => r('hung'), 5000))]);
+    assert.equal(code, 0);
+  } finally { child.kill('SIGKILL'); }
 });
 
 test('watch stops reading frames while stdout is backed up; SIGINT ends the wait for drain', async () => {
