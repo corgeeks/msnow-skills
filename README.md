@@ -171,7 +171,7 @@ Without the link, use `node factory/src/cli/main.ts <command>` in place of `fact
 - `approve <gate-id> [--note N]` — approve an open gate.
 - `undep <id> <depends-on-id>` — remove a dependency edge.
 - `reject <gate-id> [--note N]` — reject an open gate.
-- `watch [id...] [--activity] [--json]` — follow the event stream live, for the given items and their descendants or for everything; one line per event (`--json`: one JSON object per line, `--activity` adds live agent activity). Reconnects without gaps; Ctrl-C exits 0.
+- `watch [id...] [--activity] [--json]` — follow the event stream live, for the given items and their descendants or for everything; one line per event (`--json`: one JSON object per line, `--activity` adds live agent activity). Reconnects after a dropped connection and replays the sequenced events it missed, without gaps or duplicates; `--activity` frames are not persisted, so activity emitted while disconnected is lost. Ctrl-C exits 0.
 - `wait <id> [--timeout sec]` — block until the item or a descendant needs you or is finished. Exit codes: 0 done, 3 a gate is open (prints it), 4 timeout, 5 cancelled; 1, 2 and 64 as for the other commands.
 
 **UI:** build it once with `npm run build:ui --prefix factory`, then open http://127.0.0.1:7317 while the daemon runs. Gate decisions from the UI work only on the daemon-served UI, not the Vite dev server (the daemon refuses its cross-origin requests, D-54).

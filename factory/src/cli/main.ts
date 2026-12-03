@@ -5,7 +5,7 @@ import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { loadConfig } from '../shared/config.ts';
 import { resolvePaths } from '../daemon/paths.ts';
 import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type RunDetail, type WorkItem } from '../shared/types.ts';
-import { ApiError, createClient, DaemonUnreachableError, latestSeq, retryTransient, type Client } from './client.ts';
+import { ApiError, createClient, DaemonUnreachableError, eventPages, latestSeq, retryTransient, type Client } from './client.ts';
 import { buildImportBatch } from './import.ts';
 
 const USAGE = `usage: factory <command> [--port n]
@@ -299,6 +299,14 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
     // seq first, then the snapshot: anything that changes after the snapshot is also in the stream from seq
     const seq = await latestSeq(api, ac.signal);
     const scope = await resolveScope(api, [id], ac.signal);
+    // Reconcile the events since seq first: the snapshot reads were not atomic, so a gate may have opened on an item it read earlier
+    // (or on a run it never saw) before a later read saw another item finished.
+    const replay: FactoryEvent[] = [];
+    let cursor = seq;
+    for await (const page of eventPages(api, seq, ac.signal)) {
+      for (const e of page) if (await scope.admit(e)) replay.push(e);
+      cursor = page[page.length - 1].seq;
+    }
     // an open gate wins over a finished item: closing an item does not close its gates
     for (const [runId, item] of scope.runs) {
       const g = (await api.get(`/api/runs/${runId}`, ac.signal) as RunDetail).gates.find((g) => !g.closed_at);
@@ -306,7 +314,9 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
     }
     const done = scope.items.find((i) => terminal(i.status));
     if (done) return finished(done.id, done.status);
-    for await (const f of api.follow(seq, ac.signal)) {
+    const fin = replay.find((e) => (e.type === 'item.updated' || e.type === 'item.created') && terminal(e.data.status));
+    if (fin) return finished(fin.item_id!, fin.data.status as string);
+    for await (const f of api.follow(cursor, ac.signal)) {
       if (f.kind !== 'event' || !(await scope.admit(f.event))) continue;
       const e = f.event;
       if ((e.type === 'item.updated' || e.type === 'item.created') && terminal(e.data.status)) return finished(e.item_id!, e.data.status);

@@ -48,17 +48,25 @@ export async function retryTransient<T>(fn: () => Promise<T>, signal: AbortSigna
   }
 }
 
-/** Highest event seq so far (0 when none). ponytail: pages through /api/events; add an endpoint if histories get huge. */
+/** Pages of persisted events after seq `after`, oldest first, until none are left. ponytail: pages through /api/events; add an endpoint if histories get huge. */
+export async function* eventPages(api: Client, after: number, signal?: AbortSignal): AsyncGenerator<FactoryEvent[]> {
+  for (let page: FactoryEvent[] = await api.get(`/api/events?after=${after}&limit=1000`, signal); page.length; page = await api.get(`/api/events?after=${after}&limit=1000`, signal)) {
+    yield page;
+    after = page[page.length - 1].seq;
+  }
+}
+
+/** Highest event seq so far (0 when none). */
 export async function latestSeq(api: Client, signal?: AbortSignal): Promise<number> {
   let seq = 0;
-  for (let page: FactoryEvent[] = await api.get('/api/events?limit=1000', signal); page.length; page = await api.get(`/api/events?after=${seq}&limit=1000`, signal)) seq = page[page.length - 1].seq;
+  for await (const page of eventPages(api, 0, signal)) seq = page[page.length - 1].seq;
   return seq;
 }
 
 export function createClient(port: number): Client {
   const base = `http://127.0.0.1:${port}`;
   async function req(method: string, path: string, body?: unknown, text = false, signal?: AbortSignal): Promise<any> {
-    let res: Response;
+    let res: Response, raw: string;
     try {
       res = await fetch(`${base}${path}`, {
         method,
@@ -66,12 +74,13 @@ export function createClient(port: number): Client {
         body: body === undefined ? undefined : JSON.stringify(body),
         signal,
       });
+      raw = await res.text(); // a drop mid-body is a transport failure too
     } catch (e) {
-      const cause = e instanceof Error ? e.cause : undefined;
-      if (cause && typeof cause === 'object' && 'code' in cause && cause.code === 'ECONNREFUSED') throw new DaemonUnreachableError();
-      throw e;
+      if (signal?.aborted) throw e;
+      throw new DaemonUnreachableError(); // refused, reset or dropped: the daemon is not answering
     }
-    const data = text && res.ok ? await res.text() : await res.json().catch(() => null);
+    let data: any = raw;
+    if (!text || !res.ok) try { data = JSON.parse(raw); } catch { data = null; }
     if (!res.ok) throw new ApiError(res.status, data?.error?.code ?? 'http_error', data?.error?.message ?? `HTTP ${res.status}`);
     return data;
   }

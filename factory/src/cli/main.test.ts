@@ -348,11 +348,21 @@ test('a permanent SSE HTTP error is an API error (exit 1), not a retry loop', as
   } finally { s.close(); }
 });
 
-/** Forwards to the test daemon and kills the next `fail` connections whose path starts with `prefix`. */
+/**
+ * Forwards to the test daemon and kills the next `fail` connections whose path starts with `prefix`: before any response, or
+ * (`partial`) after a 200 header and half a JSON body. `before` runs on every request ahead of forwarding it.
+ */
 async function faultyProxy() {
-  const fault = { prefix: '', fail: 0, hits: 0 };
+  const fault = { prefix: '', fail: 0, hits: 0, partial: false, before: (_url: string) => {} };
   const px = http.createServer((req, res) => {
-    if (fault.fail > 0 && req.url!.startsWith(fault.prefix)) { fault.fail--; fault.hits++; req.socket.destroy(); return; }
+    fault.before(req.url!);
+    if (fault.fail > 0 && req.url!.startsWith(fault.prefix)) {
+      fault.fail--; fault.hits++;
+      if (!fault.partial) { req.socket.destroy(); return; }
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': '1000' });
+      res.write('{"item', () => req.socket.destroy());
+      return;
+    }
     const up = http.request({ host: '127.0.0.1', port: Number(port), path: req.url, method: req.method, headers: req.headers }, (r) => { res.writeHead(r.statusCode!, r.headers); r.pipe(res); });
     up.on('error', () => res.destroy());
     res.on('close', () => up.destroy());
@@ -400,4 +410,43 @@ test('an unrelated parent cycle does not trap watch or wait', async () => {
   sigint();
   assert.equal(await w, 0);
   assert.ok(stdout.includes('after cycle') && !stdout.includes('cyA') && !stdout.includes('cyS'));
+});
+
+test('wait returns 3 when a gate opened on the root between snapshot reads while a child finished', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'RaceR');
+    const child = await add('--title', 'RaceC', '--parent', String(root));
+    let fired = false;
+    px.fault.before = (url) => { // after the root snapshot (no runs yet), before the child's
+      if (fired || url !== `/api/items/${child}`) return;
+      fired = true;
+      store.openGate({ run_id: store.createRun({ item_id: root, template: 't' }).id, node: 'n', kind: 'merge', question: 'race?' });
+      store.transitionItem(child, 'draft', 'done');
+    };
+    assert.equal(await cli(['wait', String(root), '--timeout', '10', '--port', px.port]), 3, stderr);
+    assert.ok(fired);
+    assert.match(stdout, new RegExp(`^gate #\\d+ merge on #${root}: race\\?\n$`));
+  } finally { px.close(); }
+});
+
+test('a dropped connection or truncated body is exit 2 at startup and a retry in-stream', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'TrR');
+    for (const partial of [false, true]) {
+      px.fault.partial = partial; px.fault.prefix = '/api/events'; px.fault.fail = 1;
+      assert.equal(await cli(['wait', String(root), '--timeout', '5', '--port', px.port]), 2);
+      assert.match(stderr, /not running/);
+    }
+    px.fault.partial = true; px.fault.fail = 0;
+    const p = cli(['wait', String(root), '--timeout', '20', '--port', px.port]);
+    await new Promise((r) => setTimeout(r, 300));
+    px.fault.prefix = '/api/items/'; px.fault.fail = 2; // the child's ancestry lookup answers a header and half a body
+    const child = store.createItem({ title: 'trunc', parent_id: root }).id;
+    await until(() => px.fault.hits >= 2);
+    const g = store.openGate({ run_id: store.createRun({ item_id: child, template: 't' }).id, node: 'n', kind: 'plan', question: 'cut?' });
+    assert.equal(await p, 3, stderr);
+    assert.match(stdout, new RegExp(`gate #${g.id} plan on #${child}: cut\\?`));
+  } finally { px.close(); }
 });
