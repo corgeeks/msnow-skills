@@ -35,7 +35,8 @@ test('executor: resume and failure sections', () => {
   assert.ok(out.includes('BOOM 42') && out.includes('- fix x') && out.includes('try y'));
   assert.ok(out.includes('one line per finding or instruction'));
   assert.ok(out.includes('**Done when** is your stopping condition') && out.includes('do not widen scope'));
-  assert.ok(out.includes('A finding that asks for work beyond the item\'s Do / Done when is not implemented; answer it in the commit message instead.'));
+  assert.ok(out.includes('is not implemented; answer it in the commit message instead.'));
+  assert.ok(out.includes('fix any blocking defect the diff itself introduced'));
   assert.ok(!buildExecutorPrompt(exec).includes('one line per finding or instruction'));
   assert.ok(buildExecutorPrompt(exec).includes('**Done when** is your stopping condition. Once every **Do** item is done'));
   assert.ok(!out.includes('{{'));
