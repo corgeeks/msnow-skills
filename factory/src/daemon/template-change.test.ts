@@ -875,6 +875,33 @@ test('a missing learnings.local.md is fine; a missing append or extension file f
   }
 });
 
+test('omp\'s own APPEND_SYSTEM.md leads the append when profiles add text, and is left to omp when they add none', async (t) => {
+  const f = profiled(t, true);
+  mkdirSync(join(f.wt.path, '.omp'), { recursive: true });
+  writeFileSync(join(f.wt.path, '.omp', 'APPEND_SYSTEM.md'), 'Project guidance.\n');
+  await runChange(f.ctx);
+  assert.equal(f.appended('build'), 'Project guidance.\n\nRead skill://impeccable before you start; follow it.\n\n## ui\n\nBe a picky UI reviewer.\n\n## Personal learnings\n\nPrefer small diffs.\n');
+
+  const g = profiled(t, false);
+  mkdirSync(join(g.wt.path, '.omp'), { recursive: true });
+  writeFileSync(join(g.wt.path, '.omp', 'APPEND_SYSTEM.md'), 'Project guidance.\n');
+  g.ctx.config = { ...g.ctx.config, sessions: [{ name: 'x', match: {}, extensions: ['ext.ts'] }] };
+  await runChange(g.ctx);
+  assert.ok(!g.argv('build').includes('--append-system-prompt'));
+});
+
+test('an extension directory whose only index is unreadable fails the node', async (t) => {
+  const f = profiled(t, false);
+  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['pack'] }] };
+  mkdirSync(join(f.root, 'pack'));
+  writeFileSync(join(f.root, 'pack', 'index.ts'), '');
+  chmodSync(join(f.root, 'pack', 'index.ts'), 0o000);
+  try { readFileSync(join(f.root, 'pack', 'index.ts')); t.skip('running as a user that can read mode 000 files'); return; } catch { /* unreadable, as intended */ }
+  await runChange(f.ctx);
+  assert.equal(f.row('review', 1)?.status, 'failed');
+  assert.match(f.row('review', 1)!.output!, /directory has no extension entry/);
+});
+
 test('an empty path, or an append file that is a named pipe, fails the node instead of hanging', async (t) => {
   for (const bad of ['empty-ext', 'blank-append', 'fifo']) {
     const g = profiled(t, false);

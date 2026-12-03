@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync, execSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createBus } from './bus.ts';
+import { openDb } from './db.ts';
 import { killAllSessions, runSession, type SessionOptions } from './omp.ts';
+import { runKit } from './run-kit.ts';
+import { createStore } from './store.ts';
+import type { ChangeContext } from './template-change.ts';
+import { DEFAULT_CONFIG } from '../shared/config.ts';
 
 const fake = fileURLToPath(new URL('../../test/fakes/fake-omp.ts', import.meta.url));
 
@@ -132,6 +138,40 @@ test('argv flags', async () => {
   await runSession('hi', opts({ extensions: ['/x/a.ts', '/x/b.ts'] }));
   argv = JSON.parse(readFileSync(file, 'utf8'));
   assert.deepEqual(argv.flatMap((a, i) => (a === '-e' ? [argv[i + 1]] : [])), ['/x/a.ts', '/x/b.ts']);
+});
+
+test('session profiles: one -e per extension and one --append-system-prompt with the skill line, persona and personal learnings', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'omp-profiles-'));
+  const file = join(root, 'argv.json');
+  process.env.FAKE_OMP_ARGV_FILE = file;
+  mkdirSync(join(root, '.factory', 'personas'), { recursive: true });
+  writeFileSync(join(root, '.factory', 'personas', 'ui.md'), 'Be a picky UI reviewer.\n');
+  writeFileSync(join(root, '.factory', 'learnings.local.md'), 'Prefer small diffs.\n');
+  writeFileSync(join(root, 'a.ts'), '');
+  writeFileSync(join(root, 'b.ts'), '');
+  const db = openDb(join(root, 'f.db'));
+  try {
+    const store = createStore(db, createBus());
+    const item = store.createItem({ title: 't', body: '', status: 'active' });
+    const run = store.createRun({ item_id: item.id, template: 'change', attempt: 1 });
+    const config = { ...structuredClone(DEFAULT_CONFIG), sessions: [
+      { name: 'ui', match: { nodes: ['build'] }, skills: ['impeccable'], extensions: ['a.ts', 'b.ts'], append: ['.factory/personas/ui.md'] },
+      { name: 'dup', match: {}, extensions: ['a.ts'] },
+    ] };
+    const ctx = {
+      runId: run.id, stopped: () => false, store, bus: createBus(), config,
+      paths: { root, packageDir: root, sessionsDir: root, artifactsDir: root },
+      runSession: (prompt: string, o: SessionOptions) => runSession(prompt, { ...o, command: ['node', fake] }),
+    } as unknown as ChangeContext;
+    const k = runKit(ctx);
+    k.begin('build', 1);
+    await k.session(item, 'build', 'hi', 'm/x', root);
+    const argv: string[] = JSON.parse(readFileSync(file, 'utf8'));
+    assert.deepEqual(argv.flatMap((a, i) => (a === '-e' ? [argv[i + 1]] : [])), [join(root, 'a.ts'), join(root, 'b.ts')]);
+    assert.equal(argv.filter((a) => a === '--append-system-prompt').length, 1);
+    assert.equal(argv[argv.indexOf('--append-system-prompt') + 1],
+      'Read skill://impeccable before you start; follow it.\n\n## ui\n\nBe a picky UI reviewer.\n\n## Personal learnings\n\nPrefer small diffs.\n');
+  } finally { db.close(); }
 });
 
 test('killAllSessions: pending session resolves crashed', async () => {

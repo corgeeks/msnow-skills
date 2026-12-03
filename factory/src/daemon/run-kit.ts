@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { accessSync, closeSync, existsSync, fstatSync, lstatSync, openSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ingest, symlinked } from './artifacts.ts';
 import { git } from './git.ts';
@@ -99,14 +100,15 @@ function declaredEntries(dir: string): unknown[] {
     return [];
   } finally { closeSync(fd); }
 }
-// omp requires an index to be a file; a directory named index.ts resolves to nothing.
-const isFile = (p: string) => { try { return statSync(p).isFile(); } catch { return false; } };
+// omp requires an index to be a file it can read; a directory named index.ts, or a mode 000 file, loads nothing.
+const readable = (p: string) => { try { accessSync(p, constants.R_OK); return true; } catch { return false; } };
+const isFile = (p: string) => { try { return statSync(p).isFile() && readable(p); } catch { return false; } };
 const hasIndex = (dir: string) => isFile(join(dir, 'index.ts')) || isFile(join(dir, 'index.js'));
 /** What omp can load from a declared entry path: a file, or a directory with index.ts/index.js (a directory without one resolves to nothing). */
 function loadable(p: string): boolean {
   try {
     const st = statSync(p);
-    return st.isFile() || (st.isDirectory() && hasIndex(p));
+    return st.isFile() ? readable(p) : st.isDirectory() && hasIndex(p);
   } catch { return false; }
 }
 /** A directory's own entry: a non-empty manifest is authoritative (string entries resolve like `path.resolve(dir, e)`, so absolute ones stand; non-string entries load nothing; one existing entry suffices, even if the rest are missing); else index.ts/index.js. */
@@ -124,7 +126,7 @@ function loadsExtension(dir: string): boolean {
     const p = join(dir, name);
     let st;
     try { st = statSync(p); } catch { continue; }
-    if (st.isDirectory() ? dirEntry(p) : st.isFile() && /\.(ts|js)$/.test(name)) found = true;
+    if (st.isDirectory() ? dirEntry(p) : st.isFile() && /\.(ts|js)$/.test(name) && readable(p)) found = true;
   }
   return found;
 }
@@ -242,6 +244,11 @@ export function runKit(ctx: ChangeContext) {
         parts.push(q);
         used += Buffer.byteLength(q) + 1;
       };
+      // An explicit append makes omp skip its own APPEND_SYSTEM.md discovery (project `.omp/` under the session cwd, then the user agent dir), so that file leads the text. It is dropped again if nothing else is appended, leaving omp's discovery in charge.
+      const omp = [join(cwd, '.omp'), process.env.PI_CODING_AGENT_DIR ?? join(homedir(), '.omp', 'agent')].map((d) => join(d, 'APPEND_SYSTEM.md')).find(isFile);
+      const base = omp ? await readHead(omp, MAX_APPEND + 1) : '';
+      if (base.trim() !== '') add(base);
+      const inherited = parts.length;
       for (const s of r.skills) add(`Read skill://${s} before you start; follow it.`);
       /** Appends a file under a heading, reading no more than the remaining prompt budget (+1 byte, so overflow shows). Every file is still opened and read at least a byte, so a bad path past the cutoff fails too. */
       const file = async (heading: string, path: string, optional = false) => {
@@ -262,7 +269,7 @@ export function runKit(ctx: ChangeContext) {
       if (names.length) bus.publishActivity({ run_id: runId, node, text: `profiles: ${names.join(', ')}`, at: now() });
       const o = await ctx.runSession(prompt, {
         cwd, model, sessionDir: paths.sessionsDir, extensions,
-        ...(parts.length && { appendSystemPrompt: capAppend(parts.join('\n')) }),
+        ...(parts.length > inherited && { appendSystemPrompt: capAppend(parts.join('\n')) }),
         timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
         onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
       });

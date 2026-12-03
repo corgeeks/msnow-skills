@@ -58,12 +58,11 @@ test('architectureDoc: default, non-empty string or null accepted; anything else
   for (const v of ['', 1, true, {}, []]) assert.throws(() => parseConfig({ architectureDoc: v }), /architectureDoc/);
 });
 
-test('config.local.json: sessions are concatenated after the committed ones, other keys override', () => {
+test('config.local.json: other keys override, sessions concatenate (order: profiles.test.ts)', () => {
   const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
   writeFileSync(join(dir, 'config.json'), JSON.stringify({ port: 1, caps: { sessionMinutes: 5 }, sessions: [{ name: 'repo', match: {} }] }));
   writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ caps: { sessionMinutes: 9 }, sessions: [{ name: 'me', match: {} }] }));
   const c = loadConfig(join(dir, 'config.json'));
-  assert.deepEqual(c.sessions.map((p) => p.name), ['repo', 'me']);
   assert.equal(c.caps.sessionMinutes, 9);
   assert.equal(c.caps.sessionCostUsd, DEFAULT_CONFIG.caps.sessionCostUsd);
   assert.equal(c.port, 1);

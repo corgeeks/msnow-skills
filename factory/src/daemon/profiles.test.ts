@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { resolveProfiles } from './profiles.ts';
-import { DEFAULT_CONFIG, parseConfig } from '../shared/config.ts';
+import { DEFAULT_CONFIG, loadConfig, parseConfig } from '../shared/config.ts';
 import type { SessionProfile } from '../shared/types.ts';
 
 const at = { node: 'build', type: 'task', project_key: 'FAC' as string | null };
@@ -31,6 +34,15 @@ test('skills and extensions are de-duplicated in order; append paths keep profil
   assert.deepEqual(r.skills, ['x', 'y', 'z']);
   assert.deepEqual(r.extensions, ['e1', 'e2']);
   assert.deepEqual(r.append, [{ profile: 'a', path: 'p1' }, { profile: 'a', path: 'p2' }, { profile: 'b', path: 'p1' }]);
+});
+
+test('committed and local sessions concatenate, committed first; both resolve in that order', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-profiles-'));
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ sessions: [{ name: 'repo', match: {}, skills: ['a'] }, { name: 'repo2', match: {}, skills: ['b'] }] }));
+  writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ sessions: [{ name: 'me', match: {}, skills: ['b', 'c'] }] }));
+  const r = resolveProfiles(loadConfig(join(dir, 'config.json')), at);
+  assert.deepEqual(r.profiles.map((p) => p.name), ['repo', 'repo2', 'me']);
+  assert.deepEqual(r.skills, ['a', 'b', 'c']);
 });
 
 test('no profiles resolves to nothing', () => {
