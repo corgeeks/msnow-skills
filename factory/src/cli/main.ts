@@ -288,8 +288,6 @@ async function watch(api: Client, ids: number[], activity: boolean, json: boolea
 
 /** Longest `--timeout` in seconds that fits a Node timer (2^31-1 ms). */
 const MAX_TIMEOUT_SECS = Math.floor(2147483647 / 1000);
-/** Pages (1000 events each) `wait` replays before it reads the gates. */
-const SETTLE_PAGES = 5;
 
 async function wait(api: Client, id: number, secs: number | undefined): Promise<number> {
   const ac = new AbortController();
@@ -330,13 +328,14 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
         if (code !== undefined) return code;
       }
     };
-    // Admits the events after `seen` (at most SETTLE_PAGES pages: unrelated writes cannot hold a result back), then reads the gates if one
-    // may have opened. A gate that is read open is reported at once; only an in-scope gate.opened among the events replayed meanwhile
-    // sends it round again. Re-entrant: `seen` and `pending` survive a failed lookup. ponytail: events past the page cap are not replayed
-    // before a result; they reach the loop below from the stream.
+    // Admits the events up to a watermark (the log's head when the pass starts, so unrelated writes arriving meanwhile cannot hold a result
+    // back, and no event older than the watermark is skipped), then reads the gates if one may have opened. A gate that is read open is
+    // reported at once; `pending` (an in-scope gate.opened or the first finished item among the events replayed meanwhile) sends it round
+    // again. Re-entrant: `seen` and `pending` survive a failed lookup.
     const settle = async (): Promise<number | undefined> => {
       for (;;) {
-        for await (const page of eventPages(api, seen, ac.signal, SETTLE_PAGES)) {
+        const mark = await latestSeq(api, ac.signal);
+        for await (const page of eventPages(api, seen, mark, ac.signal)) {
           for (const e of page) { await take(e); seen = e.seq; }
         }
         if (!pending) return;

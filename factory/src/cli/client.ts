@@ -48,23 +48,32 @@ export async function retryTransient<T>(fn: () => Promise<T>, signal: AbortSigna
   }
 }
 
-/** Pages of persisted events after seq `after`, oldest first, up to the log's head or `maxPages` pages, whichever comes first (a short page is the head). ponytail: pages through /api/events; add an endpoint if histories get huge. */
-export async function* eventPages(api: Client, after: number, signal?: AbortSignal, maxPages = Infinity): AsyncGenerator<FactoryEvent[]> {
-  const limit = 1000;
-  for (let n = 0; n < maxPages; n++) {
-    const page: FactoryEvent[] = await api.get(`/api/events?after=${after}&limit=${limit}`, signal);
+/** Pages of persisted events with seq in (`after`, `upTo`] (the last page may run past `upTo`), oldest first. Pages are small: one event can carry a body near 1 MiB, and a page of them must stay below the JSON string limit. */
+export async function* eventPages(api: Client, after: number, upTo: number, signal?: AbortSignal): AsyncGenerator<FactoryEvent[]> {
+  while (after < upTo) {
+    const page: FactoryEvent[] = await api.get(`/api/events?after=${after}&limit=50`, signal);
     if (!page.length) return;
     yield page;
-    if (page.length < limit) return;
     after = page[page.length - 1].seq;
   }
 }
 
-/** Highest event seq so far (0 when none). */
+/** Highest event seq so far (0 when none), found with single-event probes (`?after=N&limit=1`): gallop up, then bisect. Never downloads history. */
 export async function latestSeq(api: Client, signal?: AbortSignal): Promise<number> {
-  let seq = 0;
-  for await (const page of eventPages(api, 0, signal)) seq = page[page.length - 1].seq;
-  return seq;
+  const next = async (after: number): Promise<number | undefined> => (await api.get(`/api/events?after=${after}&limit=1`, signal))[0]?.seq;
+  let lo: number | undefined = await next(0); // invariant: lo is an existing seq, head is in [lo, hi]
+  if (lo === undefined) return 0;
+  let hi: number | undefined;
+  for (let step = 1; hi === undefined; step *= 2) {
+    const s = await next(lo + step);
+    if (s === undefined) hi = lo + step; else lo = s;
+  }
+  while (lo < hi) {
+    const mid: number = (lo + hi + 1) >> 1;
+    const s = await next(mid - 1); // first seq >= mid, if any
+    if (s === undefined) hi = mid - 1; else lo = s;
+  }
+  return lo;
 }
 
 export function createClient(port: number): Client {

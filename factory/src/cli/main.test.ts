@@ -10,6 +10,7 @@ import { createBus } from '../daemon/bus.ts';
 import { openDb } from '../daemon/db.ts';
 import { createApiServer } from '../daemon/http.ts';
 import { createStore, type Store } from '../daemon/store.ts';
+import { createClient, latestSeq } from './client.ts';
 import { main } from './main.ts';
 
 let server: http.Server;
@@ -614,5 +615,41 @@ test('an update of an unrelated existing item needs no lookup, even while lookup
     await until(() => stdout.includes('"gate.opened"'));
     sigint();
     assert.equal(await w, 0);
+  } finally { px.close(); }
+});
+
+test('wait reports a gate that opens on the root after a child finished and thousands of unrelated events', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'WmR');
+    const child = await add('--title', 'WmC', '--parent', String(root));
+    let fired = false;
+    px.fault.before = (url) => { // the root snapshot (no runs) is read; the child's is about to be
+      if (fired || url !== `/api/items/${child}`) return;
+      fired = true;
+      store.transitionItem(child, 'draft', 'done');
+      for (let i = 0; i < 5100; i++) store.createItem({ title: 'noise' });
+      store.openGate({ run_id: store.createRun({ item_id: root, template: 't' }).id, node: 'n', kind: 'merge', question: 'late?' });
+    };
+    assert.equal(await cli(['wait', String(root), '--timeout', '30', '--port', px.port]), 3, stderr);
+    assert.match(stdout, new RegExp(`^gate #\\d+ merge on #${root}: late\\?\n$`));
+  } finally { px.close(); }
+});
+
+test('latestSeq finds the head with single-event probes; wait replays in small pages', async () => {
+  const api = createClient(Number(port));
+  for (const n of [0, 1, 2, 3, 7]) {
+    for (let i = 0; i < n; i++) store.createItem({ title: 'head' });
+    const all = store.listEvents({ limit: 1_000_000 });
+    assert.equal(await latestSeq(api), all[all.length - 1].seq);
+  }
+  const px = await faultyProxy();
+  try {
+    const d = await add('--title', 'Probe');
+    store.transitionItem(d, 'draft', 'done');
+    const urls: string[] = [];
+    px.fault.before = (url) => { if (url.startsWith('/api/events?')) urls.push(url); };
+    assert.equal(await cli(['wait', String(d), '--timeout', '10', '--port', px.port]), 0, stderr);
+    assert.ok(urls.length > 0 && urls.every((u) => Number(/limit=(\d+)/.exec(u)![1]) <= 50), urls.join(' '));
   } finally { px.close(); }
 });
