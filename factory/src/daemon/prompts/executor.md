@@ -53,7 +53,8 @@ Put material that helps the human review this work in `{{artifacts_dir}}` (outsi
 2. **Gather context** — read all files in "Files to Modify", review code references, and read the parent PRD if needed.
 3. **Implement** — create/modify/delete files as specified, follow technical constraints strictly, match existing code patterns and style, and keep changes within scope.
 4. **Verify** — check each acceptance criterion and run the test command: `{{test_cmd}}`
-5. **Commit** — commit your work with clear messages (`git add` + `git commit` in the current directory).
+5. **Stop** — **Done when** is your stopping condition. Once every **Do** item is done, every **Done when** criterion is met and the test command passes, commit and stop. Do not add hardening, features or cleanups the spec does not ask for.
+6. **Commit** — commit your work with clear messages (`git add` + `git commit` in the current directory).
 
 ## Rules
 

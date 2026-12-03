@@ -37,6 +37,7 @@ test('executor: resume and failure sections', () => {
   assert.ok(out.includes('**Done when** is your stopping condition') && out.includes('do not widen scope'));
   assert.ok(out.includes('A finding that asks for work beyond the item\'s Do / Done when is not implemented; answer it in the commit message instead.'));
   assert.ok(!buildExecutorPrompt(exec).includes('one line per finding or instruction'));
+  assert.ok(buildExecutorPrompt(exec).includes('**Done when** is your stopping condition. Once every **Do** item is done'));
   assert.ok(!out.includes('{{'));
 });
 
@@ -62,6 +63,7 @@ test('reviewer render', () => {
   assert.ok(out.includes('A statement in docs/factory/architecture.md that this diff makes false'));
   assert.ok(out.includes('the branch being behind `origin/main`'));
   assert.ok(out.includes('Report every unmet criterion in this round, one finding per root cause'));
+  assert.ok(out.includes('The diff itself makes a change that Out of scope forbids: that is `blocking`'));
   assert.ok(!buildReviewerPrompt({ item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'd', test_output: 'ok', human_notes: '', architecture_doc: null }).includes('that this diff makes false'));
   assert.ok(out.includes('Flag changes that make docs/factory/architecture.md inaccurate.'));
   assert.ok(!/\{\{\w/.test(out));

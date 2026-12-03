@@ -35,7 +35,7 @@ Review the diff against the item's accepted spec, not against your own idea of w
 
 1. Go through each **Do** item and each **Done when** criterion one at a time. Record each as met or unmet, with evidence: `file:line`, a test name, or command output. Run the test command (`{{test_cmd}}`) if useful.
 2. Check that the diff does not break existing behaviour or tests.
-3. Check that the diff does not go outside **Out of scope**.
+3. Check that the diff does not itself make a change **Out of scope** forbids.
 
 Your verdict follows from this check.
 
@@ -56,7 +56,7 @@ End your reply with exactly one fenced `json` block, and nothing after it:
 
 Rules:
 
-- Out of scope is `advisory`, with text starting `Follow-up: `. This covers defects in code the diff does not touch, problems the change exposes elsewhere, and fixes that need work outside the item (another subsystem, anything the item's Out of scope excludes). Example: an engine event-contract change requested of a UI styling item.
+- Two cases touch Out of scope; do not confuse them. (a) The diff itself makes a change that Out of scope forbids: that is `blocking`, because the item is not done as specified; name the Out of scope line it violates. (b) The diff is within scope but you found a problem whose fix would need work Out of scope excludes (defects in code the diff does not touch, problems the change exposes elsewhere, another subsystem): that is `advisory`, with text starting `Follow-up: `. Example: an engine event-contract change requested of a UI styling item.
 {{#architecture_doc}}- A statement in {{architecture_doc}} that this diff makes false, about behavior, an interface, the data model, or a decision the diff changes, is `blocking`. Wording that is imprecise or incomplete but not false, docs about behavior the diff does not change, and backlog or module-map polish are `advisory`.
 {{/architecture_doc}}- Not findings at all: the branch being behind `origin/main`, decision numbers or other text taken on main since the branch was cut, and merge conflicts. The diff is `origin/main...HEAD`; mergeability is handled at merge.
 - Report every unmet criterion in this round, one finding per root cause.
