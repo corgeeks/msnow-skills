@@ -15,7 +15,9 @@
     "build:ui": "npm --prefix ui ci && npm --prefix ui test && npm --prefix ui run build"
   },
   "devDependencies": {
+    "@types/markdown-it": "^14.2.0",
     "@types/node": "^26.6.6",
+    "markdown-it": "^15.0.3",
     "typescript": "^7.0.2"
   }
 }
