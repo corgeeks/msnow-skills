@@ -430,6 +430,28 @@ test('wait returns 3 when a gate opened on the root between snapshot reads while
   } finally { px.close(); }
 });
 
+test('wait returns 3 when a gate opens on one run and another run\'s gate closes between the run reads', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'RunRaceR');
+    const child = await add('--title', 'RunRaceC', '--parent', String(root));
+    const a = store.createRun({ item_id: root, template: 't' });
+    const b = store.createRun({ item_id: child, template: 't' });
+    const old = store.openGate({ run_id: b.id, node: 'n', kind: 'plan', question: 'old?' });
+    store.transitionItem(child, 'draft', 'done');
+    let fired = false;
+    px.fault.before = (url) => { // run A was read with no gate; B is about to be read
+      if (fired || url !== `/api/runs/${b.id}`) return;
+      fired = true;
+      store.openGate({ run_id: a.id, node: 'n', kind: 'merge', question: 'new?' });
+      store.decideGate(old.id, 'approve');
+    };
+    assert.equal(await cli(['wait', String(root), '--timeout', '10', '--port', px.port]), 3, stderr);
+    assert.ok(fired);
+    assert.match(stdout, new RegExp(`^gate #\\d+ merge on #${root}: new\\?\n$`));
+  } finally { px.close(); }
+});
+
 test('a dropped connection or truncated body is exit 2 at startup and a retry in-stream', async () => {
   const px = await faultyProxy();
   try {

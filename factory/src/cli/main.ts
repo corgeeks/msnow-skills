@@ -303,14 +303,26 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
     // (or on a run it never saw) before a later read saw another item finished.
     const replay: FactoryEvent[] = [];
     let cursor = seq;
-    for await (const page of eventPages(api, seq, ac.signal)) {
-      for (const e of page) if (await scope.admit(e)) replay.push(e);
-      cursor = page[page.length - 1].seq;
-    }
+    const reconcile = async () => {
+      for await (const page of eventPages(api, cursor, ac.signal)) {
+        for (const e of page) if (await scope.admit(e)) replay.push(e);
+        cursor = page[page.length - 1].seq;
+      }
+    };
+    await reconcile();
     // an open gate wins over a finished item: closing an item does not close its gates
     for (const [runId, item] of scope.runs) {
       const g = (await api.get(`/api/runs/${runId}`, ac.signal) as RunDetail).gates.find((g) => !g.closed_at);
       if (g) return gate(g, item);
+    }
+    // The run reads were not atomic either: a gate may have opened on a run after it was read (and another closed before its read).
+    // Events since the replay cursor cover everything the reads can have missed; runs created there carry their gate.opened too.
+    const seen = replay.length;
+    await reconcile();
+    for (const e of replay.slice(seen)) {
+      if (e.type !== 'gate.opened') continue;
+      const g = (await scope.lookup<RunDetail>(`/api/runs/${e.run_id}`)).gates.find((g) => g.id === e.data.id);
+      if (g && !g.closed_at) return gate(g, e.item_id!);
     }
     const done = scope.items.find((i) => terminal(i.status));
     if (done) return finished(done.id, done.status);
