@@ -903,15 +903,24 @@ test('an unreadable extension fails the review node instead of becoming a change
   assert.equal(f.store.getRun(f.runId).status, 'failed');
 });
 
-test('an extension path that is a directory fails the node instead of reaching omp', async (t) => {
+test('an extension directory omp can load passes through; one with no entry fails the node', async (t) => {
   const f = profiled(t, false);
   f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['ext.ts'] }] };
   rmSync(join(f.root, 'ext.ts'));
   mkdirSync(join(f.root, 'ext.ts'));
   await runChange(f.ctx);
   assert.equal(f.row('review', 1)?.status, 'failed');
-  assert.match(f.row('review', 1)!.output!, /extension is not a regular file/);
+  assert.match(f.row('review', 1)!.output!, /directory has no extension entry/);
   assert.equal(f.store.getRun(f.runId).status, 'failed');
+
+  const g = profiled(t, false);
+  g.ctx.config = { ...g.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['pack'] }] };
+  mkdirSync(join(g.root, 'pack'));
+  writeFileSync(join(g.root, 'pack', 'index.ts'), '');
+  await runChange(g.ctx);
+  assert.equal(g.row('review', 1)?.status, 'completed');
+  const a = g.argv('review');
+  assert.equal(a[a.indexOf('-e') + 1], join(g.root, 'pack'));
 });
 
 test('capAppend cuts to 64 KiB with a closing note and leaves multi-byte characters whole', () => {

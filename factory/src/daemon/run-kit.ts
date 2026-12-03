@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { accessSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -73,10 +73,37 @@ async function readHead(path: string, max: number): Promise<string> {
   const fh = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     if (!(await fh.stat()).isFile()) throw new Error(`session profile file is not a regular file: ${path}`);
+    // A short read is not EOF: read until EOF or `max` bytes.
     const buf = Buffer.alloc(max);
-    const { bytesRead } = await fh.read(buf, 0, max, 0);
-    return buf.toString('utf8', 0, bytesRead);
+    let n = 0;
+    while (n < max) {
+      const { bytesRead } = await fh.read(buf, n, max - n, n);
+      if (bytesRead === 0) break;
+      n += bytesRead;
+    }
+    return buf.toString('utf8', 0, n);
   } finally { await fh.close(); }
+}
+
+/** Entry points an extension directory declares in its package.json (`omp.extensions`, else legacy `pi.extensions`); [] if none or unreadable. */
+function declaredEntries(dir: string): string[] {
+  try {
+    const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+    const e = (pkg.omp ?? pkg.pi)?.extensions;
+    return Array.isArray(e) ? e.map(String) : [];
+  } catch { return []; }
+}
+const hasIndex = (dir: string) => existsSync(join(dir, 'index.ts')) || existsSync(join(dir, 'index.js'));
+
+/** Whether omp (19.1.0, extension-loading.md "If configured path is a directory") finds an extension in `dir`: a non-empty manifest with an existing entry (authoritative), else index.ts/index.js, else a one-level scan for *.ts/*.js, subdirectories with an index or a manifest. */
+function loadsExtension(dir: string): boolean {
+  const declared = declaredEntries(dir);
+  if (declared.length) return declared.some((e) => existsSync(join(dir, e)));
+  if (hasIndex(dir)) return true;
+  return readdirSync(dir).some((name) => {
+    const p = join(dir, name);
+    try { return statSync(p).isDirectory() ? hasIndex(p) || declaredEntries(p).length > 0 : /\.(ts|js)$/.test(name); } catch { return false; }
+  });
 }
 
 export type RunKit = ReturnType<typeof runKit>;
@@ -169,13 +196,15 @@ export function runKit(ctx: ChangeContext) {
         return resolve(paths.root, p);
       }; // normalizes relative and absolute alike, so aliases of one file dedupe
       const extensions = [...new Set(r.extensions.map(abs))].map((e) => {
-        // A readable regular file before omp spawns: omp swallows a load failure, which would end a review node as a `changes` verdict instead of failing it, and treats a directory as extension discovery.
+        // Readable and loadable before omp spawns: omp swallows a load failure, which would end a review node as a `changes` verdict instead of failing it.
         try {
-          if (!statSync(e).isFile()) throw Object.assign(new Error('not a file'), { code: 'NOTFILE' });
-          accessSync(e, constants.R_OK);
+          if (statSync(e).isDirectory()) {
+            accessSync(e, constants.R_OK | constants.X_OK);
+            if (!loadsExtension(e)) throw Object.assign(new Error('empty'), { code: 'NOENTRY' });
+          } else accessSync(e, constants.R_OK);
         } catch (err) {
           const code = (err as NodeJS.ErrnoException).code;
-          throw new Error(`session profile extension ${code === 'ENOENT' ? 'not found' : code === 'NOTFILE' ? 'is not a regular file' : 'not readable'}: ${e}`);
+          throw new Error(`session profile extension ${code === 'ENOENT' ? 'not found' : code === 'NOENTRY' ? 'directory has no extension entry omp can load' : 'not readable'}: ${e}`);
         }
         return e;
       });
