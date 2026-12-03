@@ -151,20 +151,21 @@ export function runKit(ctx: ChangeContext) {
     async session(i: WorkItem, node: string, prompt: string, model: string, cwd: string) {
       const r = resolveProfiles(config, { node, type: i.type, project_key: i.project_key });
       const abs = (p: string) => (isAbsolute(p) ? p : resolve(paths.root, p));
-      const extensions = r.extensions.map((e) => {
-        if (!existsSync(abs(e))) throw new Error(`session profile extension not found: ${e}`);
-        return abs(e);
+      const extensions = [...new Set(r.extensions.map(abs))].map((e) => {
+        if (!existsSync(e)) throw new Error(`session profile extension not found: ${e}`);
+        return e;
       });
       const learnings = join(paths.root, '.factory', 'learnings.local.md');
+      // File contents are appended verbatim (leading indentation can be Markdown); separators go outside them.
       const parts = [
         ...r.skills.map((s) => `Read skill://${s} before you start; follow it.`),
-        ...r.append.map((a) => `## ${a.profile}\n\n${readFileSync(abs(a.path), 'utf8').trim()}`),
-        ...(existsSync(learnings) ? [`## Personal learnings\n\n${readFileSync(learnings, 'utf8').trim()}`] : []),
+        ...r.append.map((a) => `## ${a.profile}\n\n${readFileSync(abs(a.path), 'utf8')}`),
+        ...(existsSync(learnings) ? [`## Personal learnings\n\n${readFileSync(learnings, 'utf8')}`] : []),
       ];
       if (r.profiles.length) bus.publishActivity({ run_id: runId, node, text: `profiles: ${r.profiles.map((p) => p.name).join(', ')}`, at: now() });
       const o = await ctx.runSession(prompt, {
         cwd, model, sessionDir: paths.sessionsDir, extensions,
-        ...(parts.length && { appendSystemPrompt: capAppend(parts.join('\n\n')) }),
+        ...(parts.length && { appendSystemPrompt: capAppend(parts.map((p) => (p.endsWith('\n') ? p : `${p}\n`)).join('\n')) }),
         timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
         onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
       });

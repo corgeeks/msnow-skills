@@ -106,9 +106,12 @@ function overlay(base: unknown, local: unknown, path = ''): unknown {
   return out;
 }
 
-/** The committed config, with the sibling `config.local.json` (per-user, uncommitted) laid over it. Either may be missing. */
+/** The committed config, with the sibling `config.local.json` (per user, uncommitted) laid over it. Either may be missing. Each present source is validated on its own before the overlay (a bad committed value must not be masked by a local one); the combined result is validated again, which also enforces `sessions` name uniqueness across both. */
 export function loadConfig(path: string): Config {
-  const local = readJson(join(dirname(path), 'config.local.json'));
   const base = readJson(path);
-  return parseConfig(local === undefined ? base ?? {} : overlay(base ?? {}, local));
+  const local = readJson(join(dirname(path), 'config.local.json'));
+  if (base !== undefined) parseConfig(base);
+  if (local === undefined) return parseConfig(base ?? {});
+  parseConfig(local);
+  return parseConfig(overlay(base ?? {}, local));
 }

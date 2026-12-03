@@ -72,3 +72,18 @@ test('config.local.json: sessions are concatenated after the committed ones, oth
   writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ sessions: [{ name: 'me', match: {} }] }));
   assert.deepEqual(loadConfig(join(dir, 'nope.json')).sessions.map((p) => p.name), ['me']); // local alone
 });
+
+test('config.local.json cannot mask an invalid committed file; a JSON null is not a missing file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
+  const at = join(dir, 'config.json');
+  writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ sessions: [] }));
+  for (const bad of [{ sessions: {} }, null, { port: 'x' }]) {
+    writeFileSync(at, JSON.stringify(bad));
+    assert.throws(() => loadConfig(at), /config:/);
+  }
+  writeFileSync(at, '{}');
+  for (const bad of [{ sessions: {} }, null, { sessions: [{ name: 'a', match: {}, bogus: 1 }] }]) {
+    writeFileSync(join(dir, 'config.local.json'), JSON.stringify(bad));
+    assert.throws(() => loadConfig(at), /config:/);
+  }
+});

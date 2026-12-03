@@ -810,10 +810,22 @@ test('profiles reach the session: -e once per extension, one append with skill l
   const a = f.argv('build');
   assert.deepEqual(a.flatMap((x, i) => (x === '-e' ? [a[i + 1]] : [])), [join(f.root, 'ext.ts')]);
   assert.equal(a.filter((x) => x === '--append-system-prompt').length, 1);
-  assert.equal(f.appended('build'), 'Read skill://impeccable before you start; follow it.\n\n## ui\n\nBe a picky UI reviewer.\n\n## Personal learnings\n\nPrefer small diffs.');
-  assert.equal(f.appended('review'), '## Personal learnings\n\nPrefer small diffs.'); // profile 'ui' is build-only
+  assert.equal(f.appended('build'), 'Read skill://impeccable before you start; follow it.\n\n## ui\n\nBe a picky UI reviewer.\n\n## Personal learnings\n\nPrefer small diffs.\n');
+  assert.equal(f.appended('review'), '## Personal learnings\n\nPrefer small diffs.\n'); // profile 'ui' is build-only
   assert.deepEqual(f.argv('review').filter((x) => x === '-e').length, 1); // 'mine' matches every node
   assert.deepEqual(acts.filter((x) => x.node === 'build').map((x) => x.text).slice(0, 1), ['profiles: ui, mine']);
+});
+
+test('an extension named twice (relative and absolute) is passed once; persona and learnings text is not trimmed', async (t) => {
+  const f = profiled(t, false);
+  writeFileSync(join(f.root, '.factory', 'personas', 'ui.md'), '    indented();\n');
+  writeFileSync(join(f.root, '.factory', 'learnings.local.md'), '\tfirst\n');
+  f.ctx.config = { ...f.ctx.config, sessions: [...f.ctx.config.sessions, { name: 'abs', match: {}, extensions: [join(f.root, 'ext.ts')] }] };
+  await runChange(f.ctx);
+  const a = f.argv('build');
+  assert.equal(a.filter((x) => x === '-e').length, 1);
+  assert.ok(f.appended('build').includes('## ui\n\n    indented();\n'));
+  assert.ok(f.appended('build').endsWith('## Personal learnings\n\n\tfirst\n'));
 });
 
 test('a missing learnings.local.md is fine; a missing append or extension file fails the node', async (t) => {
