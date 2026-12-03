@@ -233,9 +233,17 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal, vis
   const ready: (Frame & { late: true })[] = []; // held frames released as in scope, not yet yielded
   let wake: (() => void) | undefined;
   let failure: { e: unknown } | undefined;
-  /** Re-reads the runs of every placed item: a `run.created` can trail the terminal event of the same transaction. */
+  /**
+   * Re-reads the subtree before a terminal result: runs (a `run.created` can trail the terminal event of the same transaction) and children
+   * (one transaction can finish a child, create another and open a gate on it; their frames may still be on the way).
+   */
   const syncRuns = async () => {
-    for (const [id, v] of [...inScope]) if (v) for (const r of (await api.get(`/api/items/${id}`, signal) as ItemDetail).runs) runs.set(r.id, id);
+    const queue = [...inScope].filter(([, v]) => v).map(([id]) => id);
+    for (const id of queue) { // grows as new children are found
+      const d: ItemDetail = await api.get(`/api/items/${id}`, signal);
+      for (const r of d.runs) runs.set(r.id, id);
+      for (const c of d.children) if (!inScope.get(c.id)) { inScope.set(c.id, true); queue.push(c.id); }
+    }
   };
   const track = (e: FactoryEvent) => { if (e.type === 'run.created' && e.run_id !== null) runs.set(e.run_id, e.item_id!); };
   // Retries while the daemon is unreachable or failing; a 4xx ends the command like any other API error.
@@ -463,13 +471,12 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
     if (st.fin) return finished(st.fin[0], st.fin[1]);
     // From here on, reads retry while the stream keeps being consumed, each in its own task: one failing request (a closed gate's run
     // answering 503, `/api/events` down) cannot hide a result another read or a later frame produces. The first result wins and ends the stream.
-    let result: number | undefined;
-    let failed: { e: unknown } | undefined;
+    const res: { report?: () => number; failed?: { e: unknown } } = {}; // the first result chosen (printed once, after the stream ends) or failure
     const sc = new AbortController();
     const background = (read: () => Promise<(() => number) | undefined>) => {
       void retryTransient(read, ac.signal).then(
-        (report) => { if (report && result === undefined) { result = report(); sc.abort(); } },
-        (e) => { if (!ac.signal.aborted) { failed ??= { e }; sc.abort(); } }, // a 4xx ends the command; the timer's abort is not a failure
+        (r) => { if (r && !res.report) { res.report = r; sc.abort(); } },
+        (e) => { if (!ac.signal.aborted) { res.failed ??= { e }; sc.abort(); } }, // a 4xx ends the command; the timer's abort is not a failure
       );
     };
     let checked = false;
@@ -491,8 +498,9 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
         background(async () => { await scope.syncRuns(); return (await openGate()) ?? (() => finished(item, status)); });
       }
     }
-    if (failed) throw failed.e;
-    return result ?? timedOut();
+    if (res.report) return res.report(); // a result beats a failed read that raced it
+    if (res.failed) throw res.failed.e;
+    return timedOut();
   } catch (e) {
     if (ac.signal.aborted) return timedOut(); // only the timer aborts before the finally below
     throw e;

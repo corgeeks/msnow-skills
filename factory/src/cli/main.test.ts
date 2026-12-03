@@ -28,6 +28,10 @@ before(async () => {
   port = String((server.address() as AddressInfo).port);
 });
 after(() => server.close());
+// SSE connections the daemon has accepted; a command that has connected has finished its startup snapshot
+let connects = 0;
+before(() => { server.on('request', (req) => { if (req.url!.startsWith('/events')) connects++; }); });
+const connected = (base: number, n = 1) => until(() => connects >= base + n);
 
 let stdout = '', stderr = '';
 beforeEach(() => { stdout = ''; stderr = ''; });
@@ -221,8 +225,9 @@ test('wait returns 3 at once for an already-open gate in scope', async () => {
 
 test('wait returns 3 when a gate opens later on a child created after start', async () => {
   const parent = await add('--title', 'WLP');
+  const base = connects;
   const p = run('wait', String(parent), '--timeout', '10');
-  await new Promise((r) => setTimeout(r, 200));
+  await connected(base);
   const child = store.createItem({ title: 'late child', parent_id: parent }).id;
   const g = store.openGate({ run_id: store.createRun({ item_id: child, template: 't' }).id, node: 'n', kind: 'plan', question: 'ok?' });
   assert.equal(await p, 3, stderr);
@@ -231,8 +236,9 @@ test('wait returns 3 when a gate opens later on a child created after start', as
 
 test('wait returns 0 when the item is done, 5 when cancelled, 4 on timeout', async () => {
   const id = await add('--title', 'WD');
+  const base = connects;
   const p = run('wait', String(id), '--timeout', '10');
-  await new Promise((r) => setTimeout(r, 200));
+  await connected(base);
   store.transitionItem(id, 'draft', 'done');
   assert.equal(await p, 0, stderr);
   assert.equal(await run('wait', String(id)), 0);
@@ -249,8 +255,9 @@ test('wait returns 0 when the item is done, 5 when cancelled, 4 on timeout', asy
 test('watch <id> ignores unrelated items and follows a child created after start', async () => {
   const parent = await add('--title', 'WaP');
   const other = await add('--title', 'WaO');
+  const base = connects;
   const p = run('watch', String(parent));
-  await new Promise((r) => setTimeout(r, 200));
+  await connected(base);
   store.transitionItem(other, 'draft', 'ready');
   const child = store.createItem({ title: 'late', parent_id: parent }).id;
   store.transitionItem(child, 'draft', 'ready');
@@ -264,8 +271,10 @@ test('watch <id> ignores unrelated items and follows a child created after start
 });
 
 test('watch resumes after a dropped connection without duplicate or missing seqs', async () => {
+  const start = await latestSeq(createClient(Number(port)));
+  const base = connects;
   const p = run('watch', '--json');
-  await new Promise((r) => setTimeout(r, 200));
+  await connected(base);
   const seqs = () => stdout.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l).seq as number);
   store.createItem({ title: 'r1' });
   await until(() => seqs().length >= 1);
@@ -277,8 +286,10 @@ test('watch resumes after a dropped connection without duplicate or missing seqs
   await until(() => seqs().length >= 4);
   sigint();
   assert.equal(await p, 0, stderr);
-  const s = seqs();
-  assert.deepEqual(s, s.map((_, i) => s[0] + i));
+  assert.ok(connects >= base + 2, 'the stream reconnected');
+  const emitted = store.listEvents({ after: start }).map((e) => e.seq);
+  assert.equal(emitted.length, 4);
+  assert.deepEqual(seqs(), emitted);
 });
 
 test('wait returns 0 or 5 when a descendant finishes while the root stays active, and 3 wins over a finished item', async () => {
@@ -356,6 +367,9 @@ test('a permanent SSE HTTP error is an API error (exit 1), not a retry loop', as
  */
 async function faultyProxy() {
   const fault = { prefix: '', fail: 0, hits: 0, partial: false, delay: 0, before: (_url: string): number | void => {} };
+  // `holdAfter`: once an SSE frame matches it is sent, every later frame waits for `release()`.
+  const hold: { re?: RegExp; held?: string[]; res?: http.ServerResponse } = {};
+  const release = () => { hold.re = undefined; for (const b of hold.held ?? []) hold.res?.write(b); hold.held = undefined; };
   const px = http.createServer(async (req, res) => {
     if (fault.delay && req.url!.startsWith('/api/items/')) await new Promise((r) => setTimeout(r, fault.delay)); // slow item lookups
     const status = fault.before(req.url!);
@@ -367,13 +381,26 @@ async function faultyProxy() {
       res.write('{"item', () => req.socket.destroy());
       return;
     }
-    const up = http.request({ host: '127.0.0.1', port: Number(port), path: req.url, method: req.method, headers: req.headers }, (r) => { res.writeHead(r.statusCode!, r.headers); r.pipe(res); });
+    const up = http.request({ host: '127.0.0.1', port: Number(port), path: req.url, method: req.method, headers: req.headers }, (r) => {
+      res.writeHead(r.statusCode!, r.headers);
+      if (!hold.re || !req.url!.startsWith('/events')) return void r.pipe(res);
+      hold.res = res; hold.held = undefined;
+      let buf = '';
+      r.on('data', (c: Buffer) => {
+        const blocks = (buf += c).split('\n\n');
+        buf = blocks.pop()!;
+        for (const b of blocks) {
+          if (hold.held) hold.held.push(b + '\n\n');
+          else { res.write(b + '\n\n'); if (hold.re?.test(b)) hold.held = []; }
+        }
+      });
+    });
     up.on('error', () => res.destroy());
     res.on('close', () => up.destroy());
     req.pipe(up);
   });
   await new Promise<void>((r) => px.listen(0, '127.0.0.1', r));
-  return { fault, port: String((px.address() as AddressInfo).port), close: () => { px.closeAllConnections(); px.close(); } };
+  return { fault, port: String((px.address() as AddressInfo).port), hold, release, close: () => { px.closeAllConnections(); px.close(); } };
 }
 
 test('watch and wait survive a dropped connection during an in-stream item or run lookup', async () => {
@@ -499,6 +526,45 @@ test('wait returns 3 when one transaction finishes a child, creates the root run
   });
   assert.equal(await p, 3, stderr);
   assert.match(stdout, new RegExp(`^gate #${g.id} merge on #${root}: new run\\?\n$`));
+});
+
+test('wait returns 3 when a child finishes and a new child opens a gate in one transaction, with the later frames held back', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'NcR');
+    const a = await add('--title', 'NcA', '--parent', String(root));
+    px.hold.re = /event: item\.updated/; // the terminal frame arrives; the creation of the new child and its gate do not
+    const base = connects;
+    const p = cli(['wait', String(root), '--timeout', '10', '--port', px.port]);
+    await connected(base);
+    const { b, g } = store.atomic(() => {
+      store.transitionItem(a, 'draft', 'done');
+      const b = store.createItem({ title: 'NcB', parent_id: root }).id;
+      return { b, g: store.openGate({ run_id: store.createRun({ item_id: b, template: 't' }).id, node: 'n', kind: 'merge', question: 'new child?' }) };
+    });
+    try { assert.equal(await p, 3, stderr); } finally { px.release(); }
+    assert.match(stdout, new RegExp(`^gate #${g.id} merge on #${b}: new child\\?\n$`));
+  } finally { px.close(); }
+});
+
+test('wait prints and returns the gate when another read fails permanently while the stream unwinds', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'PfR');
+    const child = await add('--title', 'PfC', '--parent', String(root));
+    let gr = 0, reads = 0;
+    px.fault.before = (url) => (url === `/api/runs/${gr}` && ++reads > 1 ? 404 : undefined); // the first read of the run answers, the next fails
+    const base = connects;
+    const p = cli(['wait', String(root), '--timeout', '10', '--port', px.port]);
+    await connected(base);
+    const g = store.atomic(() => {
+      store.transitionItem(child, 'draft', 'done');
+      gr = store.createRun({ item_id: child, template: 't' }).id;
+      return store.openGate({ run_id: gr, node: 'n', kind: 'plan', question: 'both?' });
+    });
+    assert.equal(await p, 3, stderr);
+    assert.equal(stdout, `gate #${g.id} plan on #${child}: both?\n`);
+  } finally { px.close(); }
 });
 
 test('an out-of-range --port is a usage error, not an unreachable daemon', async () => {
