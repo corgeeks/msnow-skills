@@ -814,7 +814,7 @@ test('profiles reach the session: -e once per extension, one append with skill l
   assert.equal(f.appended('review'), '## Personal learnings\n\nPrefer small diffs.\n'); // profile 'ui' is build-only
   assert.deepEqual(f.argv('review').filter((x) => x === '-e').length, 1); // 'mine' matches every node
   assert.deepEqual(acts.filter((x) => x.node === 'build').map((x) => x.text).slice(0, 1), ['profiles: ui, mine']);
-  assert.deepEqual(JSON.parse(f.row('build', 1)!.profiles!), ['ui', 'mine']); // survives for late subscribers and the retro
+  assert.deepEqual(JSON.parse(f.row('build', 1)!.profiles!), ['ui', 'mine']); // survives for late subscribers
 });
 
 test('an oversized persona is read only up to the budget and truncated with a note; a bad path past the cutoff still fails the node', async (t) => {
@@ -832,6 +832,18 @@ test('an oversized persona is read only up to the budget and truncated with a no
   g.ctx.config = { ...g.ctx.config, sessions: [{ name: 'ui', match: {}, append: ['.factory/personas/ui.md', '.factory/personas/gone.md'] }] };
   await runChange(g.ctx);
   assert.equal(g.row('build', 1)?.status, 'failed');
+});
+
+test('newline-terminated files ahead of an oversized persona still get the truncation note', async (t) => {
+  const f = profiled(t, false);
+  const d = join(f.root, '.factory', 'personas');
+  writeFileSync(join(d, 'a.md'), 'a\n');
+  writeFileSync(join(d, 'b.md'), 'b\n');
+  writeFileSync(join(d, 'ui.md'), 'x'.repeat(100_000));
+  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'p', match: {}, append: ['.factory/personas/a.md', '.factory/personas/b.md', '.factory/personas/ui.md'] }] };
+  await runChange(f.ctx);
+  assert.ok(Buffer.byteLength(f.appended('build')) <= 64 * 1024);
+  assert.match(f.appended('build'), /\[append text truncated at 64 KiB\]$/);
 });
 
 test('an extension named twice (relative and a non-normalized absolute alias) is passed once; persona and learnings text is not trimmed', async (t) => {

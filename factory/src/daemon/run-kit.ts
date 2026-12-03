@@ -167,8 +167,15 @@ export function runKit(ctx: ChangeContext) {
         return e;
       });
       // File contents are appended verbatim (leading indentation can be Markdown); separators go outside them.
-      const parts = r.skills.map((s) => `Read skill://${s} before you start; follow it.`);
-      let used = parts.reduce((n, p) => n + Buffer.byteLength(p) + 2, 0);
+      // `used` is the exact byte count of the final text so far plus the joining "\n" before the next part, so a read that overflows is always seen as an overflow by `capAppend`.
+      const parts: string[] = [];
+      let used = 0;
+      const add = (p: string) => {
+        const q = p.endsWith('\n') ? p : `${p}\n`;
+        parts.push(q);
+        used += Buffer.byteLength(q) + 1;
+      };
+      for (const s of r.skills) add(`Read skill://${s} before you start; follow it.`);
       /** Appends a file under a heading, reading no more than the remaining prompt budget (+1 byte, so overflow shows). Every file is still opened and read at least a byte, so a bad path past the cutoff fails too. */
       const file = async (heading: string, path: string, optional = false) => {
         const head = `## ${heading}\n\n`;
@@ -177,18 +184,18 @@ export function runKit(ctx: ChangeContext) {
           if (optional && (e as NodeJS.ErrnoException).code === 'ENOENT') return;
           throw e;
         }
-        parts.push(head + body);
-        used += Buffer.byteLength(head + body) + 2;
+        add(head + body);
       };
       for (const a of r.append) await file(a.profile, abs(a.path));
       await file('Personal learnings', join(paths.root, '.factory', 'learnings.local.md'), true);
+      halt(); // a stop during the file reads must not persist state or spawn omp past the kill sweep
       const names = r.profiles.map((p) => p.name);
-      // Recorded on the node row (the retro reads rows; the activity line below is transient SSE).
+      // Recorded on the node row (the activity line below is transient SSE).
       store.updateNodeRun(cur!.id, { profiles: JSON.stringify(names) });
       if (names.length) bus.publishActivity({ run_id: runId, node, text: `profiles: ${names.join(', ')}`, at: now() });
       const o = await ctx.runSession(prompt, {
         cwd, model, sessionDir: paths.sessionsDir, extensions,
-        ...(parts.length && { appendSystemPrompt: capAppend(parts.map((p) => (p.endsWith('\n') ? p : `${p}\n`)).join('\n')) }),
+        ...(parts.length && { appendSystemPrompt: capAppend(parts.join('\n')) }),
         timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
         onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
       });
