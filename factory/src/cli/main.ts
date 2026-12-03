@@ -227,8 +227,11 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal, vis
   };
   for (const id of ids) { if (early.code === undefined) await walk(id); }
 
-  const held = new Map<number, FactoryEvent[]>(); // unplaced item -> its events, oldest first
-  const ready: FactoryEvent[] = []; // held events released as in scope, not yet yielded
+  type Held = { n: number; f: Frame }; // n: arrival order
+  const held = new Map<number, { parent: number | null | undefined; fs: Held[] }>(); // unplaced item -> its creation's parent and its frames, oldest first
+  const heldRuns = new Map<number, number>(); // run id -> unplaced item whose run.created is held (its activity waits too)
+  let arrived = 0;
+  const ready: (Frame & { late: true })[] = []; // held frames released as in scope, not yet yielded
   let wake: (() => void) | undefined;
   let failure: { e: unknown } | undefined;
   const track = (e: FactoryEvent) => { if (e.type === 'run.created' && e.run_id !== null) runs.set(e.run_id, e.item_id!); };
@@ -247,17 +250,30 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal, vis
     for (const c of chain) inScope.set(c, r);
     return r!;
   };
-  const glimpse = (path: string): Promise<ItemDetail> => api.get(path, AbortSignal.any([signal, AbortSignal.timeout(INLINE_LOOKUP_MS)]));
+  // Releases the held items that can now be placed: by their own lookup, or by the parent named in their creation frame having been placed.
+  // ponytail: held activity is unbounded while a lookup is pending; it ends with the lookup (or the command)
+  const releaseHeld = () => {
+    const rel: Held[] = [];
+    for (let again = true; again;) {
+      again = false;
+      for (const [k, h] of held) {
+        let v = inScope.get(k);
+        if (v === undefined && typeof h.parent === 'number' && inScope.has(h.parent)) { v = inScope.get(h.parent)!; inScope.set(k, v); }
+        if (v === undefined) continue;
+        held.delete(k);
+        for (const [r, i] of heldRuns) if (i === k) heldRuns.delete(r);
+        if (v) rel.push(...h.fs);
+        again = true;
+      }
+    }
+    rel.sort((a, b) => a.n - b.n);
+    for (const { f } of rel) { if (f.kind === 'event') track(f.event); ready.push({ ...f, late: true }); }
+  };
   // Retries while the daemon is unreachable or failing; a 4xx ends the command like any other API error.
   const patient = (path: string) => retryTransient<ItemDetail>(() => api.get(path, signal), signal);
   // ponytail: one background lookup per held creation; a daemon that stays down for a long time with many held items multiplies the retries
   const defer = (id: number, parent: number | null | undefined) => {
-    void under(id, parent, patient).then(() => {
-      const rel: FactoryEvent[] = [];
-      for (const [k, h] of held) if (inScope.has(k)) { held.delete(k); if (inScope.get(k)) rel.push(...h); }
-      rel.sort((a, b) => a.seq - b.seq).forEach(track);
-      ready.push(...rel);
-    }, (e) => { if (!signal.aborted) failure = { e }; }).then(() => wake?.());
+    void under(id, parent, patient).then(releaseHeld, (e) => { if (!signal.aborted) failure = { e }; }).then(() => wake?.());
   };
   /** True when `e` belongs to the scope, false when not, undefined while its item's ancestry is unresolved (the event is held). */
   async function admit(e: FactoryEvent): Promise<boolean | undefined> {
@@ -266,16 +282,25 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal, vis
     let v = inScope.get(id);
     if (v === undefined) {
       const h = held.get(id);
-      if (h) { if (!h.some((x) => x.seq === e.seq)) h.push(e); return undefined; }
+      if (h) {
+        if (!h.fs.some((x) => x.f.kind === 'event' && x.f.event.seq === e.seq)) {
+          h.fs.push({ n: arrived++, f: { kind: 'event', event: e } });
+          if (e.type === 'run.created' && e.run_id !== null) heldRuns.set(e.run_id, id);
+        }
+        return undefined;
+      }
       if (e.type !== 'item.created') return false; // an item never placed has no creation event in scope: no lookup, so an unrelated item's update costs nothing
       const p = e.data.parent_id;
       const parent = typeof p === 'number' || p === null ? p : undefined;
-      try { v = await under(id, parent, glimpse); } catch (err) {
+      // one deadline for the whole inline walk, not one per ancestor
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(INLINE_LOOKUP_MS)]);
+      try { v = await under(id, parent, (path) => api.get(path, deadline)); } catch (err) {
         if (signal.aborted || (err instanceof ApiError && err.status < 500)) throw err;
-        held.set(id, [e]);
+        held.set(id, { parent, fs: [{ n: arrived++, f: { kind: 'event', event: e } }] });
         defer(id, parent);
         return undefined;
       }
+      releaseHeld(); // placing this item can place held children whose parent it is
     }
     if (v) track(e);
     return v;
@@ -286,7 +311,7 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal, vis
     try {
       for (;;) {
         if (failure) throw failure.e;
-        if (ready.length) { yield { kind: 'event', event: ready.shift()!, late: true }; continue; }
+        if (ready.length) { yield ready.shift()!; continue; }
         next ??= source.next();
         const w = Promise.withResolvers<undefined>();
         wake = () => w.resolve(undefined);
@@ -295,14 +320,21 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal, vis
         next = undefined;
         if (r.done) return;
         const f = r.value;
-        if (f.kind === 'activity') { if (runs.has(f.activity.run_id)) yield f; continue; }
+        if (f.kind === 'activity') {
+          const k = heldRuns.get(f.activity.run_id);
+          if (k !== undefined) held.get(k)!.fs.push({ n: arrived++, f });
+          else if (runs.has(f.activity.run_id)) yield f;
+          continue;
+        }
         const v = await admit(f.event);
-        while (ready.length) yield { kind: 'event', event: ready.shift()!, late: true }; // released ones are older
+        while (ready.length) yield ready.shift()!; // released ones are older
         if (v) yield f;
       }
     } finally { void source.return(undefined).catch(() => {}); } // queued behind a pending read; the caller's abort ends it
   }
-  return { runs, items, early, admit, frames };
+  /** Events released since the last call, tracked (their runs are in `runs`). */
+  const take = () => ready.splice(0).flatMap((f) => (f.kind === 'event' ? [f.event] : []));
+  return { runs, items, early, admit, frames, take };
 }
 
 /** One physical line: line breaks and terminal control characters become visible escapes. */
@@ -405,8 +437,14 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
       for (;;) {
         const mark = await latestSeq(api, ac.signal);
         for await (const page of eventPages(api, seen, mark, ac.signal)) {
-          for (const e of page) { if (await scope.admit(e)) note(e); seen = e.seq; }
+          for (const e of page) {
+            if (e.seq > mark) break; // the last page can run past the watermark; the next pass (or the stream) has those
+            if (await scope.admit(e)) note(e);
+            seen = e.seq;
+          }
         }
+        // held children released while replaying (a parent's creation placed them) count before any result
+        scope.take().forEach(note);
         if (!pending) return;
         pending = false;
         try {

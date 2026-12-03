@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { createBus } from '../daemon/bus.ts';
+import { createBus, type Bus } from '../daemon/bus.ts';
 import { openDb } from '../daemon/db.ts';
 import { createApiServer } from '../daemon/http.ts';
 import { createStore, type Store } from '../daemon/store.ts';
@@ -15,12 +15,13 @@ import { main } from './main.ts';
 
 let server: http.Server;
 let store: Store;
+let bus: Bus;
 let port: string;
 const umbrella = path.join(import.meta.dirname, '../../test/fixtures/prd/umbrella');
 
 before(async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-cli-'));
-  const bus = createBus();
+  bus = createBus();
   store = createStore(openDb(path.join(dir, 'f.db')), bus);
   server = createApiServer({ store, bus, uiDir: path.join(dir, 'ui'), root: dir, artifactsDir: path.join(dir, 'artifacts') });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -354,8 +355,9 @@ test('a permanent SSE HTTP error is an API error (exit 1), not a retry loop', as
  * (`partial`) after a 200 header and half a JSON body. `before` runs on every request ahead of forwarding it.
  */
 async function faultyProxy() {
-  const fault = { prefix: '', fail: 0, hits: 0, partial: false, before: (_url: string): number | void => {} };
-  const px = http.createServer((req, res) => {
+  const fault = { prefix: '', fail: 0, hits: 0, partial: false, delay: 0, before: (_url: string): number | void => {} };
+  const px = http.createServer(async (req, res) => {
+    if (fault.delay && req.url!.startsWith('/api/items/')) await new Promise((r) => setTimeout(r, fault.delay)); // slow item lookups
     const status = fault.before(req.url!);
     if (status) { res.writeHead(status, { 'content-type': 'application/json' }); res.end('{"error":{"code":"unavailable","message":"no"}}'); return; }
     if (fault.fail > 0 && req.url!.startsWith(fault.prefix)) {
@@ -696,6 +698,65 @@ test('a child created under an unrelated parent whose lookup fails does not stal
     const created = stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l)).filter((e) => e.type === 'item.created').map((e) => e.item_id);
     assert.deepEqual(created, [child]);
     assert.ok(!created.includes(stranger));
+  } finally { px.close(); }
+});
+
+test('wait finds a grandchild gate when its parent\'s creation places it, although its own lookup keeps failing and a sibling finished', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'RcR');
+    const p = cli(['wait', String(root), '--timeout', '10', '--port', px.port]);
+    await new Promise((r) => setTimeout(r, 300));
+    px.fault.before = (url) => (url.startsWith('/api/items/') ? 503 : undefined); // no lookup ever succeeds: only the creation frames can place the grandchild
+    const ids = store.createItemsBatch([{ ref: 'g', parent_ref: 'c', title: 'rg' }, { ref: 'c', title: 'rc' }, { ref: 's', title: 'rs' }], root).ids;
+    const g = store.openGate({ run_id: store.createRun({ item_id: ids.g, template: 't' }).id, node: 'n', kind: 'plan', question: 'held?' });
+    store.transitionItem(ids.s, 'draft', 'done');
+    assert.equal(await p, 3, stderr);
+    assert.match(stdout, new RegExp(`gate #${g.id} plan on #${ids.g}: held\\?`));
+  } finally { px.close(); }
+});
+
+test('watch --activity emits the activity of a deferred descendant once its scope is known', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'AcR');
+    const w = cli(['watch', String(root), '--activity', '--json', '--port', px.port]);
+    await new Promise((r) => setTimeout(r, 300));
+    px.fault.before = (url) => (url.startsWith('/api/items/') ? 503 : undefined);
+    const base = await latestSeq(createClient(Number(port)));
+    const [G, C, R, at] = [900001, 900002, 900003, new Date().toISOString()];
+    // synthetic frames (bus only, not persisted): the grandchild and its run come before its parent's creation
+    bus.publish({ seq: base + 1, item_id: G, run_id: null, node: null, type: 'item.created', data: { title: 'ag', parent_id: C }, at });
+    bus.publish({ seq: base + 2, item_id: G, run_id: R, node: 'n', type: 'run.created', data: {}, at });
+    await new Promise((r) => setTimeout(r, 100));
+    bus.publishActivity({ run_id: R, node: 'n', text: 'early', at });
+    bus.publishActivity({ run_id: R + 1, node: 'n', text: 'stranger', at });
+    await new Promise((r) => setTimeout(r, 100));
+    bus.publish({ seq: base + 3, item_id: C, run_id: null, node: null, type: 'item.created', data: { title: 'ac', parent_id: root }, at });
+    bus.publishActivity({ run_id: R, node: 'n', text: 'late', at });
+    await until(() => stdout.includes('"late"'));
+    sigint();
+    assert.equal(await w, 0, stderr);
+    const got = stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l)).map((e) => (e.type === 'activity' ? e.text : `${e.type}:${e.item_id}`));
+    assert.deepEqual(got.slice(-5), [`item.created:${G}`, 'run.created:' + G, 'early', `item.created:${C}`, 'late']);
+  } finally { px.close(); }
+});
+
+test('one 2 s deadline covers the whole inline ancestry walk, so slow lookups cannot hold back an in-scope gate', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'DlR');
+    const u1 = await add('--title', 'u1');
+    const u2 = await add('--title', 'u2', '--parent', String(u1));
+    const u3 = await add('--title', 'u3', '--parent', String(u2));
+    const p = cli(['wait', String(root), '--timeout', '3', '--port', px.port]);
+    await new Promise((r) => setTimeout(r, 300));
+    px.fault.delay = 1500; // each of the three ancestor lookups is under 2 s, together 4.5 s
+    store.createItem({ title: 'u4', parent_id: u3 });
+    const child = store.createItem({ title: 'dk', parent_id: root }).id;
+    const g = store.openGate({ run_id: store.createRun({ item_id: child, template: 't' }).id, node: 'n', kind: 'plan', question: 'quick?' });
+    assert.equal(await p, 3, stderr);
+    assert.match(stdout, new RegExp(`gate #${g.id} plan on #${child}: quick\\?`));
   } finally { px.close(); }
 });
 
