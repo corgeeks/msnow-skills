@@ -37,7 +37,7 @@ The previous iteration failed with this output. Fix the cause:
 {{#review_findings}}
 ## Rework: reviewer findings
 
-The reviewer requested these changes. **Done when** is your stopping condition: fix the unmet criteria these findings cite, and fix any blocking defect the diff itself introduced (it breaks existing behaviour or tests, or it adds a security or data-loss defect on a path real use reaches), but do not widen scope. A finding that asks for work beyond the item's Do / Done when and is not such a defect in your diff is not implemented; answer it in the commit message instead. Findings the human's additional requirements above supersede are obsolete (those take precedence).
+The reviewer requested these changes. **Done when** is your stopping condition: fix the unmet criteria these findings cite, and do not widen scope. A finding that asks for work beyond the item's Do / Done when is not implemented; answer it in the commit message instead. If your diff itself broke existing behaviour or tests, or added a security or data-loss defect on a path real use reaches, remove or narrow the offending change rather than adding work to the item. Findings the human's additional requirements above supersede are obsolete (those take precedence).
 
 {{review_findings}}
 
@@ -53,7 +53,7 @@ Put material that helps the human review this work in `{{artifacts_dir}}` (outsi
 2. **Gather context** — read all files in "Files to Modify", review code references, and read the parent PRD if needed.
 3. **Implement** — create/modify/delete files as specified, follow technical constraints strictly, match existing code patterns and style, and keep changes within scope.
 4. **Verify** — check each acceptance criterion and run the test command: `{{test_cmd}}`
-5. **Stop** — **Done when** is your stopping condition. Once every **Do** item is done, every **Done when** criterion is met, the test command passes, and the diff breaks no existing behaviour and adds no security or data-loss defect, commit and stop. Do not add hardening, features or cleanups the spec does not ask for.
+5. **Stop** — **Done when** is your stopping condition. Once every **Do** item is done, every **Done when** criterion is met, the test command passes, and the diff breaks no existing behaviour and adds no security or data-loss defect on a path real use reaches, commit and stop. Do not add hardening, features or cleanups the spec does not ask for.
 6. **Commit** — commit your work with clear messages (`git add` + `git commit` in the current directory).
 
 ## Rules
