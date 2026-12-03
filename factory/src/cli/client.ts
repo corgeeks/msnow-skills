@@ -48,10 +48,10 @@ export async function retryTransient<T>(fn: () => Promise<T>, signal: AbortSigna
   }
 }
 
-/** Pages of persisted events after seq `after`, oldest first, up to the log's head: a short page ends it, so writes landing meanwhile never extend a pass beyond the page that reached the head. ponytail: pages through /api/events; add an endpoint if histories get huge. */
-export async function* eventPages(api: Client, after: number, signal?: AbortSignal): AsyncGenerator<FactoryEvent[]> {
+/** Pages of persisted events after seq `after`, oldest first, up to the log's head or `maxPages` pages, whichever comes first (a short page is the head). ponytail: pages through /api/events; add an endpoint if histories get huge. */
+export async function* eventPages(api: Client, after: number, signal?: AbortSignal, maxPages = Infinity): AsyncGenerator<FactoryEvent[]> {
   const limit = 1000;
-  for (;;) {
+  for (let n = 0; n < maxPages; n++) {
     const page: FactoryEvent[] = await api.get(`/api/events?after=${after}&limit=${limit}`, signal);
     if (!page.length) return;
     yield page;

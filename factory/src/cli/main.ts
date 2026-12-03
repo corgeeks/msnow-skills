@@ -235,8 +235,10 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal) {
     /** Says whether `e` belongs to the scope, and tracks the runs it creates. */
     async admit(e: FactoryEvent): Promise<boolean> {
       if (e.item_id === null) return false;
-      const p = e.type === 'item.created' ? e.data.parent_id : undefined;
-      if (!(await under(e.item_id, typeof p === 'number' || p === null ? p : undefined))) return false;
+      if (e.type === 'item.created') {
+        const p = e.data.parent_id;
+        if (!(await under(e.item_id, typeof p === 'number' || p === null ? p : undefined))) return false;
+      } else if (inScope.get(e.item_id) !== true) return false; // an item never placed has no creation event in scope: no lookup, so an unrelated item's update cannot stall the stream
       if (e.type === 'run.created' && e.run_id !== null) runs.set(e.run_id, e.item_id);
       return true;
     },
@@ -286,6 +288,8 @@ async function watch(api: Client, ids: number[], activity: boolean, json: boolea
 
 /** Longest `--timeout` in seconds that fits a Node timer (2^31-1 ms). */
 const MAX_TIMEOUT_SECS = Math.floor(2147483647 / 1000);
+/** Pages (1000 events each) `wait` replays before it reads the gates. */
+const SETTLE_PAGES = 5;
 
 async function wait(api: Client, id: number, secs: number | undefined): Promise<number> {
   const ac = new AbortController();
@@ -316,18 +320,23 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
     };
     // An open gate wins over a finished item (closing an item does not close its gates), so every result waits on this check.
     // It reads every run in scope, not just the one an event names: the reads are not atomic, and a closed gate on a run says nothing about its others.
+    const runGate = async (runId: number, item: number): Promise<number | undefined> => {
+      const g = (await api.get(`/api/runs/${runId}`, ac.signal) as RunDetail).gates.find((g) => !g.closed_at);
+      if (g) return gate(g, item);
+    };
     const openGate = async (): Promise<number | undefined> => {
       for (const [runId, item] of scope.runs) {
-        const g = (await api.get(`/api/runs/${runId}`, ac.signal) as RunDetail).gates.find((g) => !g.closed_at);
-        if (g) return gate(g, item);
+        const code = await runGate(runId, item);
+        if (code !== undefined) return code;
       }
     };
-    // Admits the events up to the log's head, then reads the gates if one may have opened. Events landing during the reads are admitted
-    // next, and only a gate that opened in scope sends it round again, so unrelated writes never hold it up. A gate that is read open is
-    // reported at once. Re-entrant: `seen` and `pending` survive a failed lookup.
+    // Admits the events after `seen` (at most SETTLE_PAGES pages: unrelated writes cannot hold a result back), then reads the gates if one
+    // may have opened. A gate that is read open is reported at once; only an in-scope gate.opened among the events replayed meanwhile
+    // sends it round again. Re-entrant: `seen` and `pending` survive a failed lookup. ponytail: events past the page cap are not replayed
+    // before a result; they reach the loop below from the stream.
     const settle = async (): Promise<number | undefined> => {
       for (;;) {
-        for await (const page of eventPages(api, seen, ac.signal)) {
+        for await (const page of eventPages(api, seen, ac.signal, SETTLE_PAGES)) {
           for (const e of page) { await take(e); seen = e.seq; }
         }
         if (!pending) return;
@@ -346,8 +355,13 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
       if (f.kind !== 'event' || f.event.seq <= seen) continue; // settled events are covered by a gate read
       const e = f.event;
       // in-stream lookups and reads outlive a daemon restart; the pending event is held until they succeed
-      await retryTransient(async () => { await take(e); }, ac.signal);
+      const inScope = await retryTransient(() => take(e), ac.signal);
       seen = e.seq;
+      if (inScope && e.type === 'gate.opened' && e.run_id !== null) { // read the run it names at once, before any replay
+        const code = await retryTransient(() => runGate(e.run_id!, e.item_id!), ac.signal);
+        if (code !== undefined) return code;
+        pending = false; // a gate already closed again leaves nothing to re-read
+      }
       if (!pending) continue;
       const code = await retryTransient(settle, ac.signal);
       if (code !== undefined) return code;

@@ -582,3 +582,37 @@ test('unrelated writes do not keep wait from reporting a gate or a finished item
     assert.equal(await p2, 0, stderr);
   } finally { clearInterval(noise); }
 });
+
+test('wait reports an in-scope gate from the run it names, without replaying the event log', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'ImR');
+    const child = await add('--title', 'ImC', '--parent', String(root));
+    const p = cli(['wait', String(root), '--timeout', '10', '--port', px.port]);
+    await new Promise((r) => setTimeout(r, 300));
+    px.fault.before = (url) => (url.startsWith('/api/events') ? 503 : undefined); // any replay now fails
+    const g = store.openGate({ run_id: store.createRun({ item_id: child, template: 't' }).id, node: 'n', kind: 'plan', question: 'now?' });
+    assert.equal(await p, 3, stderr);
+    assert.match(stdout, new RegExp(`^gate #${g.id} plan on #${child}: now\\?\n$`));
+  } finally { px.close(); }
+});
+
+test('an update of an unrelated existing item needs no lookup, even while lookups of it fail', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'UuR');
+    const other = await add('--title', 'UuO');
+    px.fault.before = (url) => (url === `/api/items/${other}` ? 503 : undefined);
+    const w = cli(['watch', String(root), '--json', '--port', px.port]);
+    const p = cli(['wait', String(root), '--timeout', '10', '--port', px.port]);
+    await new Promise((r) => setTimeout(r, 300));
+    store.transitionItem(other, 'draft', 'ready');
+    const child = store.createItem({ title: 'uukid', parent_id: root }).id;
+    const g = store.openGate({ run_id: store.createRun({ item_id: child, template: 't' }).id, node: 'n', kind: 'plan', question: 'skip?' });
+    assert.equal(await p, 3, stderr);
+    assert.match(stdout, new RegExp(`gate #${g.id} plan on #${child}: skip\\?`));
+    await until(() => stdout.includes('"gate.opened"'));
+    sigint();
+    assert.equal(await w, 0);
+  } finally { px.close(); }
+});
