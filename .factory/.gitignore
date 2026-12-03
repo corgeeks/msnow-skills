@@ -3,3 +3,4 @@ live/
 worktrees/
 sessions/
 artifacts/
+*.local.*
