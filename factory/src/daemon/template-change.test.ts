@@ -891,6 +891,18 @@ test('an empty path, or an append file that is a named pipe, fails the node inst
   }
 });
 
+test('an unreadable extension fails the review node instead of becoming a changes verdict', async (t) => {
+  const f = profiled(t, false);
+  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['ext.ts'] }] };
+  chmodSync(join(f.root, 'ext.ts'), 0o000);
+  try { readFileSync(join(f.root, 'ext.ts')); t.skip('running as a user that can read mode 000 files'); return; } catch { /* unreadable, as intended */ }
+  await runChange(f.ctx);
+  assert.equal(f.row('build', 1)?.status, 'completed');
+  assert.equal(f.row('review', 1)?.status, 'failed');
+  assert.match(f.row('review', 1)!.output!, /extension not readable/);
+  assert.equal(f.store.getRun(f.runId).status, 'failed');
+});
+
 test('capAppend cuts to 64 KiB with a closing note and leaves multi-byte characters whole', () => {
   assert.equal(capAppend('short'), 'short');
   const cut = capAppend('é'.repeat(40_000));
