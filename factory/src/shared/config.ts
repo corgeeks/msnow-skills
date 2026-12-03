@@ -21,6 +21,10 @@ const OPEN_MAPS = new Set(['roles.reviewer']);
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 
+// Own data property: plain assignment of `__proto__` would hit the inherited setter and drop the entry.
+const put = (o: Record<string, unknown>, k: string, v: unknown) =>
+  Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true });
+
 function merge(def: unknown, raw: unknown, path: string): unknown {
   const at = path || '<root>';
   if (isObject(def)) {
@@ -30,7 +34,7 @@ function merge(def: unknown, raw: unknown, path: string): unknown {
       const p = path ? `${path}.${k}` : k;
       if (OPEN_MAPS.has(path)) {
         if (typeof v !== 'string') throw new Error(`config: ${p} must be a string`);
-        out[k] = v;
+        put(out, k, v);
       } else if (!Object.hasOwn(def, k)) {
         throw new Error(`config: unknown key ${p}`);
       } else {
@@ -63,7 +67,7 @@ export function parseConfig(raw: unknown): Config {
 export function overlay(base: unknown, over: unknown): unknown {
   if (!isObject(base) || !isObject(over)) return over;
   const out = { ...base };
-  for (const [k, v] of Object.entries(over)) out[k] = Object.hasOwn(base, k) ? overlay(base[k], v) : v;
+  for (const [k, v] of Object.entries(over)) put(out, k, Object.hasOwn(base, k) ? overlay(base[k], v) : v);
   return out;
 }
 

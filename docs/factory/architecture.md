@@ -413,7 +413,7 @@ Decision-log entries are named after the work item that makes them: `D-<item id>
 ### D-23 Model roster
 - Context: Which model fills each role?
 - Decision: Planner and heavy = `anthropic/claude-opus-5-5`; standard = `anthropic/claude-sonnet-5-5`; light = `anthropic/claude-haiku-5-5`; anthropic authors are reviewed by `openai-codex/gpt-6.2-sol`, openai-codex authors by `anthropic/claude-opus-5-5`.
-- Consequences: Lives in `.factory/config.json`; change it there.
+- Consequences: The shared roster lives in `.factory/config.json`; change it there to change the repository default for everyone. One person's own model choices go in the gitignored `.factory/config.local.json` overlay instead (D-128).
 
 ### D-24 `node:sqlite` instead of `better-sqlite3`
 - Context: Node 24's built-in `node:sqlite` is RC since v24.15, warning-free on v24.16, `VACUUM INTO` works.

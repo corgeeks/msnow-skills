@@ -70,6 +70,18 @@ test('local overlay: nested scalar overrides, open map merges, absent local file
   assert.deepEqual(c.roles.reviewer, { a: 'x/y', b: 'p/q' });
 });
 
+test('local overlay: a local-only __proto__ reviewer key is kept as an own entry', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
+  const base = join(dir, 'config.json'), local = join(dir, 'config.local.json');
+  writeFileSync(base, '{"roles":{"reviewer":{"a":"x/y"}}}');
+  writeFileSync(local, '{"roles":{"reviewer":{"__proto__":"p/q"}}}');
+  const r = loadConfig(base, local).roles.reviewer;
+  assert.equal(Object.hasOwn(r, '__proto__'), true);
+  assert.equal(Object.getOwnPropertyDescriptor(r, '__proto__')?.value, 'p/q');
+  assert.equal(r.a, 'x/y');
+  assert.equal(Object.getPrototypeOf(r), Object.prototype);
+});
+
 test('overlay: arrays replace instead of merging, objects merge key by key', () => {
   assert.deepEqual(overlay({ a: [1, 2], o: { x: 1, y: 2 } }, { a: [3], o: { y: 9 } }), { a: [3], o: { x: 1, y: 9 } });
 });
