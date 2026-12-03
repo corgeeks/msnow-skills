@@ -890,6 +890,42 @@ test('omp\'s own APPEND_SYSTEM.md leads the append when profiles add text, and i
   assert.ok(!g.argv('build').includes('--append-system-prompt'));
 });
 
+test('omp\'s APPEND_SYSTEM.md is discovered as omp does: project bases, the active profile\'s agent dir, PI_CODING_AGENT_DIR, CLAUDE_CONFIG_DIR', async (t) => {
+  const keys = ['HOME', 'OMP_PROFILE', 'PI_PROFILE', 'PI_CODING_AGENT_DIR', 'PI_CONFIG_DIR', 'CLAUDE_CONFIG_DIR'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  t.after(() => { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } });
+  /** The first line of the build append when `files` (relative to HOME, or to the worktree if prefixed `wt:`) hold guidance named after their path. */
+  const guidance = async (files: string[], env: Record<string, string> = {}) => {
+    const f = profiled(t, true);
+    const home = join(f.dir, 'home');
+    for (const k of keys) delete process.env[k];
+    process.env.HOME = home;
+    for (const [k, v] of Object.entries(env)) process.env[k] = v.replace('$HOME', home);
+    for (const file of files) {
+      const path = file.startsWith('wt:') ? join(f.wt.path, file.slice(3)) : join(home, file);
+      mkdirSync(join(path, '..'), { recursive: true });
+      writeFileSync(path, `from ${file}\n`);
+    }
+    await runChange(f.ctx);
+    return f.appended('build').split('\n')[0];
+  };
+  const work = '.omp/profiles/work/agent/APPEND_SYSTEM.md';
+  const dflt = '.omp/agent/APPEND_SYSTEM.md';
+
+  // Named profile: only its own agent dir counts, whatever the default agent dir holds.
+  assert.equal(await guidance([work, dflt], { OMP_PROFILE: 'work' }), `from ${work}`);
+  assert.equal(await guidance([work, dflt], { PI_PROFILE: 'work' }), `from ${work}`);
+  // OMP_PROFILE, even empty, wins over PI_PROFILE; empty means the default profile.
+  assert.equal(await guidance([work, dflt], { OMP_PROFILE: '', PI_PROFILE: 'work' }), `from ${dflt}`);
+  // Default profile: PI_CODING_AGENT_DIR relocates the agent dir.
+  assert.equal(await guidance(['elsewhere/APPEND_SYSTEM.md', dflt], { PI_CODING_AGENT_DIR: '$HOME/elsewhere' }), 'from elsewhere/APPEND_SYSTEM.md');
+  // Project bases other than .omp count and beat the user level; .omp beats .claude.
+  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md', dflt]), 'from wt:.claude/APPEND_SYSTEM.md');
+  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md', 'wt:.omp/APPEND_SYSTEM.md']), 'from wt:.omp/APPEND_SYSTEM.md');
+  // CLAUDE_CONFIG_DIR opts Claude's user base in.
+  assert.equal(await guidance(['claude/APPEND_SYSTEM.md'], { CLAUDE_CONFIG_DIR: '$HOME/claude' }), 'from claude/APPEND_SYSTEM.md');
+});
+
 test('an extension directory whose only index is unreadable fails the node', async (t) => {
   const f = profiled(t, false);
   f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['pack'] }] };
@@ -900,6 +936,27 @@ test('an extension directory whose only index is unreadable fails the node', asy
   await runChange(f.ctx);
   assert.equal(f.row('review', 1)?.status, 'failed');
   assert.match(f.row('review', 1)!.output!, /directory has no extension entry/);
+});
+
+test('an unreadable index.ts fails preflight even beside a readable index.js: omp loads only the first index that stats as a file', async (t) => {
+  const f = profiled(t, false);
+  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['pack'] }] };
+  mkdirSync(join(f.root, 'pack'));
+  writeFileSync(join(f.root, 'pack', 'index.ts'), '');
+  writeFileSync(join(f.root, 'pack', 'index.js'), '');
+  chmodSync(join(f.root, 'pack', 'index.ts'), 0o000);
+  try { readFileSync(join(f.root, 'pack', 'index.ts')); t.skip('running as a user that can read mode 000 files'); return; } catch { /* unreadable, as intended */ }
+  await runChange(f.ctx);
+  assert.equal(f.row('review', 1)?.status, 'failed');
+  assert.match(f.row('review', 1)!.output!, /directory has no extension entry/);
+
+  // A directory named index.ts is not a file, so omp moves on to index.js.
+  const g = profiled(t, false);
+  g.ctx.config = { ...g.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['pack'] }] };
+  mkdirSync(join(g.root, 'pack', 'index.ts'), { recursive: true });
+  writeFileSync(join(g.root, 'pack', 'index.js'), '');
+  await runChange(g.ctx);
+  assert.equal(g.row('review', 1)?.status, 'completed');
 });
 
 test('an empty path, or an append file that is a named pipe, fails the node instead of hanging', async (t) => {

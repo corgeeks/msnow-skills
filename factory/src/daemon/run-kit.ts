@@ -102,8 +102,31 @@ function declaredEntries(dir: string): unknown[] {
 }
 // omp requires an index to be a file it can read; a directory named index.ts, or a mode 000 file, loads nothing.
 const readable = (p: string) => { try { accessSync(p, constants.R_OK); return true; } catch { return false; } };
-const isFile = (p: string) => { try { return statSync(p).isFile() && readable(p); } catch { return false; } };
-const hasIndex = (dir: string) => isFile(join(dir, 'index.ts')) || isFile(join(dir, 'index.js'));
+const isRegular = (p: string) => { try { return statSync(p).isFile(); } catch { return false; } };
+/** omp picks the first index.ts/index.js that stats as a regular file and loads only that one: an unreadable index.ts is not skipped for index.js. */
+const indexOf = (dir: string) => ['index.ts', 'index.js'].map((n) => join(dir, n)).find(isRegular);
+const hasIndex = (dir: string) => { const index = indexOf(dir); return index !== undefined && readable(index); };
+
+/** omp 19.1 `findConfigFile('APPEND_SYSTEM.md')`, which `--append-system-prompt` replaces: the first that exists among the session cwd's `.omp`, `.claude`, `.codex`, `.gemini`, then the user agent dir (a named profile, `OMP_PROFILE` else `PI_PROFILE`, uses `<config root>/profiles/<name>/agent`; the default profile honours `PI_CODING_AGENT_DIR` unless it is `PI_PROFILE`'s own agent dir; `PI_CONFIG_DIR` renames `.omp`), then `$CLAUDE_CONFIG_DIR` (which opts Claude's user base in). Foreign user bases enabled through omp's `enabledProviders` setting are not consulted. */
+function ompAppendFile(cwd: string): string | undefined {
+  const env = process.env;
+  const profileOf = (raw: string | undefined) => {
+    const n = raw?.trim();
+    // An invalid name makes omp fall back to the default profile (or refuse to start).
+    return n && n !== 'default' && n !== '.' && n !== '..' && !n.endsWith('.') && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(n) ? n : undefined;
+  };
+  const root = join(homedir(), env.PI_CONFIG_DIR || '.omp');
+  const agentOf = (p: string) => join(root, 'profiles', p, 'agent');
+  const profile = profileOf(env.OMP_PROFILE !== undefined ? env.OMP_PROFILE : env.PI_PROFILE);
+  const piProfile = profileOf(env.PI_PROFILE);
+  const override = env.PI_CODING_AGENT_DIR;
+  const agent = profile ? agentOf(profile)
+    : override && !(piProfile && override === agentOf(piProfile)) ? resolve(override)
+    : join(root, 'agent');
+  const claude = env.CLAUDE_CONFIG_DIR?.trim();
+  const bases = [...['.omp', '.claude', '.codex', '.gemini'].map((d) => join(cwd, d)), agent, ...(claude ? [resolve(claude)] : [])];
+  return bases.map((d) => join(d, 'APPEND_SYSTEM.md')).find(existsSync);
+}
 /** What omp can load from a declared entry path: a file, or a directory with index.ts/index.js (a directory without one resolves to nothing). */
 function loadable(p: string): boolean {
   try {
@@ -121,6 +144,7 @@ function dirEntry(dir: string): boolean {
 function loadsExtension(dir: string): boolean {
   if (dirEntry(dir)) return true;
   if (declaredEntries(dir).length) return false; // authoritative manifest: no index/scan fallback even when every entry is missing
+  if (indexOf(dir)) return false; // a selected but unreadable index ends resolution: no scan fallback either
   let found = false;
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
@@ -244,9 +268,9 @@ export function runKit(ctx: ChangeContext) {
         parts.push(q);
         used += Buffer.byteLength(q) + 1;
       };
-      // An explicit append makes omp skip its own APPEND_SYSTEM.md discovery (project `.omp/` under the session cwd, then the user agent dir), so that file leads the text. It is dropped again if nothing else is appended, leaving omp's discovery in charge.
-      const omp = [join(cwd, '.omp'), process.env.PI_CODING_AGENT_DIR ?? join(homedir(), '.omp', 'agent')].map((d) => join(d, 'APPEND_SYSTEM.md')).find(isFile);
-      const base = omp ? await readHead(omp, MAX_APPEND + 1) : '';
+      // An explicit append makes omp skip its own APPEND_SYSTEM.md discovery (`ompAppendFile`), so that file leads the text. It is dropped again if nothing else is appended, leaving omp's discovery in charge.
+      const omp = ompAppendFile(cwd);
+      const base = omp && isRegular(omp) && readable(omp) ? await readHead(omp, MAX_APPEND + 1) : '';
       if (base.trim() !== '') add(base);
       const inherited = parts.length;
       for (const s of r.skills) add(`Read skill://${s} before you start; follow it.`);
