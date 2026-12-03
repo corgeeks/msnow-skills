@@ -84,6 +84,7 @@ export async function main(argv: string[]): Promise<number> {
     const pos = parsed.positionals;
     const v: Record<string, string | boolean | undefined> = parsed.values;
     const port = v.port !== undefined ? int(v.port as string, '--port') : undefined;
+    if (port !== undefined && port > 65535) throw new UsageError('--port must be at most 65535'); // fetch rejects such a URL before connecting
     if (cmd === 'daemon') return await daemon(port);
     const api = createClient(port ?? loadConfig(resolvePaths().configFile).port);
     const one = (what: string) => {
@@ -232,6 +233,10 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal, vis
   const ready: (Frame & { late: true })[] = []; // held frames released as in scope, not yet yielded
   let wake: (() => void) | undefined;
   let failure: { e: unknown } | undefined;
+  /** Re-reads the runs of every placed item: a `run.created` can trail the terminal event of the same transaction. */
+  const syncRuns = async () => {
+    for (const [id, v] of [...inScope]) if (v) for (const r of (await api.get(`/api/items/${id}`, signal) as ItemDetail).runs) runs.set(r.id, id);
+  };
   const track = (e: FactoryEvent) => { if (e.type === 'run.created' && e.run_id !== null) runs.set(e.run_id, e.item_id!); };
   // Retries while the daemon is unreachable or failing; a 4xx ends the command like any other API error.
   const patient = (path: string) => retryTransient<ItemDetail>(() => api.get(path, signal), signal);
@@ -331,7 +336,7 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal, vis
   }
   /** Events released since the last call, tracked (their runs are in `runs`). */
   const take = () => ready.splice(0).flatMap((f) => (f.kind === 'event' ? [f.event] : []));
-  return { runs, items, early, admit, frames, take };
+  return { runs, items, early, admit, frames, take, syncRuns };
 }
 
 /** One physical line: line breaks and terminal control characters become visible escapes. */
@@ -480,10 +485,10 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
         background(() => runGate(run, item));
       }
       const fin = firstFin(); // (not `st.fin`: the early return above narrows it to undefined)
-      if (fin && !checked) { // a gate wins over the finished item: read every known run first
+      if (fin && !checked) { // a gate wins over the finished item: read every run first, including ones whose run.created has not arrived yet
         checked = true;
         const [item, status] = fin;
-        background(async () => (await openGate()) ?? (() => finished(item, status)));
+        background(async () => { await scope.syncRuns(); return (await openGate()) ?? (() => finished(item, status)); });
       }
     }
     if (failed) throw failed.e;

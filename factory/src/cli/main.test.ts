@@ -488,6 +488,24 @@ test('wait returns 3 when the terminal event of a child precedes the root gate o
   assert.match(stdout, new RegExp(`^gate #${g.id} merge on #${root}: same txn\\?\n$`));
 });
 
+test('wait returns 3 when one transaction finishes a child, creates the root run and opens its gate', async () => {
+  const root = await add('--title', 'Tx2R');
+  const child = await add('--title', 'Tx2C', '--parent', String(root));
+  const p = run('wait', String(root), '--timeout', '10');
+  await new Promise((r) => setTimeout(r, 200));
+  const g = store.atomic(() => {
+    store.transitionItem(child, 'draft', 'done');
+    return store.openGate({ run_id: store.createRun({ item_id: root, template: 't' }).id, node: 'n', kind: 'merge', question: 'new run?' });
+  });
+  assert.equal(await p, 3, stderr);
+  assert.match(stdout, new RegExp(`^gate #${g.id} merge on #${root}: new run\\?\n$`));
+});
+
+test('an out-of-range --port is a usage error, not an unreachable daemon', async () => {
+  assert.equal(await cli(['status', '--port', '99999']), 64);
+  assert.match(stderr, /--port must be at most 65535/);
+});
+
 test('wait returns 3 when startup replay sees a closed gate and a newer open gate on the same run', async () => {
   const px = await faultyProxy();
   try {
