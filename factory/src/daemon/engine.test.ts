@@ -456,6 +456,36 @@ test('a dep that merges while the main check runs is not dispatched on the SHA u
   git(calls[1].ctx.paths.root, ['merge-base', '--is-ancestor', merged, `factory/${b.id}-1`]);
 });
 
+test('an item that became eligible during the check and outranks a sampled one is dispatched first', async (t) => {
+  const { store, engine, calls, queue } = setup(t, 2);
+  const low = store.createItem({ title: 'low', status: 'queued' });
+  const gate = Promise.withResolvers<void>();
+  const held = queue.run(() => gate.promise);
+  const ticking = engine.tick(); // sampled: [low]
+  const high = store.createItem({ title: 'high', status: 'queued', priority: 5 });
+  gate.resolve();
+  await held;
+  await ticking;
+  assert.equal(calls.length, 2);
+  assert.equal(store.getRun(calls[0].ctx.runId).item_id, high.id);
+  assert.equal(store.getRun(calls[1].ctx.runId).item_id, low.id);
+});
+
+test('a done to done write does not invalidate the cached base', async (t) => {
+  const { store, engine, calls, pushMain } = setup(t, 2, false, 60_000);
+  await engine.start();
+  const a = store.createItem({ title: 'a', status: 'done' }); // a real merge: the next due check fetches
+  store.createItem({ title: 'b', status: 'queued', depends_on: [a.id] });
+  await engine.tick(); // fetches
+  assert.equal(calls.length, 1);
+  const merged = pushMain({ 'a.txt': 'code' }); // inside the poll window
+  store.transitionItem(a.id, 'done', 'done'); // no-op write
+  const c = store.createItem({ title: 'c', status: 'queued', depends_on: [a.id] });
+  await engine.tick();
+  assert.equal(calls.length, 2);
+  assert.notEqual(git(calls[1].ctx.paths.root, ['rev-parse', `factory/${c.id}-1`]), merged);
+});
+
 test('red main keeps polling at the poll interval so main.green fires', async (t) => {
   let now = 0;
   const { engine, pushMain, mainEvents } = setup(t, 2, false, 60_000, () => now);

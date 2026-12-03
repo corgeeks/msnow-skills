@@ -149,7 +149,9 @@ export function createEngine(deps: EngineDeps) {
     await checkMain(sampled.size > 0);
     // Only items eligible when the check was asked: with `dispatchable=false` a green main was not fetched, so the base may be stale.
     const ready = eligible();
-    const items = ready.filter((i) => sampled.has(i.id));
+    // Stop at the first unsampled item: later ones wait for the next pass, so priority order holds.
+    const cut = ready.findIndex((i) => !sampled.has(i.id));
+    const items = cut < 0 ? ready : ready.slice(0, cut);
     if (items.length < ready.length) again = true; // became eligible during the check (even with no base to dispatch on): tick again, now asking with dispatchable=true
     const base = greenBase(); // after eligible(): the same synchronous stretch as the dispatches below
     if (!base) return;
@@ -214,7 +216,8 @@ export function createEngine(deps: EngineDeps) {
   function onEvent(e: FactoryEvent) {
     if (stopped) return;
     // An item created as done (import) is a merge too.
-    if ((e.type === 'item.updated' || e.type === 'item.created') && e.data.status === 'done') { doneSeen++; lastFetch = undefined; }
+    // A same-status done → done write is not a merge.
+    if ((e.type === 'item.updated' || e.type === 'item.created') && e.data.status === 'done' && e.data.from !== 'done') { doneSeen++; lastFetch = undefined; }
     try {
       if (e.type === 'item.updated' && e.item_id !== null && ['done', 'cancelled', 'blocked'].includes(e.data.status as string)) rollUp(e.item_id);
       if (e.type === 'gate.closed' && e.run_id !== null && store.getRun(e.run_id).status === 'paused') launch(e.run_id);
