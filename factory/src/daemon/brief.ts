@@ -10,7 +10,7 @@ const fence = (text: string) => {
 };
 
 /** A title as one Markdown-escaped line: line breaks become spaces, and inline syntax (code spans, emphasis, links, HTML, heading markers) is backslash-escaped. */
-const oneLine = (text: string) => text.replace(/\r\n?|\n/g, ' ').trim().replace(/[\\`*_[\]<>|~&#]/g, '\\$&');
+const oneLine = (text: string) => text.replace(/\r\n?|\n/g, ' ').replace(/[\\`*_[\]<>|~&#]/g, '\\$&');
 
 /** Markdown snapshot of everything the store knows about an item, so a human can resume a planning session in a harness days later. */
 export function renderBrief(store: Store, itemId: number): string {
@@ -68,7 +68,8 @@ export function renderBrief(store: Store, itemId: number): string {
   for (const r of detail.runs.toReversed()) {
     const retro = store.getRetro(r.id);
     if (!retro) continue;
-    out.push('', `## Last retro (run #${r.id})`, '', 'notes:', '', retro.notes ? fence(retro.notes) : '-');
+    const notes = retro.notes ? `notes:\n\n${fence(retro.notes)}` : 'notes: -';
+    out.push('', `## Last retro (run #${r.id})`, '', notes);
     if (retro.findings.length) out.push('', 'findings:', '', retro.findings.map((f) => fence(f)).join('\n\n'));
     break;
   }

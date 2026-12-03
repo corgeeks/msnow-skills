@@ -116,6 +116,23 @@ test('renderBrief: free text keeps its spaces; only line endings change', () => 
   assert.ok(briefWith('retro notes', '  \n    indented  ').includes('N  \n    indented  \n```'));
 });
 
+test('renderBrief: a title keeps its leading and inner whitespace', () => {
+  const store = createStore(openDb(join(mkdtempSync(join(tmpdir(), 'factory-brief-')), 'f.db')), createBus());
+  const item = store.createItem({ title: '\u00a0lead  two' });
+  const html = parser.render(renderBrief(store, item.id));
+  assert.ok(html.includes(`<h1>Brief: #${item.id} \u00a0lead  two</h1>`));
+});
+
+test('renderBrief: an empty retro note renders `notes: -` as a paragraph, not an empty list item', () => {
+  const store = createStore(openDb(join(mkdtempSync(join(tmpdir(), 'factory-brief-')), 'f.db')), createBus());
+  const item = store.createItem({ title: 'bare retro', template: 'plan' });
+  const run = store.createRun({ item_id: item.id, template: 'plan', attempt: 1 });
+  store.recordRetro({ run_id: run.id, failures: [], findings: [], rework_count: 0, cost_usd: 0, duration_s: 1, notes: '' });
+  const html = parser.render(renderBrief(store, item.id));
+  assert.ok(html.includes('<p>notes: -</p>'));
+  assert.doesNotMatch(html, /<li>\s*<\/li>/);
+});
+
 test('renderBrief: a multiline note close to the 1 MiB body limit renders without throwing', () => {
   const store = createStore(openDb(join(mkdtempSync(join(tmpdir(), 'factory-brief-')), 'f.db')), createBus());
   const item = store.createItem({ title: 'huge', template: 'plan' });
