@@ -382,6 +382,33 @@ test('a dependent\'s worktree contains its dep\'s merge, inside the poll window'
   git(calls[1].ctx.paths.root, ['merge-base', '--is-ancestor', merged, `factory/${b.id}-1`]);
 });
 
+test('a dep created as done inside the poll window invalidates the cached base', async (t) => {
+  const { store, engine, calls, pushMain } = setup(t, 2, false, 60_000);
+  await engine.start(); // fetched; the poll window is open
+  const merged = pushMain({ 'a.txt': 'code' });
+  const a = store.createItem({ title: 'a', status: 'done' });
+  const b = store.createItem({ title: 'b', status: 'queued', depends_on: [a.id] });
+  await engine.tick();
+  assert.equal(calls.length, 1);
+  git(calls[0].ctx.paths.root, ['merge-base', '--is-ancestor', merged, `factory/${b.id}-1`]);
+});
+
+test('a dependent created while an idle check waits is dispatched on the next pass, not on the timer', async (t) => {
+  const { store, engine, calls, queue, pushMain } = setup(t, 2, false, 60_000);
+  await engine.start();
+  const a = store.createItem({ title: 'a', status: 'done' }); // invalidates the cache; nothing dispatchable yet
+  const gate = Promise.withResolvers<void>();
+  const held = queue.run(() => gate.promise);
+  const ticking = engine.tick(); // sampled empty: checkMain(false) waits in the forge queue
+  const merged = pushMain({ 'a.txt': 'code' });
+  const b = store.createItem({ title: 'b', status: 'queued', depends_on: [a.id] });
+  gate.resolve();
+  await held;
+  await ticking;
+  assert.equal(calls.length, 1);
+  git(calls[0].ctx.paths.root, ['merge-base', '--is-ancestor', merged, `factory/${b.id}-1`]);
+});
+
 test('a dep that merges after a failed fetch is not dispatched on the old SHA; the retry waits for the poll interval', async (t) => {
   let now = 0;
   const { repos, store, engine, calls, pushMain } = setup(t, 2, false, 60_000, () => now);
