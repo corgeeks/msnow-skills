@@ -146,7 +146,7 @@ test('status --json and show --json keys; show 999', async () => {
 test('brief prints the item brief; bad id exits 1 or 64', async () => {
   const id = await add('--title', 'briefable', '--body', 'BRIEF BODY');
   assert.equal(await run('brief', String(id)), 0, stderr);
-  assert.match(stdout, new RegExp(`^# Brief: #${id} briefable\\n[\\s\\S]*BRIEF BODY\\n$`));
+  assert.match(stdout, new RegExp(`^# Brief: #${id} briefable\\n[\\s\\S]*\\nBRIEF BODY\\n\`\`\`\\n$`));
   assert.equal(await run('brief', '999'), 1);
   assert.match(stderr, /^not_found:/);
   assert.equal(await run('brief'), 64);

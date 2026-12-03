@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import MarkdownIt from 'markdown-it';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +8,14 @@ import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
 import { createStore, type Store } from './store.ts';
 import { renderBrief } from './brief.ts';
+
+const parser = new MarkdownIt('commonmark');
+
+/** The `##` sections at the top level of a brief, as the renderer sees them: not inside a quote, list or fenced block. */
+function topLevelHeadings(md: string): string[] {
+  const tokens = parser.parse(md, {});
+  return tokens.flatMap((t, i) => (t.type === 'heading_open' && t.tag === 'h2' && t.level === 0 ? [tokens[i + 1].content] : []));
+}
 
 const plan = { summary: 'SPLIT SUMMARY', children: [{ title: 'kid one', body: 'do it', tier: 'light', template: 'change', depends_on: [] }] };
 
@@ -42,13 +51,12 @@ test('renderBrief: item, ancestors, children with deps, runs, gates, latest prop
   assert.match(md, /- #\d+ kid a \[draft\] \(deps: none\)/);
   assert.match(md, new RegExp(`- #${kid} kid b \\[ready\\] \\(deps: #${kid - 1}\\)`));
   assert.match(md, /- run #\d+: attempt 1, plan, pending, \$1\.50/);
-  assert.match(md, /- gate #\d+ plan \(run #\d+, node plan_gate\): reject; opened \S+, closed \S+\n\n> ```\n> not closed here\n> ```\n> too coarse\n>\n> split the UI\n\n/);
-  assert.match(md, /## Latest plan proposal \(run #\d+, attempt 1\)\n\nGate decision: reject\n\n> ```\n> not closed here\n> ```\n> too coarse\n>\n> split the UI\n\n> SPLIT SUMMARY\n>\n> 1\. \*\*kid one\*\*/);
-  // no note line can open or close a fence in the surrounding document
-  assert.deepEqual(md.split('\n').filter((l) => l.includes('```') && !l.startsWith('> ')), []);
-  // every line of the body and proposal is inside a quote
-  assert.match(md, /\n> BIG BODY\n/);
-  assert.match(md, /## Last retro \(run #\d+\)\n\nnotes:\n\n> RETRO NOTES\n\nfindings:\n\n> FINDING ONE/);
+  assert.match(md, /- gate #\d+ plan \(run #\d+, node plan_gate\): reject; opened \S+, closed \S+\n\n````\n```\nnot closed here\n```\ntoo coarse\n\nsplit the UI\n````\n/);
+  assert.match(md, /## Latest plan proposal \(run #\d+, attempt 1\)\n\nGate decision: reject\n\n````\n```\nnot closed here\n```\ntoo coarse\n\nsplit the UI\n````\n\n```\nSPLIT SUMMARY\n\n1\. \*\*kid one\*\*/);
+  // the renderer sees exactly the item's sections: no free text opens or closes one
+  assert.deepEqual(topLevelHeadings(md).map((h) => h.split(' (')[0]), ['Item', 'Ancestors', 'Children', 'Runs', 'Gates', 'Latest plan proposal', 'Last retro']);
+  assert.match(md, /\n```\nBIG BODY\n```\n/);
+  assert.match(md, /## Last retro \(run #\d+\)\n\nnotes:\n\n```\nRETRO NOTES\n```\n\nfindings:\n\n```\nFINDING ONE\n```/);
 });
 
 test('renderBrief: a bare item has no optional sections; missing item throws', () => {
@@ -81,13 +89,32 @@ function briefWith(field: string, hostile: string): string {
 
 for (const field of FIELDS) for (const hostile of HOSTILE) {
   test(`renderBrief: an unclosed fence in ${field} (${JSON.stringify(hostile)}) cannot swallow later sections`, () => {
-    const md = briefWith(field, hostile);
+    // a test-only heading after the last section: the last free text must close too
+    const md = briefWith(field, hostile) + '\n## After\n';
     assert.doesNotMatch(md, /\r/);
-    // escaped titles and quoted free text carry every backtick, so no fence line sits outside a quote
-    assert.deepEqual(md.split('\n').filter((l) => l.includes('```') && !l.startsWith('> ')), []);
-    for (const h of ['## Item', '## Children', '## Runs', '## Gates', '## Latest plan proposal', '## Last retro']) assert.match(md, new RegExp(`^${h}`, 'm'));
+    assert.deepEqual(topLevelHeadings(md).map((h) => h.split(' (')[0]), ['Item', 'Children', 'Runs', 'Gates', 'Latest plan proposal', 'Last retro', 'After']);
+    assert.match(parser.render(md), /unclosed/);
   });
 }
+
+test('renderBrief: a title keeps its trailing # and its inline syntax literal', () => {
+  const store = createStore(openDb(join(mkdtempSync(join(tmpdir(), 'factory-brief-')), 'f.db')), createBus());
+  const item = store.createItem({ title: 'Fix headings # [draft]: /elsewhere' });
+  const html = parser.render(renderBrief(store, item.id));
+  assert.ok(html.includes(`<h1>Brief: #${item.id} Fix headings # [draft]: /elsewhere</h1>`));
+  assert.doesNotMatch(html, /<a /);
+});
+
+test('renderBrief: a reference definition in free text stays literal and defines no label', () => {
+  const html = parser.render(briefWith('retro notes', '\n[draft]: /elsewhere'));
+  assert.ok(html.includes('[draft]: /elsewhere'));
+  assert.ok(html.includes('kid [draft] (deps: none)'));
+  assert.doesNotMatch(html, /<a /);
+});
+
+test('renderBrief: free text keeps its spaces; only line endings change', () => {
+  assert.ok(briefWith('retro notes', '  \n    indented  ').includes('N  \n    indented  \n```'));
+});
 
 test('renderBrief: a multiline note close to the 1 MiB body limit renders without throwing', () => {
   const store = createStore(openDb(join(mkdtempSync(join(tmpdir(), 'factory-brief-')), 'f.db')), createBus());
@@ -95,5 +122,5 @@ test('renderBrief: a multiline note close to the 1 MiB body limit renders withou
   const run = store.createRun({ item_id: item.id, template: 'plan', attempt: 1 });
   const gate = store.openGate({ run_id: run.id, node: 'plan_gate', kind: 'plan', question: 'Approve?' });
   store.decideGate(gate.id, 'reject', 'x\r'.repeat(1 << 19));
-  assert.match(renderBrief(store, item.id), /## Gates/);
+  assert.ok(topLevelHeadings(renderBrief(store, item.id)).includes('Gates'));
 });
