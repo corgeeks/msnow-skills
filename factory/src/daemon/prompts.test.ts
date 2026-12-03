@@ -38,6 +38,7 @@ test('executor: resume and failure sections', () => {
   assert.ok(out.includes('is not implemented, even when the work is in the same component or the item\'s general scope; answer it in the commit message instead.'));
   assert.ok(out.includes('against the item\'s accepted **Do** / **Done when** requirements') && out.includes('**Acceptance Criteria** count as Done when'));
   assert.ok(out.includes('remove or narrow the offending change rather than adding work to the item'));
+  assert.ok(out.includes('This scope filter applies to reviewer findings only: never use it to skip a human instruction.') && out.includes('unless a later human instruction reverses it, in which case say so in the commit message'));
   assert.ok(!out.includes('fix any blocking defect'));
   assert.ok(!buildExecutorPrompt(exec).includes('one line per finding or instruction'));
   assert.ok(buildExecutorPrompt(exec).includes('**Done when** is your stopping condition. Once every **Do** item is done'));
