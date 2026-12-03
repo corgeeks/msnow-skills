@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { makeRepos } from '../../test/fixtures/git-repos.ts';
+import { git } from './git.ts';
 import { resolvePaths, unignoredLocalConfig } from './paths.ts';
 
 test('uiDir and packageDir come from the factory package, not the target repo', (t) => {
@@ -23,14 +24,31 @@ test('a relative root resolves to an absolute artifacts dir (sessions run in oth
 });
 
 test('a local config git does not ignore is refused; an ignored or absent one is accepted', (t) => {
-  const repo = mkdtempSync(join(tmpdir(), 'factory-paths-'));
-  t.after(() => rmSync(repo, { recursive: true, force: true }));
-  execFileSync('git', ['init', '-q'], { cwd: repo });
-  const p = resolvePaths(repo);
-  assert.equal(unignoredLocalConfig(repo, p.localConfig), null); // absent
+  const r = makeRepos();
+  t.after(() => rmSync(r.dir, { recursive: true, force: true }));
+  // Deterministic: a repo-local, empty global-excludes file, so the user's own excludes cannot match *.local.*.
+  const excludes = join(r.dir, 'excludes');
+  writeFileSync(excludes, '');
+  git(r.root, ['config', 'core.excludesFile', excludes]);
+  const p = resolvePaths(r.root);
+  assert.equal(unignoredLocalConfig(r.root, p.localConfig), null); // absent
   mkdirSync(p.factoryDir);
   writeFileSync(p.localConfig, '{}');
-  assert.match(unignoredLocalConfig(repo, p.localConfig)!, /\*\.local\.\*/);
+  assert.match(unignoredLocalConfig(r.root, p.localConfig)!, /\*\.local\.\*/);
   writeFileSync(join(p.factoryDir, '.gitignore'), '*.local.*\n');
-  assert.equal(unignoredLocalConfig(repo, p.localConfig), null);
+  assert.equal(unignoredLocalConfig(r.root, p.localConfig), null);
+});
+
+test('a dangling config.local.json symlink counts as present and is refused when not ignored', (t) => {
+  const r = makeRepos();
+  t.after(() => rmSync(r.dir, { recursive: true, force: true }));
+  const excludes = join(r.dir, 'excludes');
+  writeFileSync(excludes, '');
+  git(r.root, ['config', 'core.excludesFile', excludes]);
+  const p = resolvePaths(r.root);
+  mkdirSync(p.factoryDir);
+  symlinkSync(join(r.dir, 'nowhere.json'), p.localConfig);
+  assert.match(unignoredLocalConfig(r.root, p.localConfig)!, /\*\.local\.\*/);
+  writeFileSync(join(p.factoryDir, '.gitignore'), '*.local.*\n');
+  assert.equal(unignoredLocalConfig(r.root, p.localConfig), null);
 });

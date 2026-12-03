@@ -58,7 +58,7 @@ flowchart LR
 |------|----------|-------|---------|
 | `.factory/factory.db` | committed (default); with `git.commitState: false` the daemon writes no new snapshots | daemon (via snapshot) | Source of truth, shared by clones. Personal mode (D-60): the live DB is the only up-to-date copy; a snapshot already tracked on `origin/main` stays there but goes stale, and startup refuses to run if it exists only on `origin/main` (pull first) |
 | `.factory/config.json` | committed | human | Port, role→model map, caps, loop limits, state-commit settings (`git.stateCommitPrefix` `factory: state`, `git.stateCommitDebounceSec` 60, `git.commitState` `true`), default test command, architecture doc path |
-| `.factory/config.local.json` | gitignored (`*.local.*` in `.factory/.gitignore`) | human | Per-user overlay on `config.json` (D-128). Same keys and strict rules; the daemon refuses to start if the file exists and `git check-ignore -q` says it is not ignored |
+| `.factory/config.local.json` | gitignored (`*.local.*` in `.factory/.gitignore`) | human | Per-user overlay on `config.json` (D-128). Same keys and strict rules. At startup, if the entry exists (a dangling symlink counts) the daemon runs `git check-ignore -q` at the repo root and refuses to start when git does not ignore it; any matching rule (`.factory/.gitignore`, `.git/info/exclude`, global excludes) satisfies it |
 | `.factory/main/` | gitignored | daemon | Worktree at **detached HEAD = `origin/main`**. Your checkout already has `main` checked out, and a branch can be checked out in only one worktree. Pushes go out as `git push origin HEAD:main`. |
 | `.factory/live/` | gitignored | daemon | Live WAL DB (`factory.db`, `-wal`, `-shm`) |
 | `.factory/worktrees/<item>-<attempt>/` | gitignored | executor | `git worktree add --lock -b factory/<item>-<attempt> <path> <base>`, where `base` is the SHA that passed the main-health check (D-46), never a moving `origin/main` |
@@ -139,7 +139,7 @@ flowchart LR
 
 **Code decides when work is done.** `prompt_result.status:"completed"` only means the session ended. Success is tests exiting 0, the branch having a new commit, and the parsed reviewer verdict being `approve` (no blocking finding; an advisory-only `changes` response proceeds).
 
-**Config merge order.** `loadConfig(config.json, config.local.json)`: defaults, then the committed file, then the local file if present. Each file is validated alone with the strict rules (unknown keys and wrong types are rejected; the error names the file). Objects merge key by key; scalars and arrays in the local file replace the committed value. The merged result goes through `parseConfig` again, so the tier-cap check still runs.
+**Config merge order.** `loadConfig(config.json, config.local.json)`: defaults, then the committed file, then the local file if present. Each file is validated alone with the strict rules (unknown keys and wrong types are rejected; the error names the file), for keys and types only; the range checks (tier caps greater than 0) run once, in `parseConfig` on the merged result, so a local value can fix an invalid committed one. Objects merge key by key, and the committed and local `roles.reviewer` maps merge with each other; scalars and arrays in the local file replace the committed value. Exception: a supplied `roles.reviewer` map (committed, local, or both merged) replaces the default map instead of merging into it. Read errors other than a missing file name the file too.
 
 **Budgets** (`.factory/config.json`):
 
@@ -633,8 +633,8 @@ Decision-log entries are named after the work item that makes them: `D-<item id>
 
 ### D-128 Per-user settings live in a gitignored overlay
 - Context: Some settings (port, models, caps, `git.commitState`) are per person; the committed `config.json` is per repo and shared by every clone.
-- Decision: `.factory/config.local.json` overlays `config.json` (merge order in section 5, Budgets). `.factory/.gitignore` ignores `*.local.*`, and `main.ts` refuses to start if the local file exists and `git check-ignore -q` reports it unignored (`unignoredLocalConfig` in `paths.ts`).
-- Consequences: No new keys. A local file can never be committed by accident; a repo whose `.factory/.gitignore` lacks the entry must add it before using the overlay.
+- Decision: `.factory/config.local.json` overlays `config.json` (merge order in section 5, Budgets). `.factory/.gitignore` ignores `*.local.*`, and `main.ts` refuses to start if the local entry exists (checked with `lstat`, so a dangling symlink counts) and `git check-ignore -q`, run at the repo root, reports it unignored (`unignoredLocalConfig` in `paths.ts`). Any matching rule satisfies the check, not only the `.factory/.gitignore` entry.
+- Consequences: No new keys. The startup check catches an unignored file when the daemon starts; it does not stop a later `git add -f` or an ignore rule removed after startup. A repo with no rule matching the file must add one (the shipped rule is `*.local.*` in `.factory/.gitignore`) before using the overlay.
 
 ### D-88 Running tab reuses the run-page graph; `main.green` on the first green check
 - Context: the Running tab needs a live workflow graph per active run and the main-health state. `main.green` fired only on red→green (D-98), so the first green check did not itself trigger a refetch for a page that loaded `main: null` (unchecked).

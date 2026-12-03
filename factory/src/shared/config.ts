@@ -47,8 +47,11 @@ function merge(def: unknown, raw: unknown, path: string): unknown {
   return raw;
 }
 
+/** Keys and types only (no range checks), so each file can be checked alone before overlaying. */
+const checkShape = (raw: unknown) => merge(DEFAULT_CONFIG, raw, '') as Config;
+
 export function parseConfig(raw: unknown): Config {
-  const c = merge(DEFAULT_CONFIG, raw, '') as Config;
+  const c = checkShape(raw);
   for (const t of TIERS) {
     const v = c.caps.itemCostUsd[t];
     if (!(Number.isFinite(v) && v > 0)) throw new Error(`config: caps.itemCostUsd.${t} must be a finite number greater than 0`);
@@ -64,18 +67,18 @@ export function overlay(base: unknown, over: unknown): unknown {
   return out;
 }
 
-/** Reads and strictly validates one config file; null if it does not exist. Errors name the file. */
+/** Reads one config file and checks its keys and types (ranges are checked on the merged result); null if it does not exist. Errors name the file. */
 function readRaw(path: string): unknown {
   let text: string;
   try {
     text = readFileSync(path, 'utf8');
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw e;
+    throw new Error(`${path}: ${(e as Error).message}`);
   }
   try {
     const raw = JSON.parse(text);
-    parseConfig(raw);
+    checkShape(raw);
     return raw;
   } catch (e) {
     throw new Error(`${path}: ${(e as Error).message}`);

@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { lstatSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,7 +26,12 @@ export function resolvePaths(root?: string) {
 
 /** Problem message when `file` exists but git does not ignore it (a per-user file must never be committed by accident); null when absent or ignored. */
 export function unignoredLocalConfig(root: string, file: string): string | null {
-  if (!existsSync(file)) return null;
+  try {
+    lstatSync(file); // the entry itself: a dangling symlink still counts, git can stage it
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw e;
+  }
   const r = spawnSync('git', ['check-ignore', '-q', file], { cwd: root });
   if (r.status === 0) return null;
   const why = r.status === 1 ? 'git does not ignore it' : `git check-ignore failed: ${String(r.stderr).trim() || r.error?.message}`;

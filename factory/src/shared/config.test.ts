@@ -81,3 +81,19 @@ test('local overlay: unknown key in the local file is rejected and the error nam
   writeFileSync(local, JSON.stringify({ caps: { bogus: 1 } }));
   assert.throws(() => loadConfig(base, local), (e: Error) => e.message.includes(local) && /caps\.bogus/.test(e.message));
 });
+
+test('local overlay: tier caps are range-checked on the merged result; a local value can fix an invalid committed one', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
+  const base = join(dir, 'config.json'), local = join(dir, 'config.local.json');
+  writeFileSync(base, JSON.stringify({ caps: { itemCostUsd: { light: 0 } } }));
+  writeFileSync(local, JSON.stringify({ caps: { itemCostUsd: { light: 2 } } }));
+  assert.equal(loadConfig(base, local).caps.itemCostUsd.light, 2);
+  assert.throws(() => loadConfig(base), /caps\.itemCostUsd\.light/);
+  writeFileSync(local, JSON.stringify({ caps: { itemCostUsd: { light: -1 } } }));
+  assert.throws(() => loadConfig(base, local), /caps\.itemCostUsd\.light/);
+});
+
+test('read errors other than ENOENT name the file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
+  assert.throws(() => loadConfig(join(dir, 'config.json'), dir), (e: Error) => e.message.startsWith(dir) && /EISDIR/.test(e.message));
+});
