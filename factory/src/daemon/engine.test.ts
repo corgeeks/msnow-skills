@@ -349,6 +349,39 @@ test('a green main is not fetched while nothing is dispatchable', async (t) => {
   assert.notEqual(engine.mainHealth()?.sha, first);
 });
 
+test('a slot freeing while checkMain waits does not dispatch on the cached SHA', async (t) => {
+  const { store, engine, calls, queue, pushMain } = setup(t, 1);
+  store.createItem({ title: 'a', status: 'queued' });
+  await engine.tick();
+  assert.equal(calls.length, 1); // slot full, main green and cached
+  store.createItem({ title: 'b', status: 'queued' });
+  const gate = Promise.withResolvers<void>();
+  const held = queue.run(() => gate.promise);
+  const ticking = engine.tick(); // eligible() is empty: checkMain(false) waits in the forge queue
+  const fresh = pushMain({ ok: '1' });
+  store.transitionRun(calls[0].ctx.runId, 'running', 'completed');
+  gate.resolve();
+  await held;
+  await ticking;
+  assert.equal(calls.length, 2);
+  assert.equal(engine.mainHealth()?.sha, fresh);
+  assert.equal(git(calls[1].ctx.paths.root, ['rev-parse', 'factory/2-1']), fresh);
+});
+
+test('a dependent\'s worktree contains its dep\'s merge, inside the poll window', async (t) => {
+  const { store, engine, calls, pushMain } = setup(t, 2, false, 60_000);
+  await engine.start();
+  const a = store.createItem({ title: 'a', status: 'queued' });
+  const b = store.createItem({ title: 'b', status: 'queued', depends_on: [a.id] });
+  await engine.tick(); // fetched; the poll window is open
+  assert.equal(calls.length, 1);
+  const merged = pushMain({ 'a.txt': 'code' });
+  store.transitionItem(a.id, 'active', 'done');
+  await until(() => calls.length === 2);
+  assert.equal(store.getItem(b.id).status, 'active');
+  git(calls[1].ctx.paths.root, ['merge-base', '--is-ancestor', merged, `factory/${b.id}-1`]);
+});
+
 test('red main keeps polling at the poll interval so main.green fires', async (t) => {
   let now = 0;
   const { engine, pushMain, mainEvents } = setup(t, 2, false, 60_000, () => now);

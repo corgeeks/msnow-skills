@@ -53,7 +53,7 @@ export function createEngine(deps: EngineDeps) {
   type MainResult = Omit<MainHealth, 'sha'> & { exit_code: number | string; output: string };
   const mainResults = new Map<string, MainResult>();
   let main: MainHealth | undefined;
-  let lastFetch: number | undefined;
+  let lastFetch: number | undefined; // cleared when an item is marked done, so a dependent's base contains the merge
   const clock = deps.clock ?? (() => performance.now());
   const mainPollMs = deps.mainPollMs ?? 60_000;
 
@@ -137,9 +137,13 @@ export function createEngine(deps: EngineDeps) {
       const free = config.loop.maxParallel - store.listRuns({}).filter((r) => r.status === 'running').length;
       return store.dispatchableItems().filter((i) => store.getChildren(i.id).length === 0).slice(0, Math.max(0, free));
     };
-    const base = await checkMain(eligible().length > 0);
+    const sampled = new Set(eligible().map((i) => i.id));
+    const base = await checkMain(sampled.size > 0);
     if (!base) return;
-    const items = eligible();
+    // Only items eligible when the check was asked: with `dispatchable=false` a green main was not fetched, so `base` may be stale.
+    const ready = eligible();
+    const items = ready.filter((i) => sampled.has(i.id));
+    if (items.length < ready.length) again = true; // became eligible during the check: tick again, now asking with dispatchable=true
     for (const item of items) {
       if (stopped) return;
       try {
@@ -200,6 +204,7 @@ export function createEngine(deps: EngineDeps) {
 
   function onEvent(e: FactoryEvent) {
     if (stopped) return;
+    if (e.type === 'item.updated' && e.data.status === 'done') lastFetch = undefined;
     try {
       if (e.type === 'item.updated' && e.item_id !== null && ['done', 'cancelled', 'blocked'].includes(e.data.status as string)) rollUp(e.item_id);
       if (e.type === 'gate.closed' && e.run_id !== null && store.getRun(e.run_id).status === 'paused') launch(e.run_id);
