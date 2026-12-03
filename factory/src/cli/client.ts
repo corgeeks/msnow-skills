@@ -38,6 +38,16 @@ function parseFrame(block: string): Frame | undefined {
   return name === 'activity' ? { kind: 'activity', activity: json } : { kind: 'event', event: json };
 }
 
+/** Runs `fn`, retrying every 500 ms while the daemon is unreachable or failing (5xx); other errors, and an abort, propagate. For lookups made after streaming began. */
+export async function retryTransient<T>(fn: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  for (;;) {
+    try { return await fn(); } catch (e) {
+      if (signal.aborted || (e instanceof ApiError && e.status < 500)) throw e;
+      await sleep(500, undefined, { signal });
+    }
+  }
+}
+
 /** Highest event seq so far (0 when none). ponytail: pages through /api/events; add an endpoint if histories get huge. */
 export async function latestSeq(api: Client, signal?: AbortSignal): Promise<number> {
   let seq = 0;

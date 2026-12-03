@@ -5,7 +5,7 @@ import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { loadConfig } from '../shared/config.ts';
 import { resolvePaths } from '../daemon/paths.ts';
 import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type RunDetail, type WorkItem } from '../shared/types.ts';
-import { ApiError, createClient, DaemonUnreachableError, latestSeq, type Client } from './client.ts';
+import { ApiError, createClient, DaemonUnreachableError, latestSeq, retryTransient, type Client } from './client.ts';
 import { buildImportBatch } from './import.ts';
 
 const USAGE = `usage: factory <command> [--port n]
@@ -213,17 +213,24 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal) {
     for (const c of d.children) await walk(c.id);
   };
   for (const id of ids) await walk(id);
+  // In-stream lookups outlive a daemon restart: the pending event is held while the lookup retries.
+  const lookup = <T>(path: string) => retryTransient<T>(() => api.get(path, signal), signal);
   const under = async (id: number): Promise<boolean> => {
-    let r = inScope.get(id);
-    if (r === undefined) {
-      const { item }: ItemDetail = await api.get(`/api/items/${id}`, signal);
-      r = item.parent_id !== null && await under(item.parent_id);
-      inScope.set(id, r);
+    const chain: number[] = []; // unresolved ancestors, nearest first
+    let r: boolean | undefined;
+    for (let cur: number | null = id; r === undefined;) {
+      if (cur === null || chain.includes(cur)) r = false; // reached no watched root, or a parent cycle that never does
+      else if (inScope.has(cur)) r = inScope.get(cur);
+      else {
+        chain.push(cur);
+        cur = (await lookup<ItemDetail>(`/api/items/${cur}`)).item.parent_id;
+      }
     }
-    return r;
+    for (const c of chain) inScope.set(c, r);
+    return r!;
   };
   return {
-    runs, items,
+    runs, items, lookup,
     /** Says whether `e` belongs to the scope, and tracks the runs it creates. */
     async admit(e: FactoryEvent): Promise<boolean> {
       if (e.item_id === null || !(await under(e.item_id))) return false;
@@ -304,7 +311,7 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
       const e = f.event;
       if ((e.type === 'item.updated' || e.type === 'item.created') && terminal(e.data.status)) return finished(e.item_id!, e.data.status);
       if (e.type === 'gate.opened') {
-        const g = (await api.get(`/api/runs/${e.run_id}`, ac.signal) as RunDetail).gates.find((g) => g.id === e.data.id);
+        const g = (await scope.lookup<RunDetail>(`/api/runs/${e.run_id}`)).gates.find((g) => g.id === e.data.id);
         if (g && !g.closed_at) return gate(g, e.item_id!);
       }
     }

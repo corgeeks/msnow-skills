@@ -347,3 +347,57 @@ test('a permanent SSE HTTP error is an API error (exit 1), not a retry loop', as
     assert.equal(await cli(['wait', '1', '--timeout', '5', '--port', p]), 1);
   } finally { s.close(); }
 });
+
+/** Forwards to the test daemon and kills the next `fail` connections whose path starts with `prefix`. */
+async function faultyProxy() {
+  const fault = { prefix: '', fail: 0, hits: 0 };
+  const px = http.createServer((req, res) => {
+    if (fault.fail > 0 && req.url!.startsWith(fault.prefix)) { fault.fail--; fault.hits++; req.socket.destroy(); return; }
+    const up = http.request({ host: '127.0.0.1', port: Number(port), path: req.url, method: req.method, headers: req.headers }, (r) => { res.writeHead(r.statusCode!, r.headers); r.pipe(res); });
+    up.on('error', () => res.destroy());
+    res.on('close', () => up.destroy());
+    req.pipe(up);
+  });
+  await new Promise<void>((r) => px.listen(0, '127.0.0.1', r));
+  return { fault, port: String((px.address() as AddressInfo).port), close: () => { px.closeAllConnections(); px.close(); } };
+}
+
+test('watch and wait survive a dropped connection during an in-stream item or run lookup', async () => {
+  const px = await faultyProxy();
+  try {
+    const root = await add('--title', 'FR');
+    const w = cli(['watch', String(root), '--json', '--port', px.port]);
+    const p = cli(['wait', String(root), '--timeout', '20', '--port', px.port]);
+    await new Promise((r) => setTimeout(r, 300));
+    px.fault.prefix = '/api/items/'; px.fault.fail = 2; // the child's ancestry lookup, in both commands
+    const child = store.createItem({ title: 'fc', parent_id: root }).id;
+    await until(() => px.fault.hits >= 2);
+    store.createItem({ title: 'fc2', parent_id: root });
+    px.fault.prefix = '/api/runs/'; px.fault.fail = 1;
+    const run = store.createRun({ item_id: child, template: 't' });
+    const g = store.openGate({ run_id: run.id, node: 'n', kind: 'plan', question: 'drop?' });
+    assert.equal(await p, 3);
+    assert.match(stdout, new RegExp(`gate #${g.id} plan on #${child}: drop\\?`));
+    assert.equal(px.fault.hits, 3);
+    await until(() => stdout.includes('"fc2"'));
+    sigint();
+    assert.equal(await w, 0);
+    const types = stdout.split('\n').filter((l) => l.startsWith('{')).map((l) => JSON.parse(l)).map((e) => `${e.type}:${e.item_id}`);
+    assert.deepEqual(types.filter((t) => t.startsWith('item.created')).slice(0, 1), [`item.created:${child}`]); // not lost, not repeated
+    assert.equal(new Set(types).size, types.length);
+  } finally { px.close(); }
+});
+
+test('an unrelated parent cycle does not trap watch or wait', async () => {
+  const root = await add('--title', 'CyR');
+  const w = run('watch', String(root));
+  const p = run('wait', String(root), '--timeout', '10');
+  await new Promise((r) => setTimeout(r, 200));
+  store.createItemsBatch([{ ref: 'a', parent_ref: 'b', title: 'cyA' }, { ref: 'b', parent_ref: 'a', title: 'cyB' }, { ref: 's', parent_ref: 's', title: 'cyS' }]);
+  const child = store.createItem({ title: 'after cycle', parent_id: root }).id;
+  store.openGate({ run_id: store.createRun({ item_id: child, template: 't' }).id, node: 'n', kind: 'plan', question: 'cycle?' });
+  assert.equal(await p, 3, stderr);
+  sigint();
+  assert.equal(await w, 0);
+  assert.ok(stdout.includes('after cycle') && !stdout.includes('cyA') && !stdout.includes('cyS'));
+});
