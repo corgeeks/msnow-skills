@@ -235,7 +235,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | File | Owns |
 |------|------|
 | `types.ts` | The domain contract: status enums, `TEMPLATES`/`Template`, row types, API payload types, `Config`. |
-| `config.ts` | `DEFAULT_CONFIG` and strict config parsing (unknown keys rejected; `roles.reviewer` is an open map); missing file → defaults; `loadConfig` overlays the per-user `config.local.json` (D-128). |
+| `config.ts` | `DEFAULT_CONFIG` and strict config parsing (unknown keys rejected; `roles.reviewer` is an open map); `loadConfig` skips a missing file: a missing committed file does not stop an existing `config.local.json` (D-128) from overlaying the defaults, a missing local file leaves the committed values in effect, and defaults alone are returned only when neither file exists. |
 
 `factory/src/daemon/`
 
