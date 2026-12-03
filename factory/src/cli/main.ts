@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { loadConfig } from '../shared/config.ts';
 import { resolvePaths } from '../daemon/paths.ts';
-import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type RunDetail, type WorkItem } from '../shared/types.ts';
-import { ApiError, createClient, DaemonUnreachableError, type Client } from './client.ts';
+import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type RunDetail, type WorkItem } from '../shared/types.ts';
+import { ApiError, createClient, DaemonUnreachableError, latestSeq, type Client } from './client.ts';
 import { buildImportBatch } from './import.ts';
 
 const USAGE = `usage: factory <command> [--port n]
@@ -26,6 +26,11 @@ commands:
   approve <gate-id> [--note N]
   reject <gate-id> [--note N]
   override <gate-id> [--note N]           failure gate only: skip to the merge gate with the last tested commit
+  watch [id...] [--activity] [--json]     follow events live (of the items and their descendants, or all); Ctrl-C exits 0
+  wait <id> [--timeout sec]               block until the item (or a descendant) needs you or is finished
+
+exit codes: 0 ok (wait: item done), 1 API or import error, 2 daemon unreachable, 64 usage;
+  wait only: 3 a gate is open, 4 timeout, 5 item cancelled
 
 If \`factory\` is not on PATH: node <factory-checkout>/factory/src/cli/main.ts <command>
 `;
@@ -54,6 +59,8 @@ const COMMANDS: Record<string, Opts> = {
   approve: { note: { type: 'string' } },
   reject: { note: { type: 'string' } },
   override: { note: { type: 'string' } },
+  watch: { activity: { type: 'boolean' }, json: { type: 'boolean' } },
+  wait: { timeout: { type: 'string' } },
 };
 
 /** `#id`, plus the `KEY-n` label when the item belongs to a project. */
@@ -172,6 +179,11 @@ export async function main(argv: string[]): Promise<number> {
         out(`gate ${id} ${{ approve: 'approved', reject: 'rejected', override: 'overridden' }[cmd]}`);
         return 0;
       }
+      case 'watch': return await watch(api, pos.map((s) => int(s, 'id')), v.activity === true, v.json === true);
+      case 'wait': {
+        const secs = v.timeout === undefined ? undefined : int(v.timeout as string, '--timeout');
+        return await wait(api, int(one('id'), 'id'), secs);
+      }
     }
     return 64;
   } catch (e) {
@@ -180,6 +192,96 @@ export async function main(argv: string[]): Promise<number> {
     if (e instanceof DaemonUnreachableError) { err(e.message); return 2; }
     throw e;
   }
+}
+
+/** The items a command follows (the given ids and every descendant) and the runs of those items; grows as events arrive. */
+async function resolveScope(api: Client, ids: number[]) {
+  const items = new Set<number>();
+  const runs = new Map<number, number>(); // run id -> item id
+  const walk = async (id: number): Promise<void> => {
+    if (items.has(id)) return;
+    items.add(id);
+    const d: ItemDetail = await api.get(`/api/items/${id}`);
+    for (const r of d.runs) runs.set(r.id, id);
+    for (const c of d.children) await walk(c.id);
+  };
+  for (const id of ids) await walk(id);
+  return {
+    runs,
+    /** Updates the scope from `e` and says whether `e` belongs to it. */
+    admit(e: FactoryEvent): boolean {
+      if (e.type === 'item.created' && e.item_id !== null && items.has(Number(e.data.parent_id))) items.add(e.item_id);
+      if (e.type === 'run.created' && e.item_id !== null && e.run_id !== null && items.has(e.item_id)) runs.set(e.run_id, e.item_id);
+      return e.item_id !== null && items.has(e.item_id);
+    },
+  };
+}
+
+function describe(e: FactoryEvent): string {
+  const d = e.data as Record<string, any>;
+  const parts: string[] = [];
+  if (e.type === 'item.created' || e.type === 'project.created') parts.push(String(d.title ?? d.name));
+  if (typeof d.status === 'string') parts.push(typeof d.from === 'string' ? `${d.from} -> ${d.status}` : d.status);
+  if (e.type === 'gate.opened') parts.push(`gate #${d.id} ${d.kind}: ${d.question}`);
+  if (e.type === 'gate.closed') parts.push(`gate #${d.id} ${d.decision}`);
+  if (typeof d.pr_url === 'string') parts.push(d.pr_url);
+  if (e.type === 'main.red' || e.type === 'main.green') parts.push(String(d.sha ?? ''));
+  return parts.join(' ');
+}
+
+async function watch(api: Client, ids: number[], activity: boolean, json: boolean): Promise<number> {
+  const ac = new AbortController();
+  const stop = () => ac.abort();
+  process.once('SIGINT', stop);
+  try {
+    const seq = await latestSeq(api);
+    const scope = ids.length ? await resolveScope(api, ids) : undefined;
+    for await (const f of api.follow(seq, ac.signal)) {
+      const time = (f.kind === 'event' ? f.event.at : f.activity.at).slice(11, 19);
+      if (f.kind === 'event') {
+        const e = f.event;
+        if (scope && !scope.admit(e)) continue;
+        out(json ? JSON.stringify(e) : [time, e.item_id === null ? '-' : `#${e.item_id}`, e.run_id === null ? '-' : `run ${e.run_id}`, e.node ?? '-', e.type, describe(e)].join(' ').trimEnd());
+      } else if (activity && (!scope || scope.runs.has(f.activity.run_id))) {
+        const a = f.activity;
+        const item = scope?.runs.get(a.run_id);
+        out(json ? JSON.stringify({ type: 'activity', ...a }) : [time, item === undefined ? '-' : `#${item}`, `run ${a.run_id}`, a.node, 'activity', a.text].join(' '));
+      }
+    }
+    return 0;
+  } finally { process.off('SIGINT', stop); ac.abort(); }
+}
+
+async function wait(api: Client, id: number, secs: number | undefined): Promise<number> {
+  const ac = new AbortController();
+  const timer = secs === undefined ? undefined : setTimeout(() => ac.abort(), secs * 1000);
+  const finished = (status: string) => { out(`#${id} ${status}`); return status === 'done' ? 0 : 5; };
+  const gate = (g: GateWithPr, item: number) => {
+    out(`gate #${g.id} ${g.kind} on #${item}: ${g.question}`);
+    if (g.recommendation) out(`  recommendation: ${g.recommendation}`);
+    if (g.pr_url) out(`  pr: ${g.pr_url}`);
+    return 3;
+  };
+  try {
+    // seq first, then the snapshot: anything that changes after the snapshot is also in the stream from seq
+    const seq = await latestSeq(api);
+    const scope = await resolveScope(api, [id]);
+    const { item }: ItemDetail = await api.get(`/api/items/${id}`);
+    if (item.status === 'done' || item.status === 'cancelled') return finished(item.status);
+    const open = (await api.get('/api/gates?open=1') as GateWithPr[]).find((g) => scope.runs.has(g.run_id));
+    if (open) return gate(open, scope.runs.get(open.run_id)!);
+    for await (const f of api.follow(seq, ac.signal)) {
+      if (f.kind !== 'event' || !scope.admit(f.event)) continue;
+      const e = f.event;
+      if (e.type === 'item.updated' && e.item_id === id && (e.data.status === 'done' || e.data.status === 'cancelled')) return finished(e.data.status);
+      if (e.type === 'gate.opened') {
+        const g = (await api.get(`/api/runs/${e.run_id}`) as RunDetail).gates.find((g) => g.id === e.data.id);
+        if (g && !g.closed_at) return gate(g, e.item_id!);
+      }
+    }
+    err(`timed out after ${secs}s`);
+    return 4;
+  } finally { clearTimeout(timer); ac.abort(); }
 }
 
 async function status(api: Client, json: boolean, pos: string[]): Promise<number> {

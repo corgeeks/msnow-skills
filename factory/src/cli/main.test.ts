@@ -205,3 +205,76 @@ test('project add, projects, add --project; show prints KEY-n', async () => {
   assert.equal(await run('status'), 0, stderr);
   assert.match(stdout, new RegExp(`^ {2}#${kid} CLI-2 PK run -$`, 'm'));
 });
+
+const until = async (cond: () => boolean) => { for (let i = 0; i < 100 && !cond(); i++) await new Promise((r) => setTimeout(r, 50)); assert.ok(cond(), `timed out; stdout: ${stdout}`); };
+const sigint = () => void process.emit('SIGINT');
+
+test('wait returns 3 at once for an already-open gate in scope', async () => {
+  const parent = await add('--title', 'WP');
+  const child = await add('--title', 'WC', '--parent', String(parent));
+  const g = store.openGate({ run_id: store.createRun({ item_id: child, template: 't' }).id, node: 'n', kind: 'merge', question: 'ship?', recommendation: 'approve' });
+  assert.equal(await run('wait', String(parent)), 3, stderr);
+  assert.match(stdout, new RegExp(`^gate #${g.id} merge on #${child}: ship\\?\\n {2}recommendation: approve\\n$`));
+});
+
+test('wait returns 3 when a gate opens later on a child created after start', async () => {
+  const parent = await add('--title', 'WLP');
+  const p = run('wait', String(parent), '--timeout', '10');
+  await new Promise((r) => setTimeout(r, 200));
+  const child = store.createItem({ title: 'late child', parent_id: parent }).id;
+  const g = store.openGate({ run_id: store.createRun({ item_id: child, template: 't' }).id, node: 'n', kind: 'plan', question: 'ok?' });
+  assert.equal(await p, 3, stderr);
+  assert.match(stdout, new RegExp(`^gate #${g.id} plan on #${child}: ok\\?\\n$`));
+});
+
+test('wait returns 0 when the item is done, 5 when cancelled, 4 on timeout', async () => {
+  const id = await add('--title', 'WD');
+  const p = run('wait', String(id), '--timeout', '10');
+  await new Promise((r) => setTimeout(r, 200));
+  store.transitionItem(id, 'draft', 'done');
+  assert.equal(await p, 0, stderr);
+  assert.equal(await run('wait', String(id)), 0);
+  const c = await add('--title', 'WX');
+  store.transitionItem(c, 'draft', 'cancelled');
+  assert.equal(await run('wait', String(c)), 5);
+  const t = await add('--title', 'WT');
+  assert.equal(await run('wait', String(t), '--timeout', '1'), 4);
+  assert.match(stderr, /timed out/);
+  assert.equal(await run('wait'), 64);
+  assert.equal(await run('wait', '1', '--timeout', 'x'), 64);
+});
+
+test('watch <id> ignores unrelated items and follows a child created after start', async () => {
+  const parent = await add('--title', 'WaP');
+  const other = await add('--title', 'WaO');
+  const p = run('watch', String(parent));
+  await new Promise((r) => setTimeout(r, 200));
+  store.transitionItem(other, 'draft', 'ready');
+  const child = store.createItem({ title: 'late', parent_id: parent }).id;
+  store.transitionItem(child, 'draft', 'ready');
+  await until(() => /item\.updated draft -> ready/.test(stdout));
+  sigint();
+  assert.equal(await p, 0, stderr);
+  const lines = stdout.trim().split('\n');
+  assert.deepEqual(lines.map((l) => l.split(' ')[1]), [`#${child}`, `#${child}`]);
+  assert.match(lines[0], /^\d\d:\d\d:\d\d #\d+ - - item\.created late draft$/);
+  assert.match(lines[1], /item\.updated draft -> ready$/);
+});
+
+test('watch resumes after a dropped connection without duplicate or missing seqs', async () => {
+  const p = run('watch', '--json');
+  await new Promise((r) => setTimeout(r, 200));
+  const seqs = () => stdout.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l).seq as number);
+  store.createItem({ title: 'r1' });
+  await until(() => seqs().length >= 1);
+  server.closeAllConnections();
+  store.createItem({ title: 'r2' });
+  store.createItem({ title: 'r3' });
+  await until(() => seqs().length >= 3);
+  store.createItem({ title: 'r4' });
+  await until(() => seqs().length >= 4);
+  sigint();
+  assert.equal(await p, 0, stderr);
+  const s = seqs();
+  assert.deepEqual(s, s.map((_, i) => s[0] + i));
+});
