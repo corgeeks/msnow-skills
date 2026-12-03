@@ -814,16 +814,34 @@ test('profiles reach the session: -e once per extension, one append with skill l
   assert.equal(f.appended('review'), '## Personal learnings\n\nPrefer small diffs.\n'); // profile 'ui' is build-only
   assert.deepEqual(f.argv('review').filter((x) => x === '-e').length, 1); // 'mine' matches every node
   assert.deepEqual(acts.filter((x) => x.node === 'build').map((x) => x.text).slice(0, 1), ['profiles: ui, mine']);
+  assert.deepEqual(JSON.parse(f.row('build', 1)!.profiles!), ['ui', 'mine']); // survives for late subscribers and the retro
 });
 
-test('an extension named twice (relative and absolute) is passed once; persona and learnings text is not trimmed', async (t) => {
+test('an oversized persona is read only up to the budget and truncated with a note; a bad path past the cutoff still fails the node', async (t) => {
+  const f = profiled(t, false);
+  writeFileSync(join(f.root, '.factory', 'personas', 'ui.md'), 'x'.repeat(5 << 20));
+  writeFileSync(join(f.root, '.factory', 'personas', 'two.md'), 'second');
+  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'ui', match: {}, append: ['.factory/personas/ui.md', '.factory/personas/two.md'] }] };
+  await runChange(f.ctx);
+  assert.equal(f.row('build', 1)?.status, 'completed');
+  assert.ok(Buffer.byteLength(f.appended('build')) <= 64 * 1024);
+  assert.match(f.appended('build'), /\[append text truncated at 64 KiB\]$/);
+
+  const g = profiled(t, false);
+  writeFileSync(join(g.root, '.factory', 'personas', 'ui.md'), 'x'.repeat(100_000));
+  g.ctx.config = { ...g.ctx.config, sessions: [{ name: 'ui', match: {}, append: ['.factory/personas/ui.md', '.factory/personas/gone.md'] }] };
+  await runChange(g.ctx);
+  assert.equal(g.row('build', 1)?.status, 'failed');
+});
+
+test('an extension named twice (relative and a non-normalized absolute alias) is passed once; persona and learnings text is not trimmed', async (t) => {
   const f = profiled(t, false);
   writeFileSync(join(f.root, '.factory', 'personas', 'ui.md'), '    indented();\n');
   writeFileSync(join(f.root, '.factory', 'learnings.local.md'), '\tfirst\n');
-  f.ctx.config = { ...f.ctx.config, sessions: [...f.ctx.config.sessions, { name: 'abs', match: {}, extensions: [join(f.root, 'ext.ts')] }] };
+  f.ctx.config = { ...f.ctx.config, sessions: [...f.ctx.config.sessions, { name: 'abs', match: {}, extensions: [`${f.root}/./ext.ts`] }] };
   await runChange(f.ctx);
   const a = f.argv('build');
-  assert.equal(a.filter((x) => x === '-e').length, 1);
+  assert.deepEqual(a.flatMap((x, i) => (x === '-e' ? [a[i + 1]] : [])), [join(f.root, 'ext.ts')]);
   assert.ok(f.appended('build').includes('## ui\n\n    indented();\n'));
   assert.ok(f.appended('build').endsWith('## Personal learnings\n\n\tfirst\n'));
 });

@@ -35,6 +35,8 @@ export interface Run {
 export interface NodeRun {
   id: number; run_id: number; node: string; iteration: number; status: NodeStatus;
   model: string | null; session_file: string | null; cost_usd: number; output: string | null;
+  /** D-129: JSON array of the session profile names applied to this attempt; null if the node ran no profile-aware session. */
+  profiles: string | null;
   started_at: string | null; ended_at: string | null;
 }
 export interface Gate {

@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { open } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { ingest, symlinked } from './artifacts.ts';
 import { git } from './git.ts';
 import { resolveProfiles } from './profiles.ts';
@@ -63,6 +64,16 @@ export function capAppend(text: string): string {
   const b = Buffer.from(text);
   if (b.length <= MAX_APPEND) return text;
   return b.subarray(0, MAX_APPEND - Buffer.byteLength(CUT_NOTE)).toString().replace(/\uFFFD$/, '') + CUT_NOTE;
+}
+
+/** The first `max` bytes of a file as text. A cut inside a multi-byte character yields U+FFFD at the very end, which `capAppend` then drops with the rest of the overflow. */
+async function readHead(path: string, max: number): Promise<string> {
+  const fh = await open(path, 'r');
+  try {
+    const buf = Buffer.alloc(max);
+    const { bytesRead } = await fh.read(buf, 0, max, 0);
+    return buf.toString('utf8', 0, bytesRead);
+  } finally { await fh.close(); }
 }
 
 export type RunKit = ReturnType<typeof runKit>;
@@ -150,19 +161,31 @@ export function runKit(ctx: ChangeContext) {
     /** D-129: runs the profiles matching `i` and `node` into the session: skill instructions, persona files and personal learnings as one appended system prompt, extensions as `-e`. A missing append or extension file throws (fails the node, D-41); `.factory/learnings.local.md` is optional. */
     async session(i: WorkItem, node: string, prompt: string, model: string, cwd: string) {
       const r = resolveProfiles(config, { node, type: i.type, project_key: i.project_key });
-      const abs = (p: string) => (isAbsolute(p) ? p : resolve(paths.root, p));
+      const abs = (p: string) => resolve(paths.root, p); // normalizes relative and absolute alike, so aliases of one file dedupe
       const extensions = [...new Set(r.extensions.map(abs))].map((e) => {
         if (!existsSync(e)) throw new Error(`session profile extension not found: ${e}`);
         return e;
       });
-      const learnings = join(paths.root, '.factory', 'learnings.local.md');
       // File contents are appended verbatim (leading indentation can be Markdown); separators go outside them.
-      const parts = [
-        ...r.skills.map((s) => `Read skill://${s} before you start; follow it.`),
-        ...r.append.map((a) => `## ${a.profile}\n\n${readFileSync(abs(a.path), 'utf8')}`),
-        ...(existsSync(learnings) ? [`## Personal learnings\n\n${readFileSync(learnings, 'utf8')}`] : []),
-      ];
-      if (r.profiles.length) bus.publishActivity({ run_id: runId, node, text: `profiles: ${r.profiles.map((p) => p.name).join(', ')}`, at: now() });
+      const parts = r.skills.map((s) => `Read skill://${s} before you start; follow it.`);
+      let used = parts.reduce((n, p) => n + Buffer.byteLength(p) + 2, 0);
+      /** Appends a file under a heading, reading no more than the remaining prompt budget (+1 byte, so overflow shows). Every file is still opened and read at least a byte, so a bad path past the cutoff fails too. */
+      const file = async (heading: string, path: string, optional = false) => {
+        const head = `## ${heading}\n\n`;
+        let body: string;
+        try { body = await readHead(path, Math.max(1, MAX_APPEND - used - Buffer.byteLength(head) + 1)); } catch (e) {
+          if (optional && (e as NodeJS.ErrnoException).code === 'ENOENT') return;
+          throw e;
+        }
+        parts.push(head + body);
+        used += Buffer.byteLength(head + body) + 2;
+      };
+      for (const a of r.append) await file(a.profile, abs(a.path));
+      await file('Personal learnings', join(paths.root, '.factory', 'learnings.local.md'), true);
+      const names = r.profiles.map((p) => p.name);
+      // Recorded on the node row (the retro reads rows; the activity line below is transient SSE).
+      store.updateNodeRun(cur!.id, { profiles: JSON.stringify(names) });
+      if (names.length) bus.publishActivity({ run_id: runId, node, text: `profiles: ${names.join(', ')}`, at: now() });
       const o = await ctx.runSession(prompt, {
         cwd, model, sessionDir: paths.sessionsDir, extensions,
         ...(parts.length && { appendSystemPrompt: capAppend(parts.map((p) => (p.endsWith('\n') ? p : `${p}\n`)).join('\n')) }),

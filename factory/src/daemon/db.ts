@@ -122,6 +122,8 @@ CREATE UNIQUE INDEX work_items_project_seq ON work_items(project_key, project_se
   sha256  TEXT NOT NULL,
   UNIQUE (gate_id, name)
 );`,
+  // v7: node_runs.profiles (D-129), a JSON array of applied session profile names, so a retro can tell which profiles ran.
+  `ALTER TABLE node_runs ADD COLUMN profiles TEXT;`,
 ];
 
 export function schemaVersion(db: DatabaseSync): number {
