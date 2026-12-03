@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { formatCost, formatDuration } from '@/lib/format';
 import { StatusBadge } from '@/components/status-badge';
-import { STATUS_BAR } from '@/lib/status-colors';
+import { FLOW_TONE, TONE_BAR } from '@/lib/status-colors';
 import type { NodeRun, Run } from '@/lib/api';
 
 /** Re-renders every second while `active`. */
@@ -50,7 +50,7 @@ export function Trace({ run, nodes }: { run: Run; nodes: NodeRun[] }) {
               <div className="relative order-5 col-span-3 h-5 rounded bg-muted lg:order-none lg:col-span-1" title={`${n.node} #${n.iteration}: ${n.status}`}>
                 {start !== null && end !== null && (
                   <div
-                    className={`absolute inset-y-0 min-w-0.5 rounded ${STATUS_BAR[n.status]}`}
+                    className={`absolute inset-y-0 min-w-0.5 rounded ${TONE_BAR[FLOW_TONE[n.status]]}`}
                     style={{ left: `${pct(start)}%`, width: `${Math.max(0, pct(end) - pct(start))}%` }}
                   />
                 )}
