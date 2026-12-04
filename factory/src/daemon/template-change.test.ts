@@ -847,6 +847,16 @@ test('newline-terminated files ahead of an oversized persona still get the trunc
   assert.match(f.appended('build'), /\[append text truncated at 64 KiB\]$/);
 });
 
+test('inherited APPEND_SYSTEM.md only takes the room profile and learnings text leave; they are never cut for it', async (t) => {
+  const f = profiled(t, true);
+  mkdirSync(join(f.wt.path, '.omp'), { recursive: true });
+  writeFileSync(join(f.wt.path, '.omp', 'APPEND_SYSTEM.md'), 'g'.repeat(64 * 1024));
+  await runChange(f.ctx);
+  const text = f.appended('build');
+  assert.ok(Buffer.byteLength(text) <= 64 * 1024);
+  assert.match(text, /^g+\n\n\[inherited append text truncated\]\n\nRead skill:\/\/impeccable before you start; follow it\.\n\n## ui\n\nBe a picky UI reviewer\.\n\n## Personal learnings\n\nPrefer small diffs\.\n$/);
+});
+
 test('an extension named twice (relative and a non-normalized absolute alias) is passed once; persona and learnings text is not trimmed', async (t) => {
   const f = profiled(t, false);
   writeFileSync(join(f.root, '.factory', 'personas', 'ui.md'), '    indented();\n');
@@ -890,7 +900,7 @@ test('omp\'s own APPEND_SYSTEM.md leads the append when profiles add text, and i
   assert.ok(!g.argv('build').includes('--append-system-prompt'));
 });
 
-test('omp\'s APPEND_SYSTEM.md is discovered as omp does: project bases, the active profile\'s agent dir, PI_CODING_AGENT_DIR, CLAUDE_CONFIG_DIR', async (t) => {
+test('omp\'s APPEND_SYSTEM.md is discovered as omp does: the project .omp, the active profile\'s agent dir, PI_CODING_AGENT_DIR; foreign provider dirs are not omp 19.4.1\'s', async (t) => {
   const keys = ['HOME', 'OMP_PROFILE', 'PI_PROFILE', 'PI_CODING_AGENT_DIR', 'PI_CONFIG_DIR', 'CLAUDE_CONFIG_DIR'];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   t.after(() => { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } });
@@ -919,11 +929,10 @@ test('omp\'s APPEND_SYSTEM.md is discovered as omp does: project bases, the acti
   assert.equal(await guidance([work, dflt], { OMP_PROFILE: '', PI_PROFILE: 'work' }), `from ${dflt}`);
   // Default profile: PI_CODING_AGENT_DIR relocates the agent dir.
   assert.equal(await guidance(['elsewhere/APPEND_SYSTEM.md', dflt], { PI_CODING_AGENT_DIR: '$HOME/elsewhere' }), 'from elsewhere/APPEND_SYSTEM.md');
-  // Project bases other than .omp count and beat the user level; .omp beats .claude.
-  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md', dflt]), 'from wt:.claude/APPEND_SYSTEM.md');
-  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md', 'wt:.omp/APPEND_SYSTEM.md']), 'from wt:.omp/APPEND_SYSTEM.md');
-  // CLAUDE_CONFIG_DIR opts Claude's user base in.
-  assert.equal(await guidance(['claude/APPEND_SYSTEM.md'], { CLAUDE_CONFIG_DIR: '$HOME/claude' }), 'from claude/APPEND_SYSTEM.md');
+  // The project .omp beats the user level.
+  assert.equal(await guidance(['wt:.omp/APPEND_SYSTEM.md', dflt]), 'from wt:.omp/APPEND_SYSTEM.md');
+  // omp 19.4.1 ignores .claude/.codex/.gemini and CLAUDE_CONFIG_DIR: none of them is injected.
+  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md', 'wt:.codex/APPEND_SYSTEM.md', 'claude/APPEND_SYSTEM.md'], { CLAUDE_CONFIG_DIR: '$HOME/claude' }), 'Read skill://impeccable before you start; follow it.');
 });
 
 test('an extension directory whose only index is unreadable fails the node', async (t) => {

@@ -61,12 +61,14 @@ export function costGate<N extends string>(i: StepInput, node: N): { kind: 'open
 const MAX_APPEND = 64 * 1024;
 const CUT_NOTE = '\n\n[append text truncated at 64 KiB]';
 
-/** `text` cut to MAX_APPEND bytes including a closing note; unchanged if it fits. A multi-byte character split by the cut is dropped. */
-export function capAppend(text: string): string {
+/** `text` cut to `max` bytes including a closing note; unchanged if it fits, empty if not even the note fits. A multi-byte character split by the cut is dropped. */
+function cutTo(text: string, max: number, note: string): string {
   const b = Buffer.from(text);
-  if (b.length <= MAX_APPEND) return text;
-  return b.subarray(0, MAX_APPEND - Buffer.byteLength(CUT_NOTE)).toString().replace(/\uFFFD$/, '') + CUT_NOTE;
+  if (b.length <= max) return text;
+  const keep = max - Buffer.byteLength(note);
+  return keep > 0 ? b.subarray(0, keep).toString().replace(/\uFFFD$/, '') + note : '';
 }
+export const capAppend = (text: string) => cutTo(text, MAX_APPEND, CUT_NOTE);
 
 /** The first `max` bytes of a regular file as text (anything else throws). A cut inside a multi-byte character yields U+FFFD at the very end, which `capAppend` then drops with the rest of the overflow. */
 async function readHead(path: string, max: number): Promise<string> {
@@ -107,7 +109,7 @@ const isRegular = (p: string) => { try { return statSync(p).isFile(); } catch { 
 const indexOf = (dir: string) => ['index.ts', 'index.js'].map((n) => join(dir, n)).find(isRegular);
 const hasIndex = (dir: string) => { const index = indexOf(dir); return index !== undefined && readable(index); };
 
-/** omp 19.1 `findConfigFile('APPEND_SYSTEM.md')`, which `--append-system-prompt` replaces: the first that exists among the session cwd's `.omp`, `.claude`, `.codex`, `.gemini`, then the user agent dir (a named profile, `OMP_PROFILE` else `PI_PROFILE`, uses `<config root>/profiles/<name>/agent`; the default profile honours `PI_CODING_AGENT_DIR` unless it is `PI_PROFILE`'s own agent dir; `PI_CONFIG_DIR` renames `.omp`), then `$CLAUDE_CONFIG_DIR` (which opts Claude's user base in). Foreign user bases enabled through omp's `enabledProviders` setting are not consulted. */
+/** The APPEND_SYSTEM.md omp 19.4.1 loads, which `--append-system-prompt` replaces: the session cwd's `.omp/APPEND_SYSTEM.md`, else the user agent dir's (a named profile, `OMP_PROFILE` else `PI_PROFILE`, uses `<config root>/profiles/<name>/agent`; the default profile honours `PI_CODING_AGENT_DIR` unless it is `PI_PROFILE`'s own agent dir; `PI_CONFIG_DIR` renames the config root). omp 19.4.1 does not look in `.claude`, `.codex`, `.gemini` or `$CLAUDE_CONFIG_DIR`; 19.1's provider-based discovery of those is not mirrored. */
 function ompAppendFile(cwd: string): string | undefined {
   const env = process.env;
   const profileOf = (raw: string | undefined) => {
@@ -123,9 +125,7 @@ function ompAppendFile(cwd: string): string | undefined {
   const agent = profile ? agentOf(profile)
     : override && !(piProfile && override === agentOf(piProfile)) ? resolve(override)
     : join(root, 'agent');
-  const claude = env.CLAUDE_CONFIG_DIR?.trim();
-  const bases = [...['.omp', '.claude', '.codex', '.gemini'].map((d) => join(cwd, d)), agent, ...(claude ? [resolve(claude)] : [])];
-  return bases.map((d) => join(d, 'APPEND_SYSTEM.md')).find(existsSync);
+  return [join(cwd, '.omp'), agent].map((d) => join(d, 'APPEND_SYSTEM.md')).find(existsSync);
 }
 /** What omp can load from a declared entry path: a file, or a directory with index.ts/index.js (a directory without one resolves to nothing). */
 function loadable(p: string): boolean {
@@ -268,11 +268,6 @@ export function runKit(ctx: ChangeContext) {
         parts.push(q);
         used += Buffer.byteLength(q) + 1;
       };
-      // An explicit append makes omp skip its own APPEND_SYSTEM.md discovery (`ompAppendFile`), so that file leads the text. It is dropped again if nothing else is appended, leaving omp's discovery in charge.
-      const omp = ompAppendFile(cwd);
-      const base = omp && isRegular(omp) && readable(omp) ? await readHead(omp, MAX_APPEND + 1) : '';
-      if (base.trim() !== '') add(base);
-      const inherited = parts.length;
       for (const s of r.skills) add(`Read skill://${s} before you start; follow it.`);
       /** Appends a file under a heading, reading no more than the remaining prompt budget (+1 byte, so overflow shows). Every file is still opened and read at least a byte, so a bad path past the cutoff fails too. */
       const file = async (heading: string, path: string, optional = false) => {
@@ -286,6 +281,15 @@ export function runKit(ctx: ChangeContext) {
       };
       for (const a of r.append) await file(a.profile, abs(a.path));
       await file('Personal learnings', join(paths.root, '.factory', 'learnings.local.md'), true);
+      // An explicit append makes omp skip its own APPEND_SYSTEM.md discovery (`ompAppendFile`), so that file leads the text, in whatever room the profile and learnings text above leave (it is the first thing cut, never them). With nothing appended it is left to omp's discovery.
+      if (parts.length) {
+        const omp = ompAppendFile(cwd);
+        const room = MAX_APPEND - used - 1;
+        if (omp && room > 0 && isRegular(omp) && readable(omp)) {
+          const base = cutTo(await readHead(omp, room + 1), room, '\n\n[inherited append text truncated]');
+          if (base.trim() !== '') parts.unshift(base.endsWith('\n') ? base : `${base}\n`);
+        }
+      }
       halt(); // a stop during the file reads must not persist state or spawn omp past the kill sweep
       const names = r.profiles.map((p) => p.name);
       // Recorded on the node row (the activity line below is transient SSE).
@@ -293,7 +297,7 @@ export function runKit(ctx: ChangeContext) {
       if (names.length) bus.publishActivity({ run_id: runId, node, text: `profiles: ${names.join(', ')}`, at: now() });
       const o = await ctx.runSession(prompt, {
         cwd, model, sessionDir: paths.sessionsDir, extensions,
-        ...(parts.length > inherited && { appendSystemPrompt: capAppend(parts.join('\n')) }),
+        ...(parts.length && { appendSystemPrompt: capAppend(parts.join('\n')) }),
         timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
         onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
       });
