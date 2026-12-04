@@ -857,6 +857,20 @@ test('inherited APPEND_SYSTEM.md only takes the room profile and learnings text 
   assert.match(text, /^g+\n\n\[inherited append text truncated\]\n\nRead skill:\/\/impeccable before you start; follow it\.\n\n## ui\n\nBe a picky UI reviewer\.\n\n## Personal learnings\n\nPrefer small diffs\.\n$/);
 });
 
+test('an inherited APPEND_SYSTEM.md that finds no room is dropped with a closing notice, not silently', async (t) => {
+  const f = profiled(t, true);
+  mkdirSync(join(f.wt.path, '.omp'), { recursive: true });
+  writeFileSync(join(f.wt.path, '.omp', 'APPEND_SYSTEM.md'), 'Project guidance. '.repeat(20));
+  // Learnings fill the cap to within a few bytes: the profile text fits in 64 KiB, but leaves no room for the inherited text or its notice, so the notice's room is held back (the profile text is cut for it, with its own note).
+  writeFileSync(join(f.root, '.factory', 'learnings.local.md'), 'l'.repeat(64 * 1024 - 120));
+  await runChange(f.ctx);
+  const text = f.appended('build');
+  assert.ok(Buffer.byteLength(text) <= 64 * 1024);
+  assert.ok(!text.includes('Project guidance'));
+  assert.match(text, /^\[inherited append text truncated\]\n\nRead skill:\/\/impeccable/);
+  assert.match(text, /## Personal learnings\n\nl+\n\n\[append text truncated at 64 KiB\]$/);
+});
+
 test('an extension named twice (relative and a non-normalized absolute alias) is passed once; persona and learnings text is not trimmed', async (t) => {
   const f = profiled(t, false);
   writeFileSync(join(f.root, '.factory', 'personas', 'ui.md'), '    indented();\n');
@@ -900,7 +914,7 @@ test('omp\'s own APPEND_SYSTEM.md leads the append when profiles add text, and i
   assert.ok(!g.argv('build').includes('--append-system-prompt'));
 });
 
-test('omp\'s APPEND_SYSTEM.md is discovered as omp does: the project .omp, the active profile\'s agent dir, PI_CODING_AGENT_DIR; foreign provider dirs are not omp 19.4.1\'s', async (t) => {
+test('omp\'s APPEND_SYSTEM.md is discovered as omp does: the project .omp, the active profile\'s agent dir, PI_CODING_AGENT_DIR, and the omp 19.1 .claude/.codex/.gemini and CLAUDE_CONFIG_DIR locations', async (t) => {
   const keys = ['HOME', 'OMP_PROFILE', 'PI_PROFILE', 'PI_CODING_AGENT_DIR', 'PI_CONFIG_DIR', 'CLAUDE_CONFIG_DIR'];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   t.after(() => { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } });
@@ -931,8 +945,13 @@ test('omp\'s APPEND_SYSTEM.md is discovered as omp does: the project .omp, the a
   assert.equal(await guidance(['elsewhere/APPEND_SYSTEM.md', dflt], { PI_CODING_AGENT_DIR: '$HOME/elsewhere' }), 'from elsewhere/APPEND_SYSTEM.md');
   // The project .omp beats the user level.
   assert.equal(await guidance(['wt:.omp/APPEND_SYSTEM.md', dflt]), 'from wt:.omp/APPEND_SYSTEM.md');
-  // omp 19.4.1 ignores .claude/.codex/.gemini and CLAUDE_CONFIG_DIR: none of them is injected.
-  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md', 'wt:.codex/APPEND_SYSTEM.md', 'claude/APPEND_SYSTEM.md'], { CLAUDE_CONFIG_DIR: '$HOME/claude' }), 'Read skill://impeccable before you start; follow it.');
+  // omp 19.1 (the documented baseline) also reads .claude/.codex/.gemini in the cwd and CLAUDE_CONFIG_DIR: a skill-only profile must not hide them.
+  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md']), 'from wt:.claude/APPEND_SYSTEM.md');
+  assert.equal(await guidance(['wt:.gemini/APPEND_SYSTEM.md', 'wt:.codex/APPEND_SYSTEM.md']), 'from wt:.codex/APPEND_SYSTEM.md');
+  assert.equal(await guidance(['claude/APPEND_SYSTEM.md', dflt], { CLAUDE_CONFIG_DIR: '$HOME/claude' }), `from ${dflt}`);
+  assert.equal(await guidance(['claude/APPEND_SYSTEM.md'], { CLAUDE_CONFIG_DIR: '$HOME/claude' }), 'from claude/APPEND_SYSTEM.md');
+  // Without CLAUDE_CONFIG_DIR a user-level Claude dir is not omp's: nothing is injected.
+  assert.equal(await guidance(['.claude/APPEND_SYSTEM.md']), 'Read skill://impeccable before you start; follow it.');
 });
 
 test('an extension directory whose only index is unreadable fails the node', async (t) => {

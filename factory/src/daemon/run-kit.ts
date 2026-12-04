@@ -60,13 +60,16 @@ export function costGate<N extends string>(i: StepInput, node: N): { kind: 'open
 
 const MAX_APPEND = 64 * 1024;
 const CUT_NOTE = '\n\n[append text truncated at 64 KiB]';
+const INHERITED_NOTE = '\n\n[inherited append text truncated]';
+/** Kept free for `INHERITED_NOTE` and the two newlines after the inherited text, whenever an inherited APPEND_SYSTEM.md may need to be cut. */
+const INHERITED_RESERVE = Buffer.byteLength(INHERITED_NOTE) + 2;
 
 /** `text` cut to `max` bytes including a closing note; unchanged if it fits, empty if not even the note fits. A multi-byte character split by the cut is dropped. */
 function cutTo(text: string, max: number, note: string): string {
   const b = Buffer.from(text);
   if (b.length <= max) return text;
   const keep = max - Buffer.byteLength(note);
-  return keep > 0 ? b.subarray(0, keep).toString().replace(/\uFFFD$/, '') + note : '';
+  return keep >= 0 ? b.subarray(0, keep).toString().replace(/\uFFFD$/, '') + note : '';
 }
 export const capAppend = (text: string) => cutTo(text, MAX_APPEND, CUT_NOTE);
 
@@ -109,7 +112,7 @@ const isRegular = (p: string) => { try { return statSync(p).isFile(); } catch { 
 const indexOf = (dir: string) => ['index.ts', 'index.js'].map((n) => join(dir, n)).find(isRegular);
 const hasIndex = (dir: string) => { const index = indexOf(dir); return index !== undefined && readable(index); };
 
-/** The APPEND_SYSTEM.md omp 19.4.1 loads, which `--append-system-prompt` replaces: the session cwd's `.omp/APPEND_SYSTEM.md`, else the user agent dir's (a named profile, `OMP_PROFILE` else `PI_PROFILE`, uses `<config root>/profiles/<name>/agent`; the default profile honours `PI_CODING_AGENT_DIR` unless it is `PI_PROFILE`'s own agent dir; `PI_CONFIG_DIR` renames the config root). omp 19.4.1 does not look in `.claude`, `.codex`, `.gemini` or `$CLAUDE_CONFIG_DIR`; 19.1's provider-based discovery of those is not mirrored. */
+/** omp 19.1 `findConfigFile('APPEND_SYSTEM.md')` (the documented baseline), which `--append-system-prompt` replaces: the first that exists among the session cwd's `.omp`, `.claude`, `.codex`, `.gemini`, then the user agent dir (a named profile, `OMP_PROFILE` else `PI_PROFILE`, uses `<config root>/profiles/<name>/agent`; the default profile honours `PI_CODING_AGENT_DIR` unless it is `PI_PROFILE`'s own agent dir; `PI_CONFIG_DIR` renames `.omp`), then `$CLAUDE_CONFIG_DIR` (which opts Claude's user base in). Foreign user bases enabled through omp's `enabledProviders` setting are not consulted. Newer omp looks in fewer places; carrying over a file it would ignore is the safe side of that difference. */
 function ompAppendFile(cwd: string): string | undefined {
   const env = process.env;
   const profileOf = (raw: string | undefined) => {
@@ -125,7 +128,9 @@ function ompAppendFile(cwd: string): string | undefined {
   const agent = profile ? agentOf(profile)
     : override && !(piProfile && override === agentOf(piProfile)) ? resolve(override)
     : join(root, 'agent');
-  return [join(cwd, '.omp'), agent].map((d) => join(d, 'APPEND_SYSTEM.md')).find(existsSync);
+  const claude = env.CLAUDE_CONFIG_DIR?.trim();
+  const bases = [...['.omp', '.claude', '.codex', '.gemini'].map((d) => join(cwd, d)), agent, ...(claude ? [resolve(claude)] : [])];
+  return bases.map((d) => join(d, 'APPEND_SYSTEM.md')).find(existsSync);
 }
 /** What omp can load from a declared entry path: a file, or a directory with index.ts/index.js (a directory without one resolves to nothing). */
 function loadable(p: string): boolean {
@@ -261,6 +266,10 @@ export function runKit(ctx: ChangeContext) {
       });
       // File contents are appended verbatim (leading indentation can be Markdown); separators go outside them.
       // `used` is the exact byte count of the final text so far plus the joining "\n" before the next part, so a read that overflows is always seen as an overflow by `capAppend`.
+      // An inherited APPEND_SYSTEM.md (see below) must always be able to say it was cut, so its note's room is held back from the profile text.
+      const omp = ompAppendFile(cwd);
+      const inherited = omp !== undefined && isRegular(omp) && readable(omp);
+      const limit = MAX_APPEND - (inherited ? INHERITED_RESERVE : 0);
       const parts: string[] = [];
       let used = 0;
       const add = (p: string) => {
@@ -273,7 +282,7 @@ export function runKit(ctx: ChangeContext) {
       const file = async (heading: string, path: string, optional = false) => {
         const head = `## ${heading}\n\n`;
         let body: string;
-        try { body = await readHead(path, Math.max(1, MAX_APPEND - used - Buffer.byteLength(head) + 1)); } catch (e) {
+        try { body = await readHead(path, Math.max(1, limit - used - Buffer.byteLength(head) + 1)); } catch (e) {
           if (optional && (e as NodeJS.ErrnoException).code === 'ENOENT') return;
           throw e;
         }
@@ -281,13 +290,18 @@ export function runKit(ctx: ChangeContext) {
       };
       for (const a of r.append) await file(a.profile, abs(a.path));
       await file('Personal learnings', join(paths.root, '.factory', 'learnings.local.md'), true);
-      // An explicit append makes omp skip its own APPEND_SYSTEM.md discovery (`ompAppendFile`), so that file leads the text, in whatever room the profile and learnings text above leave (it is the first thing cut, never them). With nothing appended it is left to omp's discovery.
+      // An explicit append makes omp skip its own APPEND_SYSTEM.md discovery (`ompAppendFile`), so that file leads the text, in whatever room the profile and learnings text leave (it is the first thing cut, never them). If it does not fit, it is cut and says so, however little room is left. With nothing appended it is left to omp's discovery.
+      let text = parts.join('\n');
       if (parts.length) {
-        const omp = ompAppendFile(cwd);
-        const room = MAX_APPEND - used - 1;
-        if (omp && room > 0 && isRegular(omp) && readable(omp)) {
-          const base = cutTo(await readHead(omp, room + 1), room, '\n\n[inherited append text truncated]');
-          if (base.trim() !== '') parts.unshift(base.endsWith('\n') ? base : `${base}\n`);
+        text = cutTo(text, limit, CUT_NOTE);
+        const room = MAX_APPEND - Buffer.byteLength(text) - 2; // the inherited text, its newline and the join
+        if (inherited && room >= 0) {
+          const head = await readHead(omp, room + 1);
+          if (head.trim() !== '') {
+            let base = cutTo(head, room, INHERITED_NOTE);
+            if (base.startsWith(INHERITED_NOTE)) base = base.trimStart(); // nothing of the file fit: the notice stands alone
+            text = `${base.endsWith('\n') ? base : `${base}\n`}\n${text}`;
+          }
         }
       }
       halt(); // a stop during the file reads must not persist state or spawn omp past the kill sweep
@@ -297,7 +311,7 @@ export function runKit(ctx: ChangeContext) {
       if (names.length) bus.publishActivity({ run_id: runId, node, text: `profiles: ${names.join(', ')}`, at: now() });
       const o = await ctx.runSession(prompt, {
         cwd, model, sessionDir: paths.sessionsDir, extensions,
-        ...(parts.length && { appendSystemPrompt: capAppend(parts.join('\n')) }),
+        ...(parts.length && { appendSystemPrompt: capAppend(text) }),
         timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
         onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
       });
