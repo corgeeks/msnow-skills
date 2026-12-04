@@ -6,11 +6,11 @@ import { join } from 'node:path';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
 import { createStore } from './store.ts';
-import { runSession, type SessionOptions } from './omp.ts';
+import { runSession, type ProviderSettings, type SessionOptions } from './omp.ts';
 import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
 import { cutDiff, INTERRUPTED, nextStep, RESTART_HINT, REVERTED, runChange, type ChangeContext } from './template-change.ts';
-import { capAppend, costGateSpend, type StepInput } from './run-kit.ts';
+import { costGateSpend, type StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { testText } from './retro.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
@@ -847,28 +847,33 @@ test('newline-terminated files ahead of an oversized persona still get the trunc
   assert.match(f.appended('build'), /\[append text truncated at 64 KiB\]$/);
 });
 
-test('inherited APPEND_SYSTEM.md only takes the room profile and learnings text leave; they are never cut for it', async (t) => {
+test('an inherited APPEND_SYSTEM.md that overflows is the only thing cut: profile and learnings text stay whole and the prompt ends with the note', async (t) => {
   const f = profiled(t, true);
   mkdirSync(join(f.wt.path, '.omp'), { recursive: true });
   writeFileSync(join(f.wt.path, '.omp', 'APPEND_SYSTEM.md'), 'g'.repeat(64 * 1024));
   await runChange(f.ctx);
   const text = f.appended('build');
   assert.ok(Buffer.byteLength(text) <= 64 * 1024);
-  assert.match(text, /^g+\n\n\[inherited append text truncated\]\n\nRead skill:\/\/impeccable before you start; follow it\.\n\n## ui\n\nBe a picky UI reviewer\.\n\n## Personal learnings\n\nPrefer small diffs\.\n$/);
+  assert.match(text, /^g+\n\nRead skill:\/\/impeccable before you start; follow it\.\n\n## ui\n\nBe a picky UI reviewer\.\n\n## Personal learnings\n\nPrefer small diffs\.\n\n\n\[append text truncated at 64 KiB\]$/);
 });
 
-test('an inherited APPEND_SYSTEM.md that finds no room is dropped with a closing notice, not silently', async (t) => {
-  const f = profiled(t, true);
-  mkdirSync(join(f.wt.path, '.omp'), { recursive: true });
-  writeFileSync(join(f.wt.path, '.omp', 'APPEND_SYSTEM.md'), 'Project guidance. '.repeat(20));
-  // Learnings fill the cap to within a few bytes: the profile text fits in 64 KiB, but leaves no room for the inherited text or its notice, so the notice's room is held back (the profile text is cut for it, with its own note).
-  writeFileSync(join(f.root, '.factory', 'learnings.local.md'), 'l'.repeat(64 * 1024 - 120));
-  await runChange(f.ctx);
-  const text = f.appended('build');
-  assert.ok(Buffer.byteLength(text) <= 64 * 1024);
-  assert.ok(!text.includes('Project guidance'));
-  assert.match(text, /^\[inherited append text truncated\]\n\nRead skill:\/\/impeccable/);
-  assert.match(text, /## Personal learnings\n\nl+\n\n\[append text truncated at 64 KiB\]$/);
+test('the 64 KiB cap cuts only what does not fit: profile text of 65,520 bytes plus a tiny inherited file is sent whole; a larger inherited file drops out with the note at the end', async (t) => {
+  const run = async (inherited: string) => {
+    const f = profiled(t, false);
+    f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'p', match: {}, append: ['.factory/personas/ui.md'] }] };
+    writeFileSync(join(f.root, '.factory', 'personas', 'ui.md'), `${'y'.repeat(65_520 - '## p\n\n'.length - 1)}\n`);
+    mkdirSync(join(f.wt.path, '.omp'), { recursive: true });
+    writeFileSync(join(f.wt.path, '.omp', 'APPEND_SYSTEM.md'), inherited);
+    await runChange(f.ctx);
+    return f.appended('build');
+  };
+  const fits = await run('x\n');
+  assert.equal(Buffer.byteLength(fits), 2 + 1 + 65_520);
+  assert.ok(fits.startsWith('x\n\n## p\n\n') && !fits.includes('truncated'));
+
+  const over = await run('x'.repeat(100));
+  assert.ok(Buffer.byteLength(over) <= 64 * 1024);
+  assert.ok(over.startsWith('## p\n\n') && over.endsWith('[append text truncated at 64 KiB]'));
 });
 
 test('an extension named twice (relative and a non-normalized absolute alias) is passed once; persona and learnings text is not trimmed', async (t) => {
@@ -919,8 +924,9 @@ test('omp\'s APPEND_SYSTEM.md is discovered as omp does: the project .omp, the a
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   t.after(() => { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } });
   /** The first line of the build append when `files` (relative to HOME, or to the worktree if prefixed `wt:`) hold guidance named after their path. */
-  const guidance = async (files: string[], env: Record<string, string> = {}) => {
+  const guidance = async (files: string[], env: Record<string, string> = {}, providers: ProviderSettings = { enabled: [], disabled: [] }) => {
     const f = profiled(t, true);
+    f.ctx.providerSettings = async () => providers;
     const home = join(f.dir, 'home');
     for (const k of keys) delete process.env[k];
     process.env.HOME = home;
@@ -952,39 +958,15 @@ test('omp\'s APPEND_SYSTEM.md is discovered as omp does: the project .omp, the a
   assert.equal(await guidance(['claude/APPEND_SYSTEM.md'], { CLAUDE_CONFIG_DIR: '$HOME/claude' }), 'from claude/APPEND_SYSTEM.md');
   // Without CLAUDE_CONFIG_DIR a user-level Claude dir is not omp's: nothing is injected.
   assert.equal(await guidance(['.claude/APPEND_SYSTEM.md']), 'Read skill://impeccable before you start; follow it.');
-});
-
-test('an extension directory whose only index is unreadable fails the node', async (t) => {
-  const f = profiled(t, false);
-  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['pack'] }] };
-  mkdirSync(join(f.root, 'pack'));
-  writeFileSync(join(f.root, 'pack', 'index.ts'), '');
-  chmodSync(join(f.root, 'pack', 'index.ts'), 0o000);
-  try { readFileSync(join(f.root, 'pack', 'index.ts')); t.skip('running as a user that can read mode 000 files'); return; } catch { /* unreadable, as intended */ }
-  await runChange(f.ctx);
-  assert.equal(f.row('review', 1)?.status, 'failed');
-  assert.match(f.row('review', 1)!.output!, /directory has no extension entry/);
-});
-
-test('an unreadable index.ts fails preflight even beside a readable index.js: omp loads only the first index that stats as a file', async (t) => {
-  const f = profiled(t, false);
-  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['pack'] }] };
-  mkdirSync(join(f.root, 'pack'));
-  writeFileSync(join(f.root, 'pack', 'index.ts'), '');
-  writeFileSync(join(f.root, 'pack', 'index.js'), '');
-  chmodSync(join(f.root, 'pack', 'index.ts'), 0o000);
-  try { readFileSync(join(f.root, 'pack', 'index.ts')); t.skip('running as a user that can read mode 000 files'); return; } catch { /* unreadable, as intended */ }
-  await runChange(f.ctx);
-  assert.equal(f.row('review', 1)?.status, 'failed');
-  assert.match(f.row('review', 1)!.output!, /directory has no extension entry/);
-
-  // A directory named index.ts is not a file, so omp moves on to index.js.
-  const g = profiled(t, false);
-  g.ctx.config = { ...g.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['pack'] }] };
-  mkdirSync(join(g.root, 'pack', 'index.ts'), { recursive: true });
-  writeFileSync(join(g.root, 'pack', 'index.js'), '');
-  await runChange(g.ctx);
-  assert.equal(g.row('review', 1)?.status, 'completed');
+  // omp's effective provider switches decide which foreign bases count: enabledProviders opts a user base in, disabledProviders removes a provider everywhere.
+  const skillOnly = 'Read skill://impeccable before you start; follow it.';
+  assert.equal(await guidance(['.codex/APPEND_SYSTEM.md'], {}, { enabled: ['codex'], disabled: [] }), 'from .codex/APPEND_SYSTEM.md');
+  assert.equal(await guidance(['.codex/APPEND_SYSTEM.md'], {}, { enabled: ['claude'], disabled: [] }), skillOnly);
+  assert.equal(await guidance(['.codex/APPEND_SYSTEM.md'], {}, { enabled: ['codex'], disabled: ['codex'] }), skillOnly);
+  assert.equal(await guidance(['.claude/APPEND_SYSTEM.md'], {}, { enabled: ['claude'], disabled: [] }), 'from .claude/APPEND_SYSTEM.md');
+  assert.equal(await guidance(['claude/APPEND_SYSTEM.md'], { CLAUDE_CONFIG_DIR: '$HOME/claude' }, { enabled: [], disabled: ['claude'] }), skillOnly);
+  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md'], {}, { enabled: [], disabled: ['claude'] }), skillOnly);
+  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md', 'wt:.codex/APPEND_SYSTEM.md'], {}, { enabled: [], disabled: ['claude'] }), 'from wt:.codex/APPEND_SYSTEM.md');
 });
 
 test('an empty path, or an append file that is a named pipe, fails the node instead of hanging', async (t) => {
@@ -1015,93 +997,31 @@ test('an unreadable extension fails the review node instead of becoming a change
   assert.equal(f.store.getRun(f.runId).status, 'failed');
 });
 
-test('an extension directory omp can load passes through; one with no entry fails the node', async (t) => {
+test('an extension directory is passed through whatever it holds, so a resource-only package reaches omp; a FIFO extension never does', async (t) => {
   const f = profiled(t, false);
-  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['ext.ts'] }] };
-  rmSync(join(f.root, 'ext.ts'));
-  mkdirSync(join(f.root, 'ext.ts'));
+  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['pack'] }] };
+  mkdirSync(join(f.root, 'pack', 'skills', 'review'), { recursive: true });
+  writeFileSync(join(f.root, 'pack', 'skills', 'review', 'SKILL.md'), '# review\n');
   await runChange(f.ctx);
-  assert.equal(f.row('review', 1)?.status, 'failed');
-  assert.match(f.row('review', 1)!.output!, /directory has no extension entry/);
-  assert.equal(f.store.getRun(f.runId).status, 'failed');
+  assert.equal(f.row('review', 1)?.status, 'completed');
+  const a = f.argv('review');
+  assert.equal(a[a.indexOf('-e') + 1], join(f.root, 'pack'));
 
   const g = profiled(t, false);
-  g.ctx.config = { ...g.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['pack'] }] };
-  mkdirSync(join(g.root, 'pack'));
-  writeFileSync(join(g.root, 'pack', 'index.ts'), '');
+  g.ctx.config = { ...g.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['ext.ts'] }] };
+  rmSync(join(g.root, 'ext.ts'));
+  execFileSync('mkfifo', [join(g.root, 'ext.ts')]);
   await runChange(g.ctx);
-  assert.equal(g.row('review', 1)?.status, 'completed');
-  const a = g.argv('review');
-  assert.equal(a[a.indexOf('-e') + 1], join(g.root, 'pack'));
+  assert.equal(g.row('review', 1)?.status, 'failed');
+  assert.match(g.row('review', 1)!.output!, /not a regular file or directory/);
 });
 
-test('extension directory preflight follows omp entry resolution: absolute manifest entries pass, a lone child with a missing entry fails, a manifest entry that is a directory needs an index, a FIFO manifest fails without blocking', async (t) => {
-  const pack = async (setup: (root: string) => void) => {
-    const f = profiled(t, false);
-    f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['pack'] }] };
-    mkdirSync(join(f.root, 'pack'));
-    setup(f.root);
-    await runChange(f.ctx);
-    return f;
-  };
-  const manifest = (root: string, sub: string, entries: string[]) => {
-    mkdirSync(join(root, 'pack', sub), { recursive: true });
-    writeFileSync(join(root, 'pack', sub, 'package.json'), JSON.stringify({ omp: { extensions: entries } }));
-  };
-
-  const abs = await pack((root) => manifest(root, '', [join(root, 'ext.ts')]));
-  assert.equal(abs.row('review', 1)?.status, 'completed');
-
-  const lone = await pack((root) => manifest(root, 'child', ['./missing.ts']));
-  assert.equal(lone.row('review', 1)?.status, 'failed');
-  assert.match(lone.row('review', 1)!.output!, /no extension entry/);
-
-  const ok = await pack((root) => { manifest(root, 'child', ['./a.ts']); writeFileSync(join(root, 'pack', 'child', 'a.ts'), ''); });
-  assert.equal(ok.row('review', 1)?.status, 'completed');
-
-  const emptyDir = await pack((root) => { manifest(root, '', ['./sub']); mkdirSync(join(root, 'pack', 'sub')); });
-  assert.equal(emptyDir.row('review', 1)?.status, 'failed');
-  assert.match(emptyDir.row('review', 1)!.output!, /no extension entry/);
-
-  const indexed = await pack((root) => { manifest(root, '', ['./sub']); mkdirSync(join(root, 'pack', 'sub')); writeFileSync(join(root, 'pack', 'sub', 'index.js'), ''); });
-  assert.equal(indexed.row('review', 1)?.status, 'completed');
-
-  const fifo = await pack((root) => execFileSync('mkfifo', [join(root, 'pack', 'package.json')]));
-  assert.equal(fifo.row('review', 1)?.status, 'failed');
-  assert.match(fifo.row('review', 1)!.output!, /manifest is not a regular file/);
-
-  // omp scans every child: a valid entry does not excuse a later sibling whose manifest is a FIFO.
-  const sibling = await pack((root) => {
-    writeFileSync(join(root, 'pack', 'a.ts'), '');
-    mkdirSync(join(root, 'pack', 'z'));
-    execFileSync('mkfifo', [join(root, 'pack', 'z', 'package.json')]);
-  });
-  assert.equal(sibling.row('review', 1)?.status, 'failed');
-  assert.match(sibling.row('review', 1)!.output!, /manifest is not a regular file/);
-
-  // An index must be a file; manifest entries must be strings.
-  const dirIndex = await pack((root) => mkdirSync(join(root, 'pack', 'index.ts')));
-  assert.equal(dirIndex.row('review', 1)?.status, 'failed');
-  assert.match(dirIndex.row('review', 1)!.output!, /no extension entry/);
-
-  const nonString = await pack((root) => manifest(root, '', [1 as unknown as string, null as unknown as string]));
-  assert.equal(nonString.row('review', 1)?.status, 'failed');
-  assert.match(nonString.row('review', 1)!.output!, /no extension entry/);
-
-  // A top-level extension path that is a FIFO never reaches omp.
-  const fifoExt = profiled(t, false);
-  fifoExt.ctx.config = { ...fifoExt.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['ext.ts'] }] };
-  rmSync(join(fifoExt.root, 'ext.ts'));
-  execFileSync('mkfifo', [join(fifoExt.root, 'ext.ts')]);
-  await runChange(fifoExt.ctx);
-  assert.equal(fifoExt.row('review', 1)?.status, 'failed');
-  assert.match(fifoExt.row('review', 1)!.output!, /not a regular file or directory/);
-});
-
-test('capAppend cuts to 64 KiB with a closing note and leaves multi-byte characters whole', () => {
-  assert.equal(capAppend('short'), 'short');
-  const cut = capAppend('é'.repeat(40_000));
-  assert.ok(Buffer.byteLength(cut) <= 64 * 1024);
-  assert.match(cut, /\[append text truncated at 64 KiB\]$/);
-  assert.ok(!cut.includes('\uFFFD'));
+test('a multi-byte persona is cut on a character boundary and the prompt ends with the truncation note', async (t) => {
+  const f = profiled(t, false);
+  writeFileSync(join(f.root, '.factory', 'personas', 'ui.md'), 'é'.repeat(40_000));
+  await runChange(f.ctx);
+  const text = f.appended('build');
+  assert.ok(Buffer.byteLength(text) <= 64 * 1024);
+  assert.match(text, /\[append text truncated at 64 KiB\]$/);
+  assert.ok(!text.includes('\uFFFD'));
 });

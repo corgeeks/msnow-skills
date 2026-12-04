@@ -8,7 +8,7 @@ import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInp
 import type { Store } from './store.ts';
 import type { Bus } from './bus.ts';
 import type { Forge } from './forge.ts';
-import type { runSession } from './omp.ts';
+import type { providerSettings, runSession } from './omp.ts';
 import type * as Worktrees from './worktrees.ts';
 import { isCostGate, type Config, type Gate, type NodeRun, type Run, type WorkItem } from '../shared/types.ts';
 
@@ -16,6 +16,7 @@ export interface ChangeContext {
   runId: number; stopped: () => boolean;
   store: Store; bus: Bus; config: Config; paths: { root: string; packageDir: string; sessionsDir: string; artifactsDir: string };
   runSession: typeof runSession;
+  providerSettings?: typeof providerSettings; // omp's provider switches, for locating the APPEND_SYSTEM.md an explicit append replaces; absent: none set
   worktrees: Pick<typeof Worktrees, 'commitAll' | 'commitsAhead' | 'headSha' | 'isClean' | 'resetHard' | 'removeWorktree'>;
   forge: Forge; committer: { flush(reason?: string): Promise<void> };
 }

@@ -1,4 +1,5 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
 
 export interface SessionOptions {
   cwd: string;                 // worktree path
@@ -20,6 +21,21 @@ export interface SessionOutcome {
   costUsd: number;             // get_session_stats.data.cost (0 if unavailable)
   sessionId: string | null;
   sessionFile: string | null;  // get_state.data.sessionFile
+}
+
+export interface ProviderSettings { enabled: string[]; disabled: string[] }
+/** omp's effective `enabledProviders` and `disabledProviders` for `cwd`, as `omp config get` resolves them (settings layers, path-scoped entries). A key the installed omp does not have, or a failing call, reads as an empty list. */
+export async function providerSettings(cwd: string, command = ['omp']): Promise<ProviderSettings> {
+  const [cmd, ...pre] = command;
+  const get = async (key: string): Promise<string[]> => {
+    try {
+      const { stdout } = await promisify(execFile)(cmd, [...pre, 'config', 'get', key, '--json'], { cwd, timeout: 10_000 });
+      const v = JSON.parse(stdout).value;
+      return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+    } catch { return []; }
+  };
+  const [enabled, disabled] = await Promise.all([get('enabledProviders'), get('disabledProviders')]);
+  return { enabled, disabled };
 }
 
 const live = new Set<number>();

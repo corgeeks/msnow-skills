@@ -1,11 +1,12 @@
 import { randomBytes } from 'node:crypto';
-import { accessSync, closeSync, existsSync, fstatSync, lstatSync, openSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ingest, symlinked } from './artifacts.ts';
 import { git } from './git.ts';
+import type { ProviderSettings } from './omp.ts';
 import { resolveProfiles } from './profiles.ts';
 import { computeRetro } from './retro.ts';
 import { ConflictError, type NodeRunPatch, type Store } from './store.ts';
@@ -60,20 +61,18 @@ export function costGate<N extends string>(i: StepInput, node: N): { kind: 'open
 
 const MAX_APPEND = 64 * 1024;
 const CUT_NOTE = '\n\n[append text truncated at 64 KiB]';
-const INHERITED_NOTE = '\n\n[inherited append text truncated]';
-/** Kept free for `INHERITED_NOTE` and the two newlines after the inherited text, whenever an inherited APPEND_SYSTEM.md may need to be cut. */
-const INHERITED_RESERVE = Buffer.byteLength(INHERITED_NOTE) + 2;
 
-/** `text` cut to `max` bytes including a closing note; unchanged if it fits, empty if not even the note fits. A multi-byte character split by the cut is dropped. */
+/** The first `n` bytes of `text`; a multi-byte character split by the cut is dropped. */
+const headBytes = (text: string, n: number) => Buffer.from(text).subarray(0, n).toString().replace(/\uFFFD$/, '');
+
+/** `text` cut to `max` bytes including a closing note; unchanged if it fits, empty if not even the note fits. */
 function cutTo(text: string, max: number, note: string): string {
-  const b = Buffer.from(text);
-  if (b.length <= max) return text;
+  if (Buffer.byteLength(text) <= max) return text;
   const keep = max - Buffer.byteLength(note);
-  return keep >= 0 ? b.subarray(0, keep).toString().replace(/\uFFFD$/, '') + note : '';
+  return keep >= 0 ? headBytes(text, keep) + note : '';
 }
-export const capAppend = (text: string) => cutTo(text, MAX_APPEND, CUT_NOTE);
 
-/** The first `max` bytes of a regular file as text (anything else throws). A cut inside a multi-byte character yields U+FFFD at the very end, which `capAppend` then drops with the rest of the overflow. */
+/** The first `max` bytes of a regular file as text (anything else throws). A cut inside a multi-byte character yields U+FFFD at the very end, which is dropped with the rest of the overflow when the text is cut. */
 async function readHead(path: string, max: number): Promise<string> {
   // Nonblocking: a named pipe without a writer must not hang the open before the session timeout exists.
   const fh = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -91,29 +90,12 @@ async function readHead(path: string, max: number): Promise<string> {
   } finally { await fh.close(); }
 }
 
-/** Entries an extension directory's package.json declares (`omp.extensions`, else legacy `pi.extensions`) as parsed, so `.length` tells whether the manifest is authoritative and only string entries can load; [] if none, absent or unparsable. A manifest that is not a regular file throws (`NOTREG`): it is opened nonblocking, so a named pipe can neither hang the daemon before the session timeout exists nor be read. */
-function declaredEntries(dir: string): unknown[] {
-  let fd: number;
-  try { fd = openSync(join(dir, 'package.json'), constants.O_RDONLY | constants.O_NONBLOCK); } catch { return []; }
-  try {
-    if (!fstatSync(fd).isFile()) throw Object.assign(new Error('manifest is not a regular file'), { code: 'NOTREG' });
-    const pkg = JSON.parse(readFileSync(fd, 'utf8'));
-    const e = (pkg.omp ?? pkg.pi)?.extensions;
-    return Array.isArray(e) ? e : [];
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'NOTREG') throw err;
-    return [];
-  } finally { closeSync(fd); }
-}
-// omp requires an index to be a file it can read; a directory named index.ts, or a mode 000 file, loads nothing.
+/** omp requires an inherited file to be a regular file it can read. */
 const readable = (p: string) => { try { accessSync(p, constants.R_OK); return true; } catch { return false; } };
 const isRegular = (p: string) => { try { return statSync(p).isFile(); } catch { return false; } };
-/** omp picks the first index.ts/index.js that stats as a regular file and loads only that one: an unreadable index.ts is not skipped for index.js. */
-const indexOf = (dir: string) => ['index.ts', 'index.js'].map((n) => join(dir, n)).find(isRegular);
-const hasIndex = (dir: string) => { const index = indexOf(dir); return index !== undefined && readable(index); };
 
-/** omp 19.1 `findConfigFile('APPEND_SYSTEM.md')` (the documented baseline), which `--append-system-prompt` replaces: the first that exists among the session cwd's `.omp`, `.claude`, `.codex`, `.gemini`, then the user agent dir (a named profile, `OMP_PROFILE` else `PI_PROFILE`, uses `<config root>/profiles/<name>/agent`; the default profile honours `PI_CODING_AGENT_DIR` unless it is `PI_PROFILE`'s own agent dir; `PI_CONFIG_DIR` renames `.omp`), then `$CLAUDE_CONFIG_DIR` (which opts Claude's user base in). Foreign user bases enabled through omp's `enabledProviders` setting are not consulted. Newer omp looks in fewer places; carrying over a file it would ignore is the safe side of that difference. */
-function ompAppendFile(cwd: string): string | undefined {
+/** omp 19.1 `findConfigFile('APPEND_SYSTEM.md')` (the documented baseline), which `--append-system-prompt` replaces: the first that exists among the session cwd's `.omp`, then `.claude`, `.codex`, `.gemini` (each unless omp's effective `disabledProviders` lists it), then the user agent dir (a named profile, `OMP_PROFILE` else `PI_PROFILE`, uses `<config root>/profiles/<name>/agent`; the default profile honours `PI_CODING_AGENT_DIR` unless it is `PI_PROFILE`'s own agent dir; `PI_CONFIG_DIR` renames `.omp`), then the user bases of `claude` (`$CLAUDE_CONFIG_DIR` if set, else `~/.claude`), `codex` (`~/.codex`) and `gemini` (`~/.gemini`): a base counts when its provider is not disabled and is opted in by omp's effective `enabledProviders` (Claude's also by `CLAUDE_CONFIG_DIR`). Newer omp looks in fewer places; carrying over a file it would ignore is the safe side of that difference. */
+function ompAppendFile(cwd: string, { enabled, disabled }: ProviderSettings): string | undefined {
   const env = process.env;
   const profileOf = (raw: string | undefined) => {
     const n = raw?.trim();
@@ -129,35 +111,14 @@ function ompAppendFile(cwd: string): string | undefined {
     : override && !(piProfile && override === agentOf(piProfile)) ? resolve(override)
     : join(root, 'agent');
   const claude = env.CLAUDE_CONFIG_DIR?.trim();
-  const bases = [...['.omp', '.claude', '.codex', '.gemini'].map((d) => join(cwd, d)), agent, ...(claude ? [resolve(claude)] : [])];
+  const foreign = ['claude', 'codex', 'gemini'].filter((id) => !disabled.includes(id));
+  const bases = [
+    join(cwd, '.omp'),
+    ...foreign.map((id) => join(cwd, `.${id}`)),
+    agent,
+    ...foreign.filter((id) => enabled.includes(id) || (id === 'claude' && claude)).map((id) => (id === 'claude' && claude ? resolve(claude) : join(homedir(), `.${id}`))),
+  ];
   return bases.map((d) => join(d, 'APPEND_SYSTEM.md')).find(existsSync);
-}
-/** What omp can load from a declared entry path: a file, or a directory with index.ts/index.js (a directory without one resolves to nothing). */
-function loadable(p: string): boolean {
-  try {
-    const st = statSync(p);
-    return st.isFile() ? readable(p) : st.isDirectory() && hasIndex(p);
-  } catch { return false; }
-}
-/** A directory's own entry: a non-empty manifest is authoritative (string entries resolve like `path.resolve(dir, e)`, so absolute ones stand; non-string entries load nothing; one existing entry suffices, even if the rest are missing); else index.ts/index.js. */
-function dirEntry(dir: string): boolean {
-  const declared = declaredEntries(dir);
-  return declared.length ? declared.some((e) => typeof e === 'string' && loadable(resolve(dir, e))) : hasIndex(dir);
-}
-
-/** Whether omp (19.x, extension-loading.md "If configured path is a directory") finds an extension in `dir`: its own entry, else a one-level scan for *.ts/*.js and subdirectories whose own entry (`dirEntry`) exists. The scan covers every child (no early exit) because omp reads every child manifest, so a non-regular one past a valid entry still throws. */
-function loadsExtension(dir: string): boolean {
-  if (dirEntry(dir)) return true;
-  if (declaredEntries(dir).length) return false; // authoritative manifest: no index/scan fallback even when every entry is missing
-  if (indexOf(dir)) return false; // a selected but unreadable index ends resolution: no scan fallback either
-  let found = false;
-  for (const name of readdirSync(dir)) {
-    const p = join(dir, name);
-    let st;
-    try { st = statSync(p); } catch { continue; }
-    if (st.isDirectory() ? dirEntry(p) : st.isFile() && /\.(ts|js)$/.test(name) && readable(p)) found = true;
-  }
-  return found;
 }
 
 export type RunKit = ReturnType<typeof runKit>;
@@ -250,26 +211,19 @@ export function runKit(ctx: ChangeContext) {
         return resolve(paths.root, p);
       }; // normalizes relative and absolute alike, so aliases of one file dedupe
       const extensions = [...new Set(r.extensions.map(abs))].map((e) => {
-        // Readable and loadable before omp spawns: omp swallows a load failure, which would end a review node as a `changes` verdict instead of failing it.
+        // Present and readable before omp spawns: omp swallows a load failure, which would end a review node as a `changes` verdict instead of failing it. What a directory holds is omp's to judge: besides extension entries it may carry only resources (e.g. skills/), which omp's omp-plugins provider loads from `-e` roots.
         try {
           const st = statSync(e);
-          if (st.isDirectory()) {
-            accessSync(e, constants.R_OK | constants.X_OK);
-            if (!loadsExtension(e)) throw Object.assign(new Error('empty'), { code: 'NOENTRY' });
-          } else if (!st.isFile()) throw Object.assign(new Error('not a file'), { code: 'NOTFILE' });
-          else accessSync(e, constants.R_OK);
+          if (!st.isFile() && !st.isDirectory()) throw Object.assign(new Error('not a file'), { code: 'NOTFILE' });
+          accessSync(e, st.isDirectory() ? constants.R_OK | constants.X_OK : constants.R_OK);
         } catch (err) {
           const code = (err as NodeJS.ErrnoException).code;
-          throw new Error(`session profile extension ${code === 'ENOENT' ? 'not found' : code === 'NOENTRY' ? 'directory has no extension entry omp can load' : code === 'NOTREG' ? 'manifest is not a regular file' : code === 'NOTFILE' ? 'is not a regular file or directory' : 'not readable'}: ${e}`);
+          throw new Error(`session profile extension ${code === 'ENOENT' ? 'not found' : code === 'NOTFILE' ? 'is not a regular file or directory' : 'not readable'}: ${e}`);
         }
         return e;
       });
       // File contents are appended verbatim (leading indentation can be Markdown); separators go outside them.
-      // `used` is the exact byte count of the final text so far plus the joining "\n" before the next part, so a read that overflows is always seen as an overflow by `capAppend`.
-      // An inherited APPEND_SYSTEM.md (see below) must always be able to say it was cut, so its note's room is held back from the profile text.
-      const omp = ompAppendFile(cwd);
-      const inherited = omp !== undefined && isRegular(omp) && readable(omp);
-      const limit = MAX_APPEND - (inherited ? INHERITED_RESERVE : 0);
+      // `used` is the exact byte count of the final text so far plus the joining "\n" before the next part, so a read that overflows is always seen as an overflow.
       const parts: string[] = [];
       let used = 0;
       const add = (p: string) => {
@@ -282,7 +236,7 @@ export function runKit(ctx: ChangeContext) {
       const file = async (heading: string, path: string, optional = false) => {
         const head = `## ${heading}\n\n`;
         let body: string;
-        try { body = await readHead(path, Math.max(1, limit - used - Buffer.byteLength(head) + 1)); } catch (e) {
+        try { body = await readHead(path, Math.max(1, MAX_APPEND - used - Buffer.byteLength(head) + 1)); } catch (e) {
           if (optional && (e as NodeJS.ErrnoException).code === 'ENOENT') return;
           throw e;
         }
@@ -290,17 +244,22 @@ export function runKit(ctx: ChangeContext) {
       };
       for (const a of r.append) await file(a.profile, abs(a.path));
       await file('Personal learnings', join(paths.root, '.factory', 'learnings.local.md'), true);
-      // An explicit append makes omp skip its own APPEND_SYSTEM.md discovery (`ompAppendFile`), so that file leads the text, in whatever room the profile and learnings text leave (it is the first thing cut, never them). If it does not fit, it is cut and says so, however little room is left. With nothing appended it is left to omp's discovery.
-      let text = parts.join('\n');
+      // An explicit append makes omp skip its own APPEND_SYSTEM.md discovery (`ompAppendFile`), so that file leads the text when it fits with the profile text. Otherwise it alone is cut (the profile text stays whole) unless the profile text itself overflows; whenever anything was cut, the prompt ends with the truncation note. With nothing appended it is left to omp's discovery.
+      const profile = parts.join('\n');
+      let text = profile;
       if (parts.length) {
-        text = cutTo(text, limit, CUT_NOTE);
-        const room = MAX_APPEND - Buffer.byteLength(text) - 2; // the inherited text, its newline and the join
-        if (inherited && room >= 0) {
-          const head = await readHead(omp, room + 1);
+        const omp = Buffer.byteLength(profile) > MAX_APPEND ? undefined : ompAppendFile(cwd, await (ctx.providerSettings?.(cwd) ?? { enabled: [], disabled: [] }));
+        if (Buffer.byteLength(profile) > MAX_APPEND) text = cutTo(profile, MAX_APPEND, CUT_NOTE);
+        else if (omp !== undefined && isRegular(omp) && readable(omp)) {
+          const head = await readHead(omp, MAX_APPEND + 1);
           if (head.trim() !== '') {
-            let base = cutTo(head, room, INHERITED_NOTE);
-            if (base.startsWith(INHERITED_NOTE)) base = base.trimStart(); // nothing of the file fit: the notice stands alone
-            text = `${base.endsWith('\n') ? base : `${base}\n`}\n${text}`;
+            const lead = head.endsWith('\n') ? head : `${head}\n`;
+            if (Buffer.byteLength(lead) + 1 + Buffer.byteLength(profile) <= MAX_APPEND) text = `${lead}\n${profile}`;
+            else {
+              const keep = MAX_APPEND - Buffer.byteLength(profile + CUT_NOTE) - 2; // the lead's newline and the blank line after it
+              const cut = keep > 0 ? headBytes(head, keep) : '';
+              text = cut ? `${cut.endsWith('\n') ? cut : `${cut}\n`}\n${profile}${CUT_NOTE}` : cutTo(profile + CUT_NOTE, MAX_APPEND, CUT_NOTE);
+            }
           }
         }
       }
@@ -311,7 +270,7 @@ export function runKit(ctx: ChangeContext) {
       if (names.length) bus.publishActivity({ run_id: runId, node, text: `profiles: ${names.join(', ')}`, at: now() });
       const o = await ctx.runSession(prompt, {
         cwd, model, sessionDir: paths.sessionsDir, extensions,
-        ...(parts.length && { appendSystemPrompt: capAppend(text) }),
+        ...(parts.length && { appendSystemPrompt: text }),
         timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
         onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
       });

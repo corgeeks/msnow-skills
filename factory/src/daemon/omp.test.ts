@@ -7,7 +7,7 @@ import { beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createBus } from './bus.ts';
 import { openDb } from './db.ts';
-import { killAllSessions, runSession, type SessionOptions } from './omp.ts';
+import { killAllSessions, providerSettings, runSession, type SessionOptions } from './omp.ts';
 import { runKit } from './run-kit.ts';
 import { createStore } from './store.ts';
 import type { ChangeContext } from './template-change.ts';
@@ -184,4 +184,9 @@ test('killAllSessions: pending session resolves crashed', async () => {
   assert.equal(r.status, 'crashed');
   assert.match(r.error ?? '', /SIGTERM/);
   killAllSessions();
+});
+
+test('providerSettings reads omp config get; a key omp does not know reads as empty, non-strings are dropped', async () => {
+  const script = 'const k = process.argv[3]; if (k === "enabledProviders") console.log(JSON.stringify({ value: ["codex", 7] })); else process.exit(1);';
+  assert.deepEqual(await providerSettings(tmpdir(), [process.execPath, '-e', script]), { enabled: ['codex'], disabled: [] });
 });
