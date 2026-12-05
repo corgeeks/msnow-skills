@@ -857,6 +857,21 @@ test('an inherited APPEND_SYSTEM.md that overflows is the only thing cut: profil
   assert.match(text, /^g+\n\nRead skill:\/\/impeccable before you start; follow it\.\n\n## ui\n\nBe a picky UI reviewer\.\n\n## Personal learnings\n\nPrefer small diffs\.\n\n\n\[append text truncated at 64 KiB\]$/);
 });
 
+test('an inherited APPEND_SYSTEM.md whose first 64 KiB is blank still ends the prompt with the note; a blank file that fits adds nothing', async (t) => {
+  const run = async (inherited: string) => {
+    const f = profiled(t, true);
+    mkdirSync(join(f.wt.path, '.omp'), { recursive: true });
+    writeFileSync(join(f.wt.path, '.omp', 'APPEND_SYSTEM.md'), inherited);
+    await runChange(f.ctx);
+    return f.appended('build');
+  };
+  const over = await run(`${' '.repeat(64 * 1024 + 1)}\nGuidance past the cap.\n`);
+  assert.ok(Buffer.byteLength(over) <= 64 * 1024);
+  assert.ok(over.startsWith('Read skill://impeccable') && !over.includes('Guidance') && over.endsWith('[append text truncated at 64 KiB]'));
+  const blank = await run('  \n');
+  assert.ok(blank.startsWith('Read skill://impeccable') && !blank.includes('truncated'));
+});
+
 test('the 64 KiB cap cuts only what does not fit: profile text of 65,520 bytes plus a tiny inherited file is sent whole; a larger inherited file drops out with the note at the end', async (t) => {
   const run = async (inherited: string) => {
     const f = profiled(t, false);
@@ -926,7 +941,7 @@ test('omp\'s APPEND_SYSTEM.md is discovered as omp does: the project .omp, the a
   /** The first line of the build append when `files` (relative to HOME, or to the worktree if prefixed `wt:`) hold guidance named after their path. */
   const guidance = async (files: string[], env: Record<string, string> = {}, providers: ProviderSettings = { enabled: [], disabled: [] }) => {
     const f = profiled(t, true);
-    f.ctx.providerSettings = async () => providers;
+    f.ctx.providerSettings = async () => ({ ...providers, ...(providers.agentDir && { agentDir: providers.agentDir.replace('$HOME', join(f.dir, 'home')) }) });
     const home = join(f.dir, 'home');
     for (const k of keys) delete process.env[k];
     process.env.HOME = home;
@@ -949,6 +964,8 @@ test('omp\'s APPEND_SYSTEM.md is discovered as omp does: the project .omp, the a
   assert.equal(await guidance([work, dflt], { OMP_PROFILE: '', PI_PROFILE: 'work' }), `from ${dflt}`);
   // Default profile: PI_CODING_AGENT_DIR relocates the agent dir.
   assert.equal(await guidance(['elsewhere/APPEND_SYSTEM.md', dflt], { PI_CODING_AGENT_DIR: '$HOME/elsewhere' }), 'from elsewhere/APPEND_SYSTEM.md');
+  // omp's own answer (`omp config path`: its .env files can relocate the agent dir to somewhere the daemon's env does not show) wins over the reconstruction.
+  assert.equal(await guidance(['viaenv/APPEND_SYSTEM.md', dflt], {}, { enabled: [], disabled: [], agentDir: '$HOME/viaenv' }), 'from viaenv/APPEND_SYSTEM.md');
   // The project .omp beats the user level.
   assert.equal(await guidance(['wt:.omp/APPEND_SYSTEM.md', dflt]), 'from wt:.omp/APPEND_SYSTEM.md');
   // omp >= 19.3 (installed 19.4.1) only looks in the project .omp and the agent dir: a foreign file would be ignored, so it is not injected.

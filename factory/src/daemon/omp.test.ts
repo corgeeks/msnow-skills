@@ -187,8 +187,8 @@ test('killAllSessions: pending session resolves crashed', async () => {
 });
 
 test('providerSettings reads omp config get; a key omp does not know reads as empty, non-strings are dropped', async () => {
-  const script = (v: string) => `const k = process.argv[3]; if (process.argv[1] === "--version") console.log("omp/${v}"); else if (k === "enabledProviders") console.log(JSON.stringify({ value: ["codex", 7] })); else process.exit(1);`;
-  assert.deepEqual(await providerSettings(tmpdir(), [process.execPath, '-e', script('19.4.1'), '--']), { enabled: ['codex'], disabled: [], multiBase: false });
+  const script = (v: string) => `const k = process.argv[3]; if (process.argv[1] === "--version") console.log("omp/${v}"); else if (k === "enabledProviders") console.log(JSON.stringify({ value: ["codex", 7] })); else if (process.argv[2] === "path") console.log("/relocated/agent"); else process.exit(1);`;
+  assert.deepEqual(await providerSettings(tmpdir(), [process.execPath, '-e', script('19.4.1'), '--']), { enabled: ['codex'], disabled: [], multiBase: false, agentDir: '/relocated/agent' });
   // omp before 19.3 searches the foreign config bases too.
   assert.equal((await providerSettings(tmpdir(), [process.execPath, '-e', script('19.1.0'), '--'])).multiBase, true);
   assert.equal((await providerSettings(tmpdir(), [process.execPath, '-e', script('19.3.0'), '--'])).multiBase, false);

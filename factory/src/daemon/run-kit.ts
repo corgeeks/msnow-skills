@@ -95,7 +95,7 @@ const readable = (p: string) => { try { accessSync(p, constants.R_OK); return tr
 const isRegular = (p: string) => { try { return statSync(p).isFile(); } catch { return false; } };
 
 /** omp's `findConfigFile('APPEND_SYSTEM.md')`, which `--append-system-prompt` replaces. omp >= 19.3 (`multiBase` unset): the session cwd's `.omp`, then the user agent dir (below). omp < 19.3 (verified 19.1.0): the first that exists among the session cwd's `.omp`, then `.claude`, `.codex`, `.gemini` (always, the provider switches do not filter project bases), then the user agent dir (a named profile, `OMP_PROFILE` else `PI_PROFILE`, uses `<config root>/profiles/<name>/agent`; the default profile honours `PI_CODING_AGENT_DIR` unless it is `PI_PROFILE`'s own agent dir; `PI_CONFIG_DIR` renames `.omp`), then the user bases of `claude` (`$CLAUDE_CONFIG_DIR` if set, else `~/.claude`), `codex` (`~/.codex`) and `gemini` (`~/.gemini`): a base counts when its provider is not disabled and is opted in by omp's effective `enabledProviders` (Claude's also by `CLAUDE_CONFIG_DIR`). Newer omp looks in fewer places; carrying over a file it would ignore is the safe side of that difference. */
-function ompAppendFile(cwd: string, { enabled, disabled, multiBase }: ProviderSettings): string | undefined {
+function ompAppendFile(cwd: string, { enabled, disabled, multiBase, agentDir }: ProviderSettings): string | undefined {
   const env = process.env;
   const profileOf = (raw: string | undefined) => {
     const n = raw?.trim();
@@ -107,7 +107,9 @@ function ompAppendFile(cwd: string, { enabled, disabled, multiBase }: ProviderSe
   const profile = profileOf(env.OMP_PROFILE !== undefined ? env.OMP_PROFILE : env.PI_PROFILE);
   const piProfile = profileOf(env.PI_PROFILE);
   const override = env.PI_CODING_AGENT_DIR;
-  const agent = profile ? agentOf(profile)
+  // `agentDir` is omp's own answer (`omp config path`: profile, `.env` files and `PI_CODING_AGENT_DIR` applied); the env reconstruction below is for an omp that does not give one.
+  const agent = agentDir ? agentDir
+    : profile ? agentOf(profile)
     : override && !(piProfile && override === agentOf(piProfile)) ? resolve(override)
     : join(root, 'agent');
   const claude = env.CLAUDE_CONFIG_DIR?.trim();
@@ -253,13 +255,14 @@ export function runKit(ctx: ChangeContext) {
         if (Buffer.byteLength(profile) > MAX_APPEND) text = cutTo(profile, MAX_APPEND, CUT_NOTE);
         else if (omp !== undefined && isRegular(omp) && readable(omp)) {
           const head = await readHead(omp, MAX_APPEND + 1);
-          if (head.trim() !== '') {
+          // An overflow counts even when the bounded prefix is blank: what follows it is cut, so the note is owed.
+          if (head.trim() !== '' || Buffer.byteLength(head) > MAX_APPEND) {
             const lead = head.endsWith('\n') ? head : `${head}\n`;
             if (Buffer.byteLength(lead) + 1 + Buffer.byteLength(profile) <= MAX_APPEND) text = `${lead}\n${profile}`;
             else {
               const keep = MAX_APPEND - Buffer.byteLength(profile + CUT_NOTE) - 2; // the lead's newline and the blank line after it
               const cut = keep > 0 ? headBytes(head, keep) : '';
-              text = cut ? `${cut.endsWith('\n') ? cut : `${cut}\n`}\n${profile}${CUT_NOTE}` : cutTo(profile + CUT_NOTE, MAX_APPEND, CUT_NOTE);
+              text = cut.trim() ? `${cut.endsWith('\n') ? cut : `${cut}\n`}\n${profile}${CUT_NOTE}` : cutTo(profile + CUT_NOTE, MAX_APPEND, CUT_NOTE);
             }
           }
         }
