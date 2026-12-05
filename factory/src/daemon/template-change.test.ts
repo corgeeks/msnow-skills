@@ -919,7 +919,7 @@ test('omp\'s own APPEND_SYSTEM.md leads the append when profiles add text, and i
   assert.ok(!g.argv('build').includes('--append-system-prompt'));
 });
 
-test('omp\'s APPEND_SYSTEM.md is discovered as omp does: the project .omp, the active profile\'s agent dir, PI_CODING_AGENT_DIR, and the omp 19.1 .claude/.codex/.gemini and CLAUDE_CONFIG_DIR locations', async (t) => {
+test('omp\'s APPEND_SYSTEM.md is discovered as omp does: the project .omp, the active profile\'s agent dir, PI_CODING_AGENT_DIR, and the omp < 19.3 .claude/.codex/.gemini and CLAUDE_CONFIG_DIR locations', async (t) => {
   const keys = ['HOME', 'OMP_PROFILE', 'PI_PROFILE', 'PI_CODING_AGENT_DIR', 'PI_CONFIG_DIR', 'CLAUDE_CONFIG_DIR'];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   t.after(() => { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } });
@@ -951,22 +951,25 @@ test('omp\'s APPEND_SYSTEM.md is discovered as omp does: the project .omp, the a
   assert.equal(await guidance(['elsewhere/APPEND_SYSTEM.md', dflt], { PI_CODING_AGENT_DIR: '$HOME/elsewhere' }), 'from elsewhere/APPEND_SYSTEM.md');
   // The project .omp beats the user level.
   assert.equal(await guidance(['wt:.omp/APPEND_SYSTEM.md', dflt]), 'from wt:.omp/APPEND_SYSTEM.md');
-  // omp 19.1 (the documented baseline) also reads .claude/.codex/.gemini in the cwd and CLAUDE_CONFIG_DIR: a skill-only profile must not hide them.
-  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md']), 'from wt:.claude/APPEND_SYSTEM.md');
-  assert.equal(await guidance(['wt:.gemini/APPEND_SYSTEM.md', 'wt:.codex/APPEND_SYSTEM.md']), 'from wt:.codex/APPEND_SYSTEM.md');
-  assert.equal(await guidance(['claude/APPEND_SYSTEM.md', dflt], { CLAUDE_CONFIG_DIR: '$HOME/claude' }), `from ${dflt}`);
-  assert.equal(await guidance(['claude/APPEND_SYSTEM.md'], { CLAUDE_CONFIG_DIR: '$HOME/claude' }), 'from claude/APPEND_SYSTEM.md');
-  // Without CLAUDE_CONFIG_DIR a user-level Claude dir is not omp's: nothing is injected.
-  assert.equal(await guidance(['.claude/APPEND_SYSTEM.md']), 'Read skill://impeccable before you start; follow it.');
-  // omp's effective provider switches decide which foreign bases count: enabledProviders opts a user base in, disabledProviders removes a provider everywhere.
+  // omp >= 19.3 (installed 19.4.1) only looks in the project .omp and the agent dir: a foreign file would be ignored, so it is not injected.
   const skillOnly = 'Read skill://impeccable before you start; follow it.';
-  assert.equal(await guidance(['.codex/APPEND_SYSTEM.md'], {}, { enabled: ['codex'], disabled: [] }), 'from .codex/APPEND_SYSTEM.md');
-  assert.equal(await guidance(['.codex/APPEND_SYSTEM.md'], {}, { enabled: ['claude'], disabled: [] }), skillOnly);
-  assert.equal(await guidance(['.codex/APPEND_SYSTEM.md'], {}, { enabled: ['codex'], disabled: ['codex'] }), skillOnly);
-  assert.equal(await guidance(['.claude/APPEND_SYSTEM.md'], {}, { enabled: ['claude'], disabled: [] }), 'from .claude/APPEND_SYSTEM.md');
-  assert.equal(await guidance(['claude/APPEND_SYSTEM.md'], { CLAUDE_CONFIG_DIR: '$HOME/claude' }, { enabled: [], disabled: ['claude'] }), skillOnly);
-  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md'], {}, { enabled: [], disabled: ['claude'] }), skillOnly);
-  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md', 'wt:.codex/APPEND_SYSTEM.md'], {}, { enabled: [], disabled: ['claude'] }), 'from wt:.codex/APPEND_SYSTEM.md');
+  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md', 'wt:.codex/APPEND_SYSTEM.md']), skillOnly);
+  assert.equal(await guidance(['claude/APPEND_SYSTEM.md'], { CLAUDE_CONFIG_DIR: '$HOME/claude' }, { enabled: ['claude'], disabled: [] }), skillOnly);
+  // omp < 19.3 (verified 19.1.0) also reads .claude/.codex/.gemini in the cwd and CLAUDE_CONFIG_DIR: a skill-only profile must not hide them.
+  const old = (enabled: string[] = [], disabled: string[] = []): ProviderSettings => ({ enabled, disabled, multiBase: true });
+  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md'], {}, old()), 'from wt:.claude/APPEND_SYSTEM.md');
+  assert.equal(await guidance(['wt:.gemini/APPEND_SYSTEM.md', 'wt:.codex/APPEND_SYSTEM.md'], {}, old()), 'from wt:.codex/APPEND_SYSTEM.md');
+  assert.equal(await guidance(['claude/APPEND_SYSTEM.md', dflt], { CLAUDE_CONFIG_DIR: '$HOME/claude' }, old()), `from ${dflt}`);
+  assert.equal(await guidance(['claude/APPEND_SYSTEM.md'], { CLAUDE_CONFIG_DIR: '$HOME/claude' }, old()), 'from claude/APPEND_SYSTEM.md');
+  // Without CLAUDE_CONFIG_DIR a user-level Claude dir is not omp's: nothing is injected.
+  assert.equal(await guidance(['.claude/APPEND_SYSTEM.md'], {}, old()), skillOnly);
+  // omp < 19.3: the provider switches decide which user bases count (enabledProviders opts one in, disabledProviders removes it) but never filter the project bases.
+  assert.equal(await guidance(['.codex/APPEND_SYSTEM.md'], {}, old(['codex'])), 'from .codex/APPEND_SYSTEM.md');
+  assert.equal(await guidance(['.codex/APPEND_SYSTEM.md'], {}, old(['claude'])), skillOnly);
+  assert.equal(await guidance(['.codex/APPEND_SYSTEM.md'], {}, old(['codex'], ['codex'])), skillOnly);
+  assert.equal(await guidance(['claude/APPEND_SYSTEM.md'], { CLAUDE_CONFIG_DIR: '$HOME/claude' }, old([], ['claude'])), skillOnly);
+  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md'], {}, old([], ['claude'])), 'from wt:.claude/APPEND_SYSTEM.md');
+  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md', 'wt:.codex/APPEND_SYSTEM.md'], {}, old([], ['claude'])), 'from wt:.claude/APPEND_SYSTEM.md');
 });
 
 test('an empty path, or an append file that is a named pipe, fails the node instead of hanging', async (t) => {

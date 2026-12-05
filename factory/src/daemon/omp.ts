@@ -23,8 +23,9 @@ export interface SessionOutcome {
   sessionFile: string | null;  // get_state.data.sessionFile
 }
 
-export interface ProviderSettings { enabled: string[]; disabled: string[] }
-/** omp's effective `enabledProviders` and `disabledProviders` for `cwd`, as `omp config get` resolves them (settings layers, path-scoped entries). A key the installed omp does not have, or a failing call, reads as an empty list. */
+/** `multiBase`: omp < 19.3 looks for config files in the foreign `.claude`/`.codex`/`.gemini` bases too; from 19.3 on only in `.omp` and the agent dir. Absent: the newer rules. */
+export interface ProviderSettings { enabled: string[]; disabled: string[]; multiBase?: boolean }
+/** omp's effective `enabledProviders` and `disabledProviders` for `cwd`, as `omp config get` resolves them (settings layers, path-scoped entries), and whether this omp version searches the foreign config bases. A key the installed omp does not have, or a failing call, reads as an empty list; an unreadable version reads as a current omp. */
 export async function providerSettings(cwd: string, command = ['omp']): Promise<ProviderSettings> {
   const [cmd, ...pre] = command;
   const get = async (key: string): Promise<string[]> => {
@@ -34,8 +35,15 @@ export async function providerSettings(cwd: string, command = ['omp']): Promise<
       return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
     } catch { return []; }
   };
-  const [enabled, disabled] = await Promise.all([get('enabledProviders'), get('disabledProviders')]);
-  return { enabled, disabled };
+  const version = async () => {
+    try {
+      const { stdout } = await promisify(execFile)(cmd, [...pre, '--version'], { cwd, timeout: 10_000 });
+      const m = /(\d+)\.(\d+)\.\d+/.exec(stdout);
+      return !!m && (+m[1] < 19 || (+m[1] === 19 && +m[2] < 3));
+    } catch { return false; }
+  };
+  const [enabled, disabled, multiBase] = await Promise.all([get('enabledProviders'), get('disabledProviders'), version()]);
+  return { enabled, disabled, multiBase };
 }
 
 const live = new Set<number>();

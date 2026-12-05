@@ -94,8 +94,8 @@ async function readHead(path: string, max: number): Promise<string> {
 const readable = (p: string) => { try { accessSync(p, constants.R_OK); return true; } catch { return false; } };
 const isRegular = (p: string) => { try { return statSync(p).isFile(); } catch { return false; } };
 
-/** omp 19.1 `findConfigFile('APPEND_SYSTEM.md')` (the documented baseline), which `--append-system-prompt` replaces: the first that exists among the session cwd's `.omp`, then `.claude`, `.codex`, `.gemini` (each unless omp's effective `disabledProviders` lists it), then the user agent dir (a named profile, `OMP_PROFILE` else `PI_PROFILE`, uses `<config root>/profiles/<name>/agent`; the default profile honours `PI_CODING_AGENT_DIR` unless it is `PI_PROFILE`'s own agent dir; `PI_CONFIG_DIR` renames `.omp`), then the user bases of `claude` (`$CLAUDE_CONFIG_DIR` if set, else `~/.claude`), `codex` (`~/.codex`) and `gemini` (`~/.gemini`): a base counts when its provider is not disabled and is opted in by omp's effective `enabledProviders` (Claude's also by `CLAUDE_CONFIG_DIR`). Newer omp looks in fewer places; carrying over a file it would ignore is the safe side of that difference. */
-function ompAppendFile(cwd: string, { enabled, disabled }: ProviderSettings): string | undefined {
+/** omp's `findConfigFile('APPEND_SYSTEM.md')`, which `--append-system-prompt` replaces. omp >= 19.3 (`multiBase` unset): the session cwd's `.omp`, then the user agent dir (below). omp < 19.3 (verified 19.1.0): the first that exists among the session cwd's `.omp`, then `.claude`, `.codex`, `.gemini` (always, the provider switches do not filter project bases), then the user agent dir (a named profile, `OMP_PROFILE` else `PI_PROFILE`, uses `<config root>/profiles/<name>/agent`; the default profile honours `PI_CODING_AGENT_DIR` unless it is `PI_PROFILE`'s own agent dir; `PI_CONFIG_DIR` renames `.omp`), then the user bases of `claude` (`$CLAUDE_CONFIG_DIR` if set, else `~/.claude`), `codex` (`~/.codex`) and `gemini` (`~/.gemini`): a base counts when its provider is not disabled and is opted in by omp's effective `enabledProviders` (Claude's also by `CLAUDE_CONFIG_DIR`). Newer omp looks in fewer places; carrying over a file it would ignore is the safe side of that difference. */
+function ompAppendFile(cwd: string, { enabled, disabled, multiBase }: ProviderSettings): string | undefined {
   const env = process.env;
   const profileOf = (raw: string | undefined) => {
     const n = raw?.trim();
@@ -111,10 +111,11 @@ function ompAppendFile(cwd: string, { enabled, disabled }: ProviderSettings): st
     : override && !(piProfile && override === agentOf(piProfile)) ? resolve(override)
     : join(root, 'agent');
   const claude = env.CLAUDE_CONFIG_DIR?.trim();
-  const foreign = ['claude', 'codex', 'gemini'].filter((id) => !disabled.includes(id));
+  const ids = multiBase ? ['claude', 'codex', 'gemini'] : [];
+  const foreign = ids.filter((id) => !disabled.includes(id));
   const bases = [
     join(cwd, '.omp'),
-    ...foreign.map((id) => join(cwd, `.${id}`)),
+    ...ids.map((id) => join(cwd, `.${id}`)), // omp < 19.3 applies the provider switches to user bases only
     agent,
     ...foreign.filter((id) => enabled.includes(id) || (id === 'claude' && claude)).map((id) => (id === 'claude' && claude ? resolve(claude) : join(homedir(), `.${id}`))),
   ];
