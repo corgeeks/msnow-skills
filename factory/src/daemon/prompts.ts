@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 export interface ExecutorVars {
   item_id: number; title: string; body: string; spec: string; spec_path: string; prd_path: string;
   test_cmd: string; iteration: number; failure_output: string; review_findings: string;
-  human_notes: string; resume: boolean; architecture_doc: string | null;
+  human_notes: string; resume: boolean; architecture_doc: string | null; artifacts_dir: string;
 }
 export interface ReviewerVars {
   item_id: number; title: string; body: string; spec: string; spec_path: string;
@@ -16,7 +16,7 @@ export interface ReviewerVars {
  */
 export interface PlannerVars {
   item_id: number; title: string; body: string; ancestors: string; human_notes: string; architecture_doc: string | null;
-  previous_proposal: string; previous_attempt: number; previous_decision: string;
+  previous_proposal: string; previous_attempt: number; previous_decision: string; artifacts_dir: string;
 }
 export interface Finding { severity: 'blocking' | 'advisory'; text: string }
 export interface Verdict { verdict: 'approve' | 'changes'; findings: Finding[] }

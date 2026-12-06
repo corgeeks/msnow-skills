@@ -1,0 +1,118 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, join } from 'node:path';
+
+// D-112: review material an agent stages in `runs/<run_id>/` is copied into a content-addressed blob store when a gate opens.
+
+// ponytail: blobs are never garbage-collected (only the per-run staging dir is removed); add a sweep of unreferenced blobs if the store grows too large.
+export const MAX_FILE = 20 << 20;
+export const MAX_FILES = 50;
+export const MAX_TOTAL = 100 << 20;
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const MIME: Record<string, string> = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.html': 'text/html', '.md': 'text/markdown', '.mmd': 'text/vnd.mermaid',
+  '.diff': 'text/x-diff', '.patch': 'text/x-diff', '.txt': 'text/plain',
+};
+
+export interface IngestedFile { name: string; mime: string; size: number; sha256: string }
+export interface Ingested { files: IngestedFile[]; skipped: { name: string; reason: string }[] }
+
+/** Reads at most `limit` bytes of a regular file without following a final symlink; undefined if it is not one (or changed since lstat). */
+function readRegular(path: string, limit: number): Buffer | undefined {
+  let fd: number;
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (e) {
+    if (['ELOOP', 'ENOENT', 'ENXIO'].includes((e as NodeJS.ErrnoException).code ?? '')) return undefined;
+    throw e;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > limit) return undefined;
+    const buf = Buffer.alloc(st.size); // a file that grows after fstat is cut at this size; one that shrinks yields fewer bytes
+    let n = 0;
+    while (n < buf.length) {
+      const r = readSync(fd, buf, n, buf.length - n, n);
+      if (r === 0) break;
+      n += r;
+    }
+    return buf.subarray(0, n);
+  } finally { closeSync(fd); }
+}
+
+/** Reads `blob` back and compares it to the bytes it should hold; unreadable counts as not intact. */
+const intact = (blob: string, data: Buffer): boolean => {
+  try { return readRegular(blob, data.length)?.equals(data) ?? false; } catch { return false; }
+};
+
+/** Makes `blobsDir/<sha256>` hold `data`. An existing regular file is reused only if it reads back identical; a truncated, altered, unreadable or non-regular entry (symlink, ...) is replaced by rename. A directory is left untouched and returned as a skip reason. The temp file is created exclusively and removed if publication fails. */
+function storeBlob(blobsDir: string, sha256: string, data: Buffer): string | undefined {
+  const blob = join(blobsDir, sha256);
+  const st = lstatSync(blob, { throwIfNoEntry: false });
+  if (st?.isDirectory()) return 'blob path is a directory';
+  if (st?.isFile() && intact(blob, data)) return;
+  mkdirSync(blobsDir, { recursive: true });
+  const tmp = `${blob}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    writeFileSync(tmp, data, { flag: 'wx' });
+    renameSync(tmp, blob);
+  } catch (e) { rmSync(tmp, { force: true }); throw e; }
+}
+
+/** The first of `paths` that is a symlink. The store root and its directories (`runs`, `blobs`) must be real: a write or recursive delete through a link would leave the store. */
+export const symlinked = (...paths: string[]): string | undefined => paths.find((p) => lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink());
+
+/** Copies the staging dir's top-level regular files with an allowed name, type and size into `blobsDir/<sha256>`. `generated` (the merge gate's diff) is stored from memory, first and independent of the staging dir, so it always gets a slot and survives an unusable staging dir; a staged file of that name is ignored. A missing staging dir yields nothing; a symlinked staging dir, store root, `runs` or `blobs` dir is refused; an unreadable staging dir is reported as skipped. */
+export function ingest(stagingDir: string, blobsDir: string, generated?: { name: string; data: Buffer }): Ingested {
+  const out: Ingested = { files: [], skipped: [] };
+  try {
+    const storeLink = symlinked(dirname(blobsDir), blobsDir);
+    if (storeLink) { out.skipped.push({ name: basename(storeLink), reason: 'symlinked store directory' }); return out; }
+  } catch (e) { // an unsearchable store root: open the gate with a notice rather than fail the run
+    out.skipped.push({ name: '(artifact store)', reason: `unreadable: ${(e as NodeJS.ErrnoException).code ?? 'error'}` });
+    return out;
+  }
+  let total = 0;
+  const add = (name: string, data: Buffer) => {
+    const mime = MIME[extname(name).toLowerCase()];
+    const sha256 = createHash('sha256').update(data).digest('hex');
+    const bad = storeBlob(blobsDir, sha256, data);
+    if (bad) { out.skipped.push({ name, reason: bad }); return; }
+    total += data.length;
+    out.files.push({ name, mime, size: data.length, sha256 });
+  };
+  if (generated) {
+    try { add(generated.name, generated.data); } catch (e) { out.skipped.push({ name: generated.name, reason: `unreadable: ${(e as NodeJS.ErrnoException).code ?? 'error'}` }); }
+  }
+  let names: string[];
+  try {
+    const link = symlinked(dirname(stagingDir)); // `runs` first: lstat of the run dir would traverse it
+    if (link) { out.skipped.push({ name: basename(link), reason: 'symlinked store directory' }); return out; }
+    const dir = lstatSync(stagingDir, { throwIfNoEntry: false });
+    if (!dir) return out;
+    if (!dir.isDirectory()) { out.skipped.push({ name: '(staging dir)', reason: 'not a directory' }); return out; }
+    names = readdirSync(stagingDir).sort();
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT') out.skipped.push({ name: '(staging dir)', reason: `unreadable: ${code ?? 'error'}` }); // vanished after lstat = nothing staged
+    return out;
+  }
+  for (const name of names) {
+    if (name === generated?.name) continue;
+    const skip = (reason: string) => out.skipped.push({ name, reason });
+    if (!NAME.test(name)) { skip('invalid name'); continue; }
+    try {
+      const path = join(stagingDir, name);
+      const st = lstatSync(path);
+      if (!st.isFile()) { skip('not a regular file'); continue; }
+      if (!MIME[extname(name).toLowerCase()]) { skip('unsupported type'); continue; }
+      if (st.size > MAX_FILE) { skip('over 20 MiB'); continue; }
+      if (out.files.length >= MAX_FILES) { skip('over 50 files'); continue; }
+      if (total + st.size > MAX_TOTAL) { skip('over 100 MiB total'); continue; }
+      const data = readRegular(path, MAX_FILE);
+      if (!data) { skip('not a regular file'); continue; }
+      if (total + data.length > MAX_TOTAL) { skip('over 100 MiB total'); continue; } // the file may have grown since lstat
+      add(name, data);
+    } catch (e) { skip(`unreadable: ${(e as NodeJS.ErrnoException).code ?? 'error'}`); } // one bad file never aborts the gate
+  }
+  return out;
+}

@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { git, GitError, gitSigningOffEnv } from './git.ts';
+import { git, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
 import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
-import { costGate, drive, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
+import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
 import type { Store } from './store.ts';
 import type { Bus } from './bus.ts';
 import type { Forge } from './forge.ts';
@@ -14,7 +14,7 @@ import { isCostGate, type Config, type Gate, type NodeRun, type Run, type WorkIt
 
 export interface ChangeContext {
   runId: number; stopped: () => boolean;
-  store: Store; bus: Bus; config: Config; paths: { root: string; packageDir: string; sessionsDir: string };
+  store: Store; bus: Bus; config: Config; paths: { root: string; packageDir: string; sessionsDir: string; artifactsDir: string };
   runSession: typeof runSession;
   worktrees: Pick<typeof Worktrees, 'commitAll' | 'commitsAhead' | 'headSha' | 'isClean' | 'resetHard' | 'removeWorktree'>;
   forge: Forge; committer: { flush(reason?: string): Promise<void> };
@@ -24,6 +24,11 @@ export const INTERRUPTED = 'interrupted by daemon restart';
 export const REVERTED = 'reviewer modified the worktree (reverted)';
 export const RESTART_HINT = 'daemon code changed on main — restart the daemon to pick it up';
 const TEST_TIMEOUT_MS = 10 * 60_000;
+const MAX_DIFF = 2 << 20;
+const DIFF_MARKER = Buffer.from('# diff truncated\n');
+/** `data` (at most MAX_DIFF bytes) cut at its last line boundary that leaves room for the marker, so the result is at most MAX_DIFF. */
+export const cutDiff = (data: Buffer) =>
+  Buffer.concat([data.subarray(0, data.lastIndexOf('\n', MAX_DIFF - DIFF_MARKER.length - 1) + 1), DIFF_MARKER]);
 
 export type Step =
   | { kind: 'build'; iteration: number; row?: NodeRun; resume?: boolean }
@@ -34,8 +39,10 @@ export type Step =
   | { kind: 'revive'; row: NodeRun } // interrupted merge_gate row: back to running, then re-derive
   | { kind: 'wait' | 'finalize' | 'merge_reject' | 'failure_reject' | 'retro' | 'done' };
 
-type Out = { pre_sha?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean };
+type Out = { pre_sha?: string; rules?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean };
 const parse = (s: string | null | undefined): Out => { try { return JSON.parse(s ?? '') ?? {}; } catch { return {}; } };
+/** Marks a review that ran with the later-round rules available (D-106); absent on reviews from before them. */
+const REVIEW_RULES = 'D-106';
 const findingsOf = (s: string | null | undefined): Finding[] => (parse(s).findings ?? []).map(asFinding);
 /** SHA a failure gate may be overridden to: set only if the run's latest test node passed and recorded a head_sha. */
 export function testedSha(rows: NodeRun[]): string | undefined {
@@ -211,6 +218,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
           failure_output: failureOutput,
           review_findings: findings.map((f) => `- ${f.text}`).join('\n'),
           resume: s.resume === true,
+          artifacts_dir: k.stage(),
         });
         const o = await session('build', prompt, model, w);
         wt.commitAll(w, `factory: #${i.id} ${i.title}`);
@@ -241,21 +249,23 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         if (!model) throw new Error(`no reviewer mapped for model family '${family}'`);
         // The engine overwrites an interrupted row's output, so a re-run falls back to the build's recorded head.
         const pre = s.row ? parse(s.row.output).pre_sha ?? parse(build.output).head_sha ?? wt.headSha(w) : wt.headSha(w);
-        store.updateNodeRun(k.cur!.id, { output: JSON.stringify({ pre_sha: pre }) });
+        store.updateNodeRun(k.cur!.id, { output: JSON.stringify({ pre_sha: pre, rules: REVIEW_RULES }) });
         let reverted = s.row ? k.contain(w, pre) : false;
         // The latest earlier review (by iteration, so a re-run row still finds it) gives the reviewer memory of its previous round.
         const earlier = rows.findLast((n) => n.node === 'review' && n.status === 'completed' && n.iteration < s.iteration);
-        const since = earlier ? parse(earlier.output).pre_sha : undefined;
+        // D-42: a run whose first review ran before D-106 finishes under the old rules, so that review's marker decides for the whole run.
+        const first = rows.find((n) => n.node === 'review' && n.status === 'completed');
+        const since = earlier && parse(first?.output).rules === REVIEW_RULES ? parse(earlier.output).pre_sha : undefined;
         const prompt = buildReviewerPrompt({
-          ...common(i, w), diff: git(w, ['diff', 'origin/main...HEAD']), test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(gates),
+          ...common(i, w), diff: git(w, ['diff', 'origin/main...HEAD'], { maxBuffer: 256 << 20 }) /* node's 1 MiB default fails a large diff */, test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(gates),
           previous_findings: since ? findingsOf(earlier!.output).map((f, n) => `${n + 1}. [${f.severity}] ${f.text}`).join('\n') : '',
-          rework_diff: since ? git(w, ['diff', `${since}..HEAD`]) : '',
+          rework_diff: since ? git(w, ['diff', `${since}..HEAD`], { maxBuffer: 256 << 20 }) : '',
         });
         const o = await session('review', prompt, model, w);
         const v: Verdict = o.status === 'completed' ? parseVerdict(o.finalText) : { verdict: 'changes', findings: [{ severity: 'blocking', text: `reviewer session ${o.status}` }] };
         if (k.contain(w, pre)) reverted = true;
         if (reverted) v.findings.push({ severity: 'advisory', text: REVERTED });
-        end('completed', { output: JSON.stringify({ pre_sha: pre, ...v }) });
+        end('completed', { output: JSON.stringify({ pre_sha: pre, rules: REVIEW_RULES, ...v }) });
         return;
       }
       case 'pr': {
@@ -294,13 +304,21 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
       case 'open_merge_gate': {
         const i = item();
         k.cur = s.row ?? begin('merge_gate', s.iteration);
+        // The reviewable diff is itself an artifact: written to the staging dir as `changes.diff` (replacing anything the agent left there), and also handed to ingest from memory, which stores it first so it always fits the gate caps and survives an unwritable or unlistable staging dir.
+        // The marker counts toward the 2 MiB cap; the cut falls on a line boundary.
+        // Against the PR head SHA the merge gate approves (r.head_sha, the SHA mergePr is pinned to), not the checkout's HEAD.
+        const { data, truncated } = await gitBytes(w, ['diff', '--no-color', '--no-ext-diff', `origin/main...${r.head_sha ?? 'HEAD'}`], MAX_DIFF);
+        halt();
+        const diff = truncated ? cutDiff(data) : data;
+        try { k.writeStaged('changes.diff', diff); } catch (e) { console.error(`factory: run ${runId}: staging changes.diff failed: ${errorMessage(e)}`); }
+        const gate = k.attach(gates.some((g) => g.decision === 'override')
+          ? 'judge the PR — failure gate overridden by the human; unresolved review findings are listed on it'
+          : `approve — tests pass, ${lastRow(rows, 'review')?.model} approved`, { generated: { name: 'changes.diff', data: diff } });
         atomic(() => {
           store.openGate({
             run_id: runId, node: 'merge_gate', kind: 'merge',
             question: `Merge PR #${r.pr_number} (${r.pr_url}) for #${i.id} ${i.title}?`,
-            recommendation: gates.some((g) => g.decision === 'override')
-              ? 'judge the PR — failure gate overridden by the human; unresolved review findings are listed on it'
-              : `approve — tests pass, ${lastRow(rows, 'review')?.model} approved`,
+            ...gate,
           });
           setRun('running', 'paused');
         });
@@ -316,12 +334,18 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
       }
       case 'open_failure_gate': {
         const i = item();
+        // Why: the latest review's findings, the test's exit line plus output tail, or the build's error.
+        const last = lastRow(rows, s.node)!;
+        const test = testText(last.output).split('\n');
+        const why = s.node === 'review' ? reviewFindings([last])
+          : s.node === 'test' ? [test[0], ...test.slice(1).slice(-20)]
+          : [last.output ?? ''];
         atomic(() => {
           setItem('active', 'blocked');
           store.openGate({
             run_id: runId, node: s.node, kind: 'failure',
             question: `#${i.id} ${i.title}: ${s.node} failed ${s.count} times. Retry?`,
-            recommendation: `reject — inspect worktree ${w}`,
+            ...k.attach(`reject — latest ${s.node} ${s.node === 'review' ? 'findings' : 'output'}:\n${why.join('\n') || '(none recorded)'}\n\ninspect worktree ${w}`),
           });
           setRun('running', 'paused');
         });
@@ -364,6 +388,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         halt();
         await forge.deleteRemoteBranch(r.branch!);
         halt();
+        k.unstage();
         if (existsSync(w)) wt.removeWorktree(paths.root, w, { deleteBranch: r.branch });
         return;
       }
@@ -380,13 +405,14 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         atomic(() => {
           if (mg?.status === 'running') end('failed');
           setRun('paused', 'cancelled');
-          setItem('active', 'ready');
+          if (item().status === 'active') setItem('active', 'ready'); // the item may already be closed, e.g. `done` after its PR was merged on GitHub
           writeRetro(); // terminalization includes the retro: a stop during cleanup must not lose it
         });
         // Destructive cleanup after the outcome is committed, each step only if not stopped.
         halt();
         await forge.deleteRemoteBranch(r.branch!);
         halt();
+        k.unstage();
         if (existsSync(w)) wt.removeWorktree(paths.root, w, { deleteBranch: r.branch });
         return;
       }

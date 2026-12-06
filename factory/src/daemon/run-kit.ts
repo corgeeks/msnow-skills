@@ -1,3 +1,7 @@
+import { randomBytes } from 'node:crypto';
+import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { ingest, symlinked } from './artifacts.ts';
 import { git } from './git.ts';
 import { computeRetro } from './retro.ts';
 import { ConflictError, type NodeRunPatch, type Store } from './store.ts';
@@ -77,7 +81,48 @@ export function runKit(ctx: ChangeContext) {
     const saved = cur;
     try { return store.atomic(fn); } catch (e) { cur = saved; throw e; }
   };
+  /** D-112: where the agent stages review material for the human; ingested right before each gate opens. */
+  const runsDir = resolve(paths.artifactsDir, 'runs');
+  const stagingDir = join(runsDir, String(runId)); // absolute: the session's cwd is the worktree
+  /** A filename as single-line text: control and line-separator characters are shown as `\u{..}` (all gates). Where the recommendation renders as Markdown (plan gates) the name is a code span, whose delimiter is longer than any backtick run in it and which is padded with spaces; code spans are never interpreted (no autolinks, emphasis, entities). */
+  const literal = (s: string, markdown: boolean) => {
+    const t = s.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
+    if (!markdown) return t;
+    const fence = '`'.repeat(Math.max(0, ...(t.match(/`+/g) ?? []).map((r) => r.length)) + 1);
+    return `${fence} ${t} ${fence}`;
+  };
+  /** Ingests the staging dir; the result spreads into `store.openGate`, with skipped files appended to the recommendation. `generated` is stored independently of the staging dir. */
+  const attach = (recommendation: string, o: { markdown?: boolean; generated?: { name: string; data: Buffer } } = {}) => {
+    const { files, skipped } = ingest(stagingDir, resolve(paths.artifactsDir, 'blobs'), o.generated);
+    return { artifacts: files, recommendation: [recommendation, ...skipped.map((s) => `Artifacts skipped: ${literal(s.name, !!o.markdown)} (${s.reason})`)].join('\n\n') };
+  };
+  /** Creates the staging dir (before a build or plan session, and before writing into it) and returns its absolute path. A symlinked store root or `runs` dir is refused; a symlink left in the run's place is unlinked first. */
+  const stage = () => {
+    const l = symlinked(paths.artifactsDir, runsDir);
+    if (l) throw new Error(`${l} is a symlink; refusing to stage artifacts through it`);
+    if (lstatSync(stagingDir, { throwIfNoEntry: false })?.isSymbolicLink()) rmSync(stagingDir);
+    mkdirSync(stagingDir, { recursive: true });
+    return stagingDir;
+  };
   return {
+    stagingDir, attach,
+    stage,
+    /** Writes `name` into the staging dir through an exclusively created temp file + rename, so whatever the agent left under that name (a file, a symlink) is replaced, never written through. Throws if the dir is unusable (the caller decides whether that is fatal). */
+    writeStaged: (name: string, data: Buffer) => {
+      const tmp = join(stage(), `.${name}.${randomBytes(6).toString('hex')}.tmp`);
+      try {
+        writeFileSync(tmp, data, { flag: 'wx' });
+        renameSync(tmp, join(stagingDir, name));
+      } catch (e) { rmSync(tmp, { force: true }); throw e; }
+    },
+    /** Best-effort cleanup after the outcome is committed; blobs stay. A failure is logged, never thrown, so worktree cleanup still runs. */
+    unstage: () => {
+      try {
+        const l = symlinked(paths.artifactsDir, runsDir);
+        if (l) throw new Error(`${l} is a symlink; not deleting through it`);
+        rmSync(stagingDir, { recursive: true, force: true });
+      } catch (e) { console.error(`factory: run ${runId}: staging cleanup failed: ${errorMessage(e)}`); }
+    },
     get cur() { return cur; },
     set cur(v: NodeRun | undefined) { cur = v; },
     halt, run, item, setItem, setRun, close, begin, end, atomic,
@@ -116,7 +161,7 @@ export function runKit(ctx: ChangeContext) {
         setItem('active', 'blocked');
         store.openGate({
           run_id: runId, node: s.node, kind: 'failure',
-          question: `${costGatePrefix(i.id)}${spent(s.spent)} (cap $${spent(s.cap)}). Continue?`, recommendation,
+          question: `${costGatePrefix(i.id)}${spent(s.spent)} (cap $${spent(s.cap)}). Continue?`, ...attach(recommendation),
         });
         setRun('running', 'paused');
       });

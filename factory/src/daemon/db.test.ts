@@ -111,7 +111,7 @@ test('v5 migration adds projects and per-project seq to existing work items', ()
   old.exec(`INSERT INTO meta VALUES ('schema_version', '4'); INSERT INTO work_items (id, title) VALUES (1, 't')`);
   old.close();
   const db = openDb(path);
-  assert.equal(schemaVersion(db), 5);
+  assert.equal(schemaVersion(db), MIGRATIONS.length);
   assert.deepEqual({ ...db.prepare('SELECT project_key, project_seq FROM work_items WHERE id = 1').get() }, { project_key: null, project_seq: null });
   db.exec(`INSERT INTO projects (key, name) VALUES ('FAC', 'Factory'); INSERT INTO work_items (title, project_key, project_seq) VALUES ('a', 'FAC', 1)`);
   assert.throws(() => db.exec(`INSERT INTO work_items (title, project_key, project_seq) VALUES ('b', 'FAC', 1)`), /UNIQUE/);

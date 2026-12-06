@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
@@ -111,7 +111,7 @@ function setup(t: TestContext, vars: (n: number) => string[]) {
     store.updateRun(run.id, { branch: wt.branch, worktree: wt.path });
     store.transitionRun(run.id, 'pending', 'running');
     const ctx: ChangeContext = {
-      runId: run.id, stopped: () => false, store, bus: createBus(), config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions') },
+      runId: run.id, stopped: () => false, store, bus: createBus(), config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') },
       worktrees: wt_api, forge, committer: { flush: async () => {} },
       runSession: (prompt: string, opts: SessionOptions) => {
         assert.equal(opts.model, config.roles.executor.heavy);
@@ -128,7 +128,7 @@ function setup(t: TestContext, vars: (n: number) => string[]) {
 
 test('approve creates the children with mapped deps; item ready, run completed, no PR; planner edits are reverted', async (t) => {
   // The planner commits and leaves dirt; containment must undo both before the gate opens.
-  const f = setup(t, () => ['FAKE_OMP_SCENARIO=edit', 'FAKE_OMP_EDIT=echo x > junk.txt && git add -A && git -c user.name=p -c user.email=p@p -c commit.gpgsign=false commit -qm junk && echo y > dirt.txt', `FAKE_OMP_TEXT=${goodPlan}`]);
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=edit', 'FAKE_OMP_EDIT=echo x > junk.txt && git add -A && git -c user.name=p -c user.email=p@p -c commit.gpgsign=false commit -qm junk && echo y > dirt.txt && echo "graph LR; a-->b" > "$STAGE/flow.mmd" && echo x > "$STAGE/a_b.exe" && echo x > "$STAGE/www.example.invalid.exe"', `STAGE=${join(f.repos.dir, 'artifacts', 'runs', String(a.runId))}`, `FAKE_OMP_TEXT=${goodPlan}`]);
   const a = f.start(1);
   const base = worktrees.headSha(a.wt.path);
   await a.run();
@@ -146,6 +146,9 @@ test('approve creates the children with mapped deps; item ready, run completed, 
   assert.match(g.recommendation!, /^split in three\n\n1\. \*\*first\*\* \(tier: light, template: change, depends on: none\)\n\n {3}\*\*Do:\*\* a/);
   assert.match(g.recommendation!, /3\. \*\*third\*\* \(tier: standard, template: change, depends on: 1, 2, test: `npm test`\)/);
   assert.match(g.recommendation!, /changes were reverted/);
+  assert.ok(f.prompts[0].includes(join(f.repos.dir, 'artifacts', 'runs', String(a.runId))));
+  assert.deepEqual(g.artifacts.map((x) => [x.name, x.mime]), [['flow.mmd', 'text/vnd.mermaid']]);
+  assert.match(g.recommendation!, /\n\nArtifacts skipped: ` a_b\.exe ` \(unsupported type\)\n\nArtifacts skipped: ` www\.example\.invalid\.exe ` \(unsupported type\)$/); // a Markdown code span on plan gates: never an autolink
   const planRow = f.store.listNodeRuns(a.runId).find((n) => n.node === 'plan')!;
   assert.equal(JSON.parse(planRow.output!).children.length, 3);
 
@@ -166,6 +169,7 @@ test('approve creates the children with mapped deps; item ready, run completed, 
   assert.equal(run.pr_number, null);
   assert.ok(!existsSync(a.wt.path));
   assert.throws(() => git(f.repos.root, ['rev-parse', '--verify', `refs/heads/${a.wt.branch}`]));
+  assert.equal(existsSync(join(f.repos.dir, 'artifacts', 'runs', String(a.runId))), false);
 });
 
 test('reject cancels the run; the next attempt\'s planner prompt carries the note', async (t) => {
@@ -270,3 +274,53 @@ for (const decision of ['approve', 'reject'] as const) {
     assert.ok(errors.mock.calls.some((c) => /plan cleanup failed: permission denied/.test(String(c.arguments[0]))));
   });
 }
+
+const symlinkedRuns = (t: TestContext) => {
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
+  const runs = join(f.repos.dir, 'artifacts', 'runs');
+  const outside = join(f.repos.dir, 'outside');
+  const keep = (runId: number) => {
+    mkdirSync(join(outside, String(runId)), { recursive: true });
+    writeFileSync(join(outside, String(runId), 'keep.txt'), 'keep');
+    return join(outside, String(runId));
+  };
+  const link = () => { mkdirSync(join(f.repos.dir, 'artifacts'), { recursive: true }); symlinkSync(outside, runs); };
+  const linkRoot = () => { rmSync(join(f.repos.dir, 'artifacts'), { recursive: true, force: true }); symlinkSync(join(f.repos.dir, 'outside-root'), join(f.repos.dir, 'artifacts')); };
+  return { f, runs, keep, link, linkRoot };
+};
+
+test('a symlinked runs dir is refused when staging; outside targets are untouched', async (t) => {
+  const { f, keep, link } = symlinkedRuns(t);
+  link();
+  const a = f.start(1);
+  const kept = keep(a.runId);
+  await a.run();
+  assert.equal(f.store.getRun(a.runId).status, 'failed');
+  assert.deepEqual(readdirSync(kept), ['keep.txt']);
+});
+
+test('cleanup never deletes through a symlinked runs dir', async (t) => {
+  const { f, runs, keep, link } = symlinkedRuns(t);
+  const a = f.start(1);
+  await a.run(); // gate opens with a real runs dir
+  rmSync(runs, { recursive: true });
+  link();
+  const kept = keep(a.runId);
+  f.decide(a.runId, 'approve');
+  await a.run();
+  assert.equal(f.store.getRun(a.runId).status, 'completed');
+  assert.deepEqual(readdirSync(kept), ['keep.txt']);
+});
+
+test('a symlinked store root is refused when staging and when cleaning up; outside targets are untouched', async (t) => {
+  const { f, linkRoot } = symlinkedRuns(t);
+  const out = join(f.repos.dir, 'outside-root');
+  mkdirSync(out);
+  linkRoot();
+  const a = f.start(1);
+  mkdirSync(join(out, 'runs', String(a.runId)), { recursive: true });
+  writeFileSync(join(out, 'runs', String(a.runId), 'keep.txt'), 'keep');
+  await a.run();
+  assert.equal(f.store.getRun(a.runId).status, 'failed');
+  assert.deepEqual(readdirSync(join(out, 'runs', String(a.runId))), ['keep.txt']);
+});
