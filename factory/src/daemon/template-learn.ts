@@ -1,4 +1,5 @@
-import { closeSync, constants, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, posix, win32 } from 'node:path';
 import { symlinked } from './artifacts.ts';
 import { git } from './git.ts';
@@ -169,9 +170,11 @@ export function childBody(p: LearnProposal, architectureDoc: string | null): str
 const marker = (gateId: number, n: number, end = false) => `<!-- ${end ? '/' : ''}factory-learning gate=${gateId} n=${n} -->`;
 
 /**
- * Appends approved personal proposals (`n` 1-based) to `<root>/.factory/learnings.local.md`, each block between a start and an end marker.
- * A complete block is skipped; a start marker without its end marker is an interrupted append (always the file's tail), which is cut and written again.
- * Throws if git does not ignore the file, or if it or `.factory` is a symlink or not a regular file.
+ * Adds approved personal proposals (`n` 1-based) to `<root>/.factory/learnings.local.md`, each block between a start and an end marker.
+ * A block that is already complete (start marker line, later end marker line) is skipped, so a relaunch does not duplicate one.
+ * The file is never written in place: the new content goes to a temp file beside it, which then replaces it by rename. A crash therefore
+ * leaves the old file or the new one, never a partial block, and a hard link to another (possibly tracked) file is broken instead of written through.
+ * Nothing already in the file is removed. Throws if git does not ignore the file, or if it or `.factory` is a symlink or not a regular file.
  */
 export function appendPersonal(root: string, gateId: number, items: { n: number; p: LearnProposal }[]): void {
   if (!items.length) return;
@@ -183,20 +186,41 @@ export function appendPersonal(root: string, gateId: number, items: { n: number;
   mkdirSync(dir, { recursive: true });
   const l = symlinked(dir, file);
   if (l) throw new Error(`${l} is a symlink; refusing to write personal learnings through it`);
-  // O_NOFOLLOW: a symlink swapped in after the check fails the open instead of redirecting the write.
-  const fd = openSync(file, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  let have = Buffer.alloc(0), mode = 0o600;
   try {
-    if (!fstatSync(fd).isFile()) throw new Error(`${PERSONAL_FILE} is not a regular file`);
-    let have = readFileSync(fd);
-    for (const { n } of items) {
-      const at = have.indexOf(marker(gateId, n));
-      if (at >= 0 && have.indexOf(marker(gateId, n, true), at) < 0) { ftruncateSync(fd, at); have = have.subarray(0, at); }
-    }
-    const text = have.toString();
-    const blocks = items.filter(({ n }) => !text.includes(marker(gateId, n))).map(({ n, p }) =>
-      `${marker(gateId, n)}\n## ${oneLine(p.title)}\n\n${p.change.trim()}\n\nEvidence: ${p.evidence.map((e) => `${e.kind} ${e.ref}`).join('; ')}\n${marker(gateId, n, true)}\n`);
-    if (blocks.length) writeSync(fd, (text === '' || text.endsWith('\n\n') ? '' : text.endsWith('\n') ? '\n' : '\n\n') + blocks.join('\n'));
-  } finally { closeSync(fd); }
+    // O_NOFOLLOW: a symlink swapped in after the check fails the open instead of redirecting the read.
+    const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const st = fstatSync(fd);
+      if (!st.isFile()) throw new Error(`${PERSONAL_FILE} is not a regular file`);
+      mode = st.mode & 0o777;
+      have = readFileSync(fd);
+    } finally { closeSync(fd); }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+  }
+  const text = have.toString();
+  const complete = (n: number) => {
+    const at = `\n${text}`.indexOf(`\n${marker(gateId, n)}\n`);
+    return at >= 0 && text.indexOf(`\n${marker(gateId, n, true)}\n`, at) >= 0;
+  };
+  const blocks = items.filter(({ n }) => !complete(n)).map(({ n, p }) =>
+    `${marker(gateId, n)}\n## ${oneLine(p.title)}\n\n${p.change.trim()}\n\nEvidence: ${p.evidence.map((e) => `${e.kind} ${e.ref}`).join('; ')}\n${marker(gateId, n, true)}\n`);
+  if (!blocks.length) return;
+  const sep = text === '' || text.endsWith('\n\n') ? '' : text.endsWith('\n') ? '\n' : '\n\n';
+  // The temp name matches the `*.local.*` ignore rule too. `wx`: never reuse a file someone else put there.
+  const tmp = join(dir, `learnings.local.${randomBytes(6).toString('hex')}.tmp`);
+  const fd = openSync(tmp, 'wx', mode);
+  try {
+    try {
+      writeFileSync(fd, Buffer.concat([have, Buffer.from(sep + blocks.join('\n'))])); // writes every byte or throws
+      fsyncSync(fd);
+    } finally { closeSync(fd); }
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
 /** Pure: the next step for a learn run, derived only from persisted rows. The session is replaced by a cost gate once the item's spend reaches its cap. */

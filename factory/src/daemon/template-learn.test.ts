@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, truncateSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
@@ -240,13 +240,17 @@ test('approve: committed children only, personal blocks appended once across a r
   const once = readFileSync(f.personal, 'utf8');
   assert.equal(once.match(/<!-- factory-learning /g)!.length, 2);
   assert.match(once, new RegExp(`^<!-- factory-learning gate=${g.id} n=2 -->\n## I like terse notes\n\nWrite terse notes\\.\n\nEvidence: run 1\n<!-- /factory-learning gate=${g.id} n=2 -->\n\n<!-- factory-learning gate=${g.id} n=4 -->\n## Untargeted\n\nPrefer x\\.\n\nEvidence: run 1\n<!-- /factory-learning gate=${g.id} n=4 -->\n$`));
-  // A crash mid-append left proposal 4's block without its end marker: the relaunch cuts and rewrites it.
+  // The file is the user's: a block they cut short and notes they added stay; the relaunch adds the missing block after them and nothing else.
   truncateSync(f.personal, once.indexOf('Prefer x'));
+  appendFileSync(f.personal, 'my own note\n');
+  const edited = readFileSync(f.personal, 'utf8');
 
   f.store.createItemsBatch = batch;
   f.stop(false);
   await f.run(); // relaunch, as recovery does for a paused run with a closed gate
-  assert.equal(readFileSync(f.personal, 'utf8'), once);
+  const again = readFileSync(f.personal, 'utf8');
+  assert.equal(again, `${edited}\n${once.slice(once.indexOf(`<!-- factory-learning gate=${g.id} n=4 -->`))}`);
+  assert.equal(again.split(`<!-- factory-learning gate=${g.id} n=2 -->`).length, 2); // the complete block is not written twice
   const kids = f.store.getChildren(f.item.id);
   assert.deepEqual(kids.map((k) => [k.title, k.status, k.template, k.tier, k.type]), [['Learn: Keep tests small', 'ready', 'change', 'standard', 'learning']]);
   assert.match(kids[0].body, /^\*\*Do:\*\* Apply this change to `docs\/testing\.md`, and record the decision as a new D-NN entry in `docs\/factory\/architecture\.md`, citing the evidence below\.\n\ndo x\n\nEvidence:\n\n- run 1: "keep tests small"\n- source https:\/\/martinfowler\.com\/x\n\n\*\*Out of scope:\*\* files outside the targets/);
@@ -307,6 +311,21 @@ test('a symlinked personal file fails the node; its target is untouched', async 
   assert.match(f.store.getRetro(f.runId)!.notes, /learnings\.local\.md is a symlink; refusing/);
   assert.equal(readFileSync(join(f.repos.root, 'README.md'), 'utf8'), '# test\n');
   assert.equal(f.store.getChildren(f.item.id).length, 0);
+});
+
+test('a personal file hard-linked to another file is replaced, not written through; other content and the mode survive', async (t) => {
+  const f = setup(t);
+  await f.run();
+  mkdirSync(join(f.repos.root, '.factory'), { recursive: true });
+  linkSync(join(f.repos.root, 'README.md'), f.personal);
+  chmodSync(f.personal, 0o640);
+  f.decide('approve', 'route 3 skip\nroute 4 skip');
+  await f.run();
+  assert.equal(f.store.getRun(f.runId).status, 'completed');
+  assert.equal(readFileSync(join(f.repos.root, 'README.md'), 'utf8'), '# test\n');
+  assert.match(readFileSync(f.personal, 'utf8'), /^# test\n\n<!-- factory-learning gate=\d+ n=2 -->\n/);
+  assert.equal(statSync(f.personal).mode & 0o777, 0o640);
+  assert.deepEqual(readdirSync(join(f.repos.root, '.factory')).filter((n) => n.endsWith('.tmp')), []);
 });
 
 test('an invalid output fails the run (D-41) without a gate', async (t) => {

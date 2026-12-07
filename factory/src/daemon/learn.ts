@@ -17,7 +17,7 @@ export function renderLearnDigest(store: Store, o: { limit: number }): string {
     const i = store.getItem(r.item_id);
     const out = [
       `### run ${r.id}: item #${i.id} ${cut(i.title, 200)}`,
-      `- template: ${i.template}, tier: ${i.tier ?? '-'}, attempt: ${r.attempt}, status: ${r.status}`,
+      `- template: ${r.template}, tier: ${i.tier ?? '-'}, attempt: ${r.attempt}, status: ${r.status}`,
     ];
     const retro = store.getRetro(r.id);
     if (retro) {
