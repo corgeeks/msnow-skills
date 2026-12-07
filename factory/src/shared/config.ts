@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { lstatSync, readFileSync } from 'node:fs';
 import { TIERS, type Config, type SessionProfile } from './types.ts';
 
 export const DEFAULT_CONFIG: Config = {
@@ -51,6 +50,10 @@ function sessions(raw: unknown): SessionProfile[] {
   });
 }
 
+// Own data property: plain assignment of `__proto__` would hit the inherited setter and drop the entry.
+const put = (o: Record<string, unknown>, k: string, v: unknown) =>
+  Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true });
+
 function merge(def: unknown, raw: unknown, path: string): unknown {
   const at = path || '<root>';
   if (isObject(def)) {
@@ -60,7 +63,7 @@ function merge(def: unknown, raw: unknown, path: string): unknown {
       const p = path ? `${path}.${k}` : k;
       if (OPEN_MAPS.has(path)) {
         if (typeof v !== 'string') throw new Error(`config: ${p} must be a string`);
-        out[k] = v;
+        put(out, k, v);
       } else if (!Object.hasOwn(def, k)) {
         throw new Error(`config: unknown key ${p}`);
       } else {
@@ -78,40 +81,69 @@ function merge(def: unknown, raw: unknown, path: string): unknown {
   return raw;
 }
 
+/** Keys and types only (no range checks), so each file can be checked alone before overlaying. */
+const checkShape = (raw: unknown) => merge(DEFAULT_CONFIG, raw, '') as Config;
+
+const badTier = (c: Config) => TIERS.find((t) => !(Number.isFinite(c.caps.itemCostUsd[t]) && c.caps.itemCostUsd[t] > 0));
+
 export function parseConfig(raw: unknown): Config {
-  const c = merge(DEFAULT_CONFIG, raw, '') as Config;
-  for (const t of TIERS) {
-    const v = c.caps.itemCostUsd[t];
-    if (!(Number.isFinite(v) && v > 0)) throw new Error(`config: caps.itemCostUsd.${t} must be a finite number greater than 0`);
-  }
+  const c = checkShape(raw);
+  const t = badTier(c);
+  if (t) throw new Error(`config: caps.itemCostUsd.${t} must be a finite number greater than 0`);
   return c;
 }
 
-/** Reads a JSON file; undefined if it does not exist. */
-function readJson(path: string): unknown {
-  try {
-    return JSON.parse(readFileSync(path, 'utf8'));
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw e;
-  }
-}
-
-/** `local` over `base`: objects merge key by key, anything else is replaced; `sessions` is the one concatenation (base first), so per-repo and per-user profiles both apply. */
-function overlay(base: unknown, local: unknown, path = ''): unknown {
-  if (path === 'sessions' && Array.isArray(base) && Array.isArray(local)) return [...base, ...local];
-  if (!isObject(base) || !isObject(local)) return local;
+/** Objects merge key by key; scalars and arrays in `over` replace `base`. Top-level `sessions` is the one concatenation (base first), so per-repo and per-user profiles both apply (D-129). */
+export function overlay(base: unknown, over: unknown, path = ''): unknown {
+  if (path === 'sessions' && Array.isArray(base) && Array.isArray(over)) return [...base, ...over];
+  if (!isObject(base) || !isObject(over)) return over;
   const out = { ...base };
-  for (const [k, v] of Object.entries(local)) out[k] = Object.hasOwn(base, k) ? overlay(base[k], v, path ? `${path}.${k}` : k) : v;
+  for (const [k, v] of Object.entries(over)) put(out, k, Object.hasOwn(base, k) ? overlay(base[k], v, path ? `${path}.${k}` : k) : v);
   return out;
 }
 
-/** The committed config, with the sibling `config.local.json` (per user, uncommitted) laid over it. Either may be missing. Each present source is validated on its own before the overlay (a bad committed value must not be masked by a local one); the combined result is validated again, which also enforces `sessions` name uniqueness across both. */
-export function loadConfig(path: string): Config {
-  const base = readJson(path);
-  const local = readJson(join(dirname(path), 'config.local.json'));
-  if (base !== undefined) parseConfig(base);
-  if (local === undefined) return parseConfig(base ?? {});
-  parseConfig(local);
-  return parseConfig(overlay(base ?? {}, local));
+/** True when the entry exists but its target does not (a broken symlink): that is an error, not an absent file. */
+const isDangling = (path: string) => {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Reads one config file and checks its keys and types (ranges are checked on the merged result); null if it does not exist. Errors name the file. */
+function readRaw(path: string): unknown {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT' && !isDangling(path)) return null;
+    throw new Error(`${path}: ${(e as Error).message}`);
+  }
+  try {
+    const raw = JSON.parse(text);
+    checkShape(raw);
+    return raw;
+  } catch (e) {
+    throw new Error(`${path}: ${(e as Error).message}`);
+  }
+}
+
+/** Committed config, with the per-user `localPath` overlaid when it exists (D-128). */
+export function loadConfig(path: string, localPath?: string): Config {
+  const base = readRaw(path);
+  const local = localPath === undefined ? null : readRaw(localPath);
+  if (base === null && local === null) return structuredClone(DEFAULT_CONFIG);
+  const merged = base === null ? local : local === null ? base : overlay(base, local);
+  try {
+    return parseConfig(merged);
+  } catch (e) {
+    // Keys and types passed per file, so only two things can fail here. A profile name used by both files fails the shape check of the
+    // combination: the local file added the second one. Otherwise it is a tier cap: name the file that supplied the effective value.
+    let t: (typeof TIERS)[number];
+    try { t = badTier(checkShape(merged))!; } catch { throw new Error(`${localPath}: ${(e as Error).message}`); }
+    const fromLocal = ((local as Config | null)?.caps?.itemCostUsd?.[t]) !== undefined;
+    throw new Error(`${fromLocal ? localPath : path}: ${(e as Error).message}`);
+  }
 }

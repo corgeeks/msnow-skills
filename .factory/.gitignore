@@ -3,6 +3,4 @@ live/
 worktrees/
 sessions/
 artifacts/
-# Per-user session profiles and personal guidance (D-129); never committed
-config.local.json
-learnings.local.md
+*.local.*

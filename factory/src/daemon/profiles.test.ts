@@ -40,7 +40,7 @@ test('committed and local sessions concatenate, committed first; both resolve in
   const dir = mkdtempSync(join(tmpdir(), 'factory-profiles-'));
   writeFileSync(join(dir, 'config.json'), JSON.stringify({ sessions: [{ name: 'repo', match: {}, skills: ['a'] }, { name: 'repo2', match: {}, skills: ['b'] }] }));
   writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ sessions: [{ name: 'me', match: {}, skills: ['b', 'c'] }] }));
-  const r = resolveProfiles(loadConfig(join(dir, 'config.json')), at);
+  const r = resolveProfiles(loadConfig(join(dir, 'config.json'), join(dir, 'config.local.json')), at);
   assert.deepEqual(r.profiles.map((p) => p.name), ['repo', 'repo2', 'me']);
   assert.deepEqual(r.skills, ['a', 'b', 'c']);
 });

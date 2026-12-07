@@ -450,6 +450,37 @@ test('advisories from a round that triggered rework still reach the PR', async (
   assert.ok((f.calls.find((c) => c[0] === 'commentPr')![2] as string).includes('- harden x'));
 });
 
+test('later review rounds get the previous findings and only the rework diff', async (t) => {
+  const r1 = '```json\n{"verdict":"changes","findings":[{"severity":"blocking","text":"fix a"},{"severity":"advisory","text":"harden x"}]}\n```';
+  const f = setup(t, { script: (c) => c.role === 'review' && c.n === 1 ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${r1}`] : defaultScript(c) });
+  await runChange(f.ctx);
+  const [p1, p2] = f.prompts.filter((p) => p.role === 'review').map((p) => p.prompt);
+  assert.ok(!p1.includes('Previous review round'));
+  assert.ok(p2.includes('## Previous review round\n\n1. [blocking] fix a\n2. [advisory] harden x\n'));
+  const rework = p2.slice(p2.indexOf('## Changes since that review'), p2.indexOf('## Diff ('));
+  assert.ok(rework.includes('factory/f2.txt'));
+  assert.ok(!rework.includes('factory/f1.txt'));
+  assert.ok(p2.slice(p2.indexOf('## Diff (')).includes('factory/f1.txt')); // the full diff stays as context
+});
+
+test('a run whose first review predates D-106 keeps the first-round prompt in later rounds (D-42)', async (t) => {
+  const r1 = '```json\n{"verdict":"changes","findings":[{"severity":"blocking","text":"fix a"}]}\n```';
+  const f = setup(t, { script: (c) => {
+    if (c.role === 'review' && c.n === 1) return ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${r1}`];
+    if (c.role === 'build' && c.n === 2) { // make review 1 look as a pre-D-106 daemon wrote it: pre_sha, no rules marker
+      const row = f.store.listNodeRuns(f.runId).find((n) => n.node === 'review')!;
+      const { rules, ...legacy } = JSON.parse(row.output!);
+      assert.equal(rules, 'D-106');
+      f.store.updateNodeRun(row.id, { output: JSON.stringify(legacy) });
+    }
+    return defaultScript(c);
+  } });
+  await runChange(f.ctx);
+  const prompts = f.prompts.filter((p) => p.role === 'review').map((p) => p.prompt);
+  assert.equal(prompts.length, 2);
+  assert.ok(!prompts[1].includes('Previous review round'));
+});
+
 test('an exhausted review budget opens a failure gate that lists the latest review findings', async (t) => {
   const changes = '```json\n{"verdict":"changes","findings":[{"severity":"blocking","text":"fix a"},{"severity":"advisory","text":"harden x"}]}\n```';
   const f = setup(t, { script: (c) => c.role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${changes}`] : defaultScript(c) });

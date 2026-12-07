@@ -8,6 +8,7 @@ export interface ExecutorVars {
 export interface ReviewerVars {
   item_id: number; title: string; body: string; spec: string; spec_path: string;
   test_cmd: string; diff: string; test_output: string; human_notes: string; architecture_doc: string | null;
+  previous_findings: string; rework_diff: string;
 }
 /**
  * ancestors: rendered ancestor titles/bodies, root first; human_notes: closed gates' notes across all of the item's runs;

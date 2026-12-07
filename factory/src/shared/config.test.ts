@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DEFAULT_CONFIG, loadConfig, parseConfig } from './config.ts';
+import { DEFAULT_CONFIG, loadConfig, overlay, parseConfig } from './config.ts';
 
 test('missing file returns defaults', () => {
   const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
@@ -62,27 +62,92 @@ test('config.local.json: other keys override, sessions concatenate (order: profi
   const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
   writeFileSync(join(dir, 'config.json'), JSON.stringify({ port: 1, caps: { sessionMinutes: 5 }, sessions: [{ name: 'repo', match: {} }] }));
   writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ caps: { sessionMinutes: 9 }, sessions: [{ name: 'me', match: {} }] }));
-  const c = loadConfig(join(dir, 'config.json'));
+  const base = join(dir, 'config.json'), local = join(dir, 'config.local.json');
+  const c = loadConfig(base, local);
   assert.equal(c.caps.sessionMinutes, 9);
   assert.equal(c.caps.sessionCostUsd, DEFAULT_CONFIG.caps.sessionCostUsd);
   assert.equal(c.port, 1);
   writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ sessions: [{ name: 'repo', match: {} }] }));
-  assert.throws(() => loadConfig(join(dir, 'config.json')), /not unique/);
+  assert.throws(() => loadConfig(base, local), (e: Error) => e.message.startsWith(local) && /not unique/.test(e.message));
   writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ sessions: [{ name: 'me', match: {} }] }));
-  assert.deepEqual(loadConfig(join(dir, 'nope.json')).sessions.map((p) => p.name), ['me']); // local alone
+  assert.deepEqual(loadConfig(join(dir, 'nope.json'), local).sessions.map((p) => p.name), ['me']); // local alone
 });
 
 test('config.local.json cannot mask an invalid committed file; a JSON null is not a missing file', () => {
   const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
-  const at = join(dir, 'config.json');
+  const at = join(dir, 'config.json'), local = join(dir, 'config.local.json');
   writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ sessions: [] }));
   for (const bad of [{ sessions: {} }, null, { port: 'x' }]) {
     writeFileSync(at, JSON.stringify(bad));
-    assert.throws(() => loadConfig(at), /config:/);
+    assert.throws(() => loadConfig(at, local), /config:/);
   }
   writeFileSync(at, '{}');
   for (const bad of [{ sessions: {} }, null, { sessions: [{ name: 'a', match: {}, bogus: 1 }] }]) {
     writeFileSync(join(dir, 'config.local.json'), JSON.stringify(bad));
-    assert.throws(() => loadConfig(at), /config:/);
+    assert.throws(() => loadConfig(at, local), /config:/);
   }
+});
+
+test('local overlay: nested scalar overrides, open map merges, absent local file keeps committed values', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
+  const base = join(dir, 'config.json'), local = join(dir, 'config.local.json');
+  writeFileSync(base, JSON.stringify({ caps: { sessionMinutes: 10, sessionCostUsd: 2 }, roles: { reviewer: { a: 'x/y' } } }));
+  assert.equal(loadConfig(base, local).caps.sessionMinutes, 10);
+  writeFileSync(local, JSON.stringify({ caps: { sessionMinutes: 99 }, roles: { reviewer: { b: 'p/q' } } }));
+  const c = loadConfig(base, local);
+  assert.equal(c.caps.sessionMinutes, 99);
+  assert.equal(c.caps.sessionCostUsd, 2);
+  assert.deepEqual(c.roles.reviewer, { a: 'x/y', b: 'p/q' });
+});
+
+test('local overlay: a local-only __proto__ reviewer key is kept as an own entry', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
+  const base = join(dir, 'config.json'), local = join(dir, 'config.local.json');
+  writeFileSync(base, '{"roles":{"reviewer":{"a":"x/y"}}}');
+  writeFileSync(local, '{"roles":{"reviewer":{"__proto__":"p/q"}}}');
+  const r = loadConfig(base, local).roles.reviewer;
+  assert.equal(Object.hasOwn(r, '__proto__'), true);
+  assert.equal(Object.getOwnPropertyDescriptor(r, '__proto__')?.value, 'p/q');
+  assert.equal(r.a, 'x/y');
+  assert.equal(Object.getPrototypeOf(r), Object.prototype);
+});
+
+test('overlay: arrays replace instead of merging, objects merge key by key', () => {
+  assert.deepEqual(overlay({ a: [1, 2], o: { x: 1, y: 2 } }, { a: [3], o: { y: 9 } }), { a: [3], o: { x: 1, y: 9 } });
+});
+
+test('local overlay: unknown key in the local file is rejected and the error names that file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
+  const base = join(dir, 'config.json'), local = join(dir, 'config.local.json');
+  writeFileSync(base, '{}');
+  writeFileSync(local, JSON.stringify({ caps: { bogus: 1 } }));
+  assert.throws(() => loadConfig(base, local), (e: Error) => e.message.includes(local) && /caps\.bogus/.test(e.message));
+});
+
+test('local overlay: tier caps are range-checked on the merged result; a local value can fix an invalid committed one', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
+  const base = join(dir, 'config.json'), local = join(dir, 'config.local.json');
+  writeFileSync(base, JSON.stringify({ caps: { itemCostUsd: { light: 0 } } }));
+  writeFileSync(local, JSON.stringify({ caps: { itemCostUsd: { light: 2 } } }));
+  assert.equal(loadConfig(base, local).caps.itemCostUsd.light, 2);
+  writeFileSync(local, JSON.stringify({ caps: { itemCostUsd: { light: -1 } } }));
+  assert.throws(() => loadConfig(base, local), (e: Error) => e.message.startsWith(local) && !e.message.includes(base) && /caps\.itemCostUsd\.light/.test(e.message));
+  // A bad cap that only the committed file supplies is attributed to it, with or without a local file.
+  writeFileSync(local, JSON.stringify({ caps: { sessionMinutes: 5 } }));
+  for (const args of [[base], [base, local]] as const) {
+    assert.throws(() => loadConfig(args[0], args[1]), (e: Error) => e.message.startsWith(base) && !e.message.includes('undefined') && !e.message.includes(local) && /caps\.itemCostUsd\.light/.test(e.message));
+  }
+});
+
+test('read errors other than ENOENT name the file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
+  assert.throws(() => loadConfig(join(dir, 'config.json'), dir), (e: Error) => e.message.startsWith(dir) && /EISDIR/.test(e.message));
+});
+
+test('local overlay: a dangling local symlink is an error naming the overlay, not an absent file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
+  const base = join(dir, 'config.json'), local = join(dir, 'config.local.json');
+  writeFileSync(base, '{}');
+  symlinkSync(join(dir, 'nowhere.json'), local);
+  assert.throws(() => loadConfig(base, local), (e: Error) => e.message.startsWith(local) && /ENOENT/.test(e.message));
 });
