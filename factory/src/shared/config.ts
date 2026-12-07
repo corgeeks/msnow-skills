@@ -1,5 +1,5 @@
 import { lstatSync, readFileSync } from 'node:fs';
-import { TIERS, type Config } from './types.ts';
+import { TIERS, type Config, type SessionProfile } from './types.ts';
 
 export const DEFAULT_CONFIG: Config = {
   port: 7317,
@@ -13,6 +13,7 @@ export const DEFAULT_CONFIG: Config = {
   git: { stateCommitPrefix: 'factory: state', stateCommitDebounceSec: 60, commitState: true },
   defaultTestCmd: 'npm ci --prefix factory --prefer-offline --no-audit --no-fund && npm test --prefix factory && npm run typecheck --prefix factory',
   architectureDoc: 'docs/factory/architecture.md',
+  sessions: [],
 };
 
 // Maps whose keys are open (any string key, string value).
@@ -20,6 +21,34 @@ const OPEN_MAPS = new Set(['roles.reviewer']);
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
+
+const strings = (v: unknown, at: string): string[] => {
+  if (!Array.isArray(v) || !v.every((x) => typeof x === 'string')) throw new Error(`config: ${at} must be an array of strings`);
+  return v;
+};
+const FIELDS = ['name', 'match', 'skills', 'extensions', 'append'];
+const MATCHERS = ['nodes', 'types', 'projects'];
+
+/** `sessions` is validated explicitly: `merge` does not look inside arrays. Unique names, known fields only, strings only. */
+function sessions(raw: unknown): SessionProfile[] {
+  if (!Array.isArray(raw)) throw new Error('config: sessions must be an array');
+  const names = new Set<string>();
+  return raw.map((p, i) => {
+    const at = `sessions[${i}]`;
+    if (!isObject(p)) throw new Error(`config: ${at} must be an object`);
+    for (const k of Object.keys(p)) if (!FIELDS.includes(k)) throw new Error(`config: unknown key ${at}.${k}`);
+    if (typeof p.name !== 'string' || p.name === '') throw new Error(`config: ${at}.name must be a non-empty string`);
+    if (names.has(p.name)) throw new Error(`config: ${at}.name '${p.name}' is not unique`);
+    names.add(p.name);
+    if (!isObject(p.match)) throw new Error(`config: ${at}.match must be an object`);
+    for (const [k, v] of Object.entries(p.match)) {
+      if (!MATCHERS.includes(k)) throw new Error(`config: unknown key ${at}.match.${k}`);
+      strings(v, `${at}.match.${k}`);
+    }
+    for (const k of ['skills', 'extensions', 'append']) if (k in p) strings(p[k], `${at}.${k}`);
+    return p as unknown as SessionProfile;
+  });
+}
 
 // Own data property: plain assignment of `__proto__` would hit the inherited setter and drop the entry.
 const put = (o: Record<string, unknown>, k: string, v: unknown) =>
@@ -43,6 +72,7 @@ function merge(def: unknown, raw: unknown, path: string): unknown {
     }
     return out;
   }
+  if (path === 'sessions') return sessions(raw);
   if (path === 'architectureDoc') {
     if (raw !== null && !(typeof raw === 'string' && raw !== '')) throw new Error(`config: ${at} must be a non-empty string or null`);
     return raw;
@@ -63,11 +93,12 @@ export function parseConfig(raw: unknown): Config {
   return c;
 }
 
-/** Objects merge key by key; scalars and arrays in `over` replace `base`. */
-export function overlay(base: unknown, over: unknown): unknown {
+/** Objects merge key by key; scalars and arrays in `over` replace `base`. Top-level `sessions` is the one concatenation (base first), so per-repo and per-user profiles both apply (D-129). */
+export function overlay(base: unknown, over: unknown, path = ''): unknown {
+  if (path === 'sessions' && Array.isArray(base) && Array.isArray(over)) return [...base, ...over];
   if (!isObject(base) || !isObject(over)) return over;
   const out = { ...base };
-  for (const [k, v] of Object.entries(over)) put(out, k, Object.hasOwn(base, k) ? overlay(base[k], v) : v);
+  for (const [k, v] of Object.entries(over)) put(out, k, Object.hasOwn(base, k) ? overlay(base[k], v, path ? `${path}.${k}` : k) : v);
   return out;
 }
 
@@ -108,8 +139,10 @@ export function loadConfig(path: string, localPath?: string): Config {
   try {
     return parseConfig(merged);
   } catch (e) {
-    // Keys and types passed per file, so only a tier cap can fail here: name the file that supplied the effective value.
-    const t = badTier(checkShape(merged))!;
+    // Keys and types passed per file, so only two things can fail here. A profile name used by both files fails the shape check of the
+    // combination: the local file added the second one. Otherwise it is a tier cap: name the file that supplied the effective value.
+    let t: (typeof TIERS)[number];
+    try { t = badTier(checkShape(merged))!; } catch { throw new Error(`${localPath}: ${(e as Error).message}`); }
     const fromLocal = ((local as Config | null)?.caps?.itemCostUsd?.[t]) !== undefined;
     throw new Error(`${fromLocal ? localPath : path}: ${(e as Error).message}`);
   }

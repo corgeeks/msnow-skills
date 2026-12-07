@@ -24,7 +24,7 @@ export interface NewProject { key: string; name: string; description?: string }
 export interface NewRun { item_id: number; template: string; attempt?: number }
 export type RunPatch = Partial<Pick<Run, 'branch' | 'worktree' | 'pr_number' | 'pr_url' | 'head_sha' | 'cost_usd' | 'started_at' | 'ended_at'>>;
 export interface NewNodeRun { run_id: number; node: string; iteration?: number; model?: string | null; session_file?: string | null }
-export type NodeRunPatch = Partial<Pick<NodeRun, 'model' | 'session_file' | 'cost_usd' | 'output' | 'started_at' | 'ended_at'>>;
+export type NodeRunPatch = Partial<Pick<NodeRun, 'model' | 'session_file' | 'cost_usd' | 'output' | 'profiles' | 'started_at' | 'ended_at'>>;
 export interface NewGate {
   run_id: number; node: string; kind: string; question: string; recommendation?: string | null;
   artifacts?: Omit<GateArtifact, 'id' | 'gate_id'>[];
@@ -34,7 +34,7 @@ const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 const CLOSED: Record<ItemStatus, boolean> = { draft: false, ready: false, queued: false, active: false, blocked: false, done: true, cancelled: true };
 const ITEM_COLS = ['type', 'title', 'body', 'spec_path', 'tier', 'test_cmd', 'priority', 'template'] as const;
 const RUN_COLS = ['branch', 'worktree', 'pr_number', 'pr_url', 'head_sha', 'cost_usd', 'started_at', 'ended_at'] as const;
-const NODE_COLS = ['model', 'session_file', 'cost_usd', 'output', 'started_at', 'ended_at'] as const;
+const NODE_COLS = ['model', 'session_file', 'cost_usd', 'output', 'profiles', 'started_at', 'ended_at'] as const;
 
 interface Scope { item_id?: number | null; run_id?: number | null; node?: string | null }
 type Row = Record<string, SQLInputValue>;

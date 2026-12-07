@@ -1,12 +1,15 @@
 import { randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { constants } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { ingest, symlinked } from './artifacts.ts';
 import { git } from './git.ts';
+import { resolveProfiles } from './profiles.ts';
 import { computeRetro } from './retro.ts';
 import { ConflictError, type NodeRunPatch, type Store } from './store.ts';
 import type { ChangeContext } from './template-change.ts';
-import { costGatePrefix, isCostGate, type Config, type Gate, type ItemStatus, type NodeRun, type Run, type RunStatus, type Tier } from '../shared/types.ts';
+import { costGatePrefix, isCostGate, type Config, type Gate, type ItemStatus, type NodeRun, type Run, type RunStatus, type Tier, type WorkItem } from '../shared/types.ts';
 
 // Shared by every template runner: cost cap, gate history helpers, the per-run kit, and the re-entrant driver with fail-fast (D-41).
 
@@ -52,6 +55,40 @@ export function costGate<N extends string>(i: StepInput, node: N): { kind: 'open
   // At least one micro-dollar of headroom: a sub-micro tier cap would otherwise round to the spend it was approved at and gate again at once.
   const cap = micros(i.approvedSpend) + Math.max(1, micros(i.config.caps.itemCostUsd[i.tier ?? 'standard']));
   return micros(i.itemCost) >= cap ? { kind: 'open_cost_gate', node, spent: i.itemCost, cap: cap / 1e6 } : undefined;
+}
+
+const MAX_APPEND = 64 * 1024;
+const CUT_NOTE = '\n\n[session profile text truncated at 64 KiB]\n';
+/** Session profile text is wrapped in these and put ahead of the node's prompt (D-129). */
+export const PROFILE_OPEN = 'Guidance from the session profiles configured for this repository. It applies to the whole task below.\n\n<session-profile>\n';
+export const PROFILE_CLOSE = '</session-profile>\n\n';
+
+/** The first `n` bytes of `text`; a multi-byte character split by the cut is dropped. */
+const headBytes = (text: string, n: number) => Buffer.from(text).subarray(0, n).toString().replace(/\uFFFD$/, '');
+
+/** `text` cut to `max` bytes including a closing note; unchanged if it fits, empty if not even the note fits. */
+function cutTo(text: string, max: number, note: string): string {
+  if (Buffer.byteLength(text) <= max) return text;
+  const keep = max - Buffer.byteLength(note);
+  return keep >= 0 ? headBytes(text, keep) + note : '';
+}
+
+/** The first `max` bytes of a regular file as text (anything else throws). A cut inside a multi-byte character yields U+FFFD at the very end, which is dropped with the rest of the overflow when the text is cut. */
+async function readHead(path: string, max: number): Promise<string> {
+  // Nonblocking: a named pipe without a writer must not hang the open before the session timeout exists.
+  const fh = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    if (!(await fh.stat()).isFile()) throw new Error(`session profile file is not a regular file: ${path}`);
+    // A short read is not EOF: read until EOF or `max` bytes.
+    const buf = Buffer.alloc(max);
+    let n = 0;
+    while (n < max) {
+      const { bytesRead } = await fh.read(buf, n, max - n, n);
+      if (bytesRead === 0) break;
+      n += bytesRead;
+    }
+    return buf.toString('utf8', 0, n);
+  } finally { await fh.close(); }
 }
 
 export type RunKit = ReturnType<typeof runKit>;
@@ -136,9 +173,56 @@ export function runKit(ctx: ChangeContext) {
       store.recordRetro(retro);
       end('completed');
     },
-    async session(node: string, prompt: string, model: string, cwd: string) {
-      const o = await ctx.runSession(prompt, {
-        cwd, model, sessionDir: paths.sessionsDir,
+    /** D-129: runs the profiles matching `i` and `node` into the session: skill instructions, persona files and personal learnings as one block ahead of the prompt, extensions as `-e`. A missing append or extension file throws (fails the node, D-41); `.factory/learnings.local.md` is optional. */
+    async session(i: WorkItem, node: string, prompt: string, model: string, cwd: string) {
+      const r = resolveProfiles(config, { node, type: i.type, project_key: i.project_key });
+      const abs = (p: string) => {
+        if (p.trim() === '') throw new Error('session profile path is empty'); // resolve('') is the repo root, which omp would treat as extension discovery
+        return resolve(paths.root, p);
+      }; // normalizes relative and absolute alike, so aliases of one file dedupe
+      const extensions = [...new Set(r.extensions.map(abs))].map((e) => {
+        // Present and readable before omp spawns: omp swallows a load failure, which would end a review node as a `changes` verdict instead of failing it. What a directory holds is omp's to judge: besides extension entries it may carry only resources (e.g. skills/), which omp's omp-plugins provider loads from `-e` roots.
+        try {
+          const st = statSync(e);
+          if (!st.isFile() && !st.isDirectory()) throw Object.assign(new Error('not a file'), { code: 'NOTFILE' });
+          accessSync(e, st.isDirectory() ? constants.R_OK | constants.X_OK : constants.R_OK);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          throw new Error(`session profile extension ${code === 'ENOENT' ? 'not found' : code === 'NOTFILE' ? 'is not a regular file or directory' : 'not readable'}: ${e}`);
+        }
+        return e;
+      });
+      // File contents are appended verbatim (leading indentation can be Markdown); separators go outside them.
+      // `used` is the exact byte count of the final text so far plus the joining "\n" before the next part, so a read that overflows is always seen as an overflow.
+      const parts: string[] = [];
+      let used = 0;
+      const add = (p: string) => {
+        const q = p.endsWith('\n') ? p : `${p}\n`;
+        parts.push(q);
+        used += Buffer.byteLength(q) + 1;
+      };
+      for (const s of r.skills) add(`Read skill://${s} before you start; follow it.`);
+      /** Appends a file under a heading, reading no more than the remaining prompt budget (+1 byte, so overflow shows). Every file is still opened and read at least a byte, so a bad path past the cutoff fails too. */
+      const file = async (heading: string, path: string, optional = false) => {
+        const head = `## ${heading}\n\n`;
+        let body: string;
+        try { body = await readHead(path, Math.max(1, MAX_APPEND - used - Buffer.byteLength(head) + 1)); } catch (e) {
+          if (optional && (e as NodeJS.ErrnoException).code === 'ENOENT') return;
+          throw e;
+        }
+        add(head + body);
+      };
+      for (const a of r.append) await file(a.profile, abs(a.path));
+      await file('Personal learnings', join(paths.root, '.factory', 'learnings.local.md'), true);
+      // The text leads the prompt. It is not passed as `--append-system-prompt`: that flag replaces omp's own APPEND_SYSTEM.md discovery, which stays omp's business (D-129).
+      const text = parts.length ? cutTo(parts.join('\n'), MAX_APPEND, CUT_NOTE) : '';
+      halt(); // a stop during the file reads must not persist state or spawn omp past the kill sweep
+      const names = r.profiles.map((p) => p.name);
+      // Recorded on the node row (the activity line below is transient SSE).
+      store.updateNodeRun(cur!.id, { profiles: JSON.stringify(names) });
+      if (names.length) bus.publishActivity({ run_id: runId, node, text: `profiles: ${names.join(', ')}`, at: now() });
+      const o = await ctx.runSession(text ? `${PROFILE_OPEN}${text}${PROFILE_CLOSE}${prompt}` : prompt, {
+        cwd, model, sessionDir: paths.sessionsDir, extensions,
         timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
         onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
       });

@@ -35,6 +35,8 @@ export interface Run {
 export interface NodeRun {
   id: number; run_id: number; node: string; iteration: number; status: NodeStatus;
   model: string | null; session_file: string | null; cost_usd: number; output: string | null;
+  /** D-129: JSON array of the session profile names applied to this attempt; null if the node ran no profile-aware session. */
+  profiles: string | null;
   started_at: string | null; ended_at: string | null;
 }
 export interface Gate {
@@ -71,6 +73,14 @@ export interface Retro {
   run_id: number; failures: string[]; findings: string[]; rework_count: number;
   cost_usd: number; duration_s: number; notes: string;
 }
+/** D-129: a session profile; the ones whose `match` fits a node run add skills, extensions and persona files to its omp session. A missing matcher matches anything. */
+export interface SessionProfile {
+  name: string;
+  match: { nodes?: string[]; types?: string[]; projects?: string[] };
+  skills?: string[];
+  extensions?: string[];  // paths, repo-relative or absolute
+  append?: string[];      // paths of persona/guidance markdown, repo-relative or absolute
+}
 export interface Config {
   port: number;
   roles: {
@@ -84,4 +94,6 @@ export interface Config {
   defaultTestCmd: string;
   /** Repo-relative path of the architecture doc the prompts point agents at; null omits those references. */
   architectureDoc: string | null;
+  /** Session profiles (D-129); the committed and local arrays are concatenated, committed first. */
+  sessions: SessionProfile[];
 }

@@ -146,7 +146,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
           previous_decision: prev?.gate?.decision ? `${prev.gate.decision}${prev.gate.note ? `: ${prev.gate.note}` : ''}` : 'no decision recorded',
           artifacts_dir: k.stage(),
         });
-        const o = await k.session('plan', prompt, model, w);
+        const o = await k.session(i, 'plan', prompt, model, w);
         if (k.contain(w, pre)) reverted = true;
         if (o.status !== 'completed') throw new Error(`planner session ${o.status}${o.error ? `: ${o.error}` : ''}`);
         const plan = parsePlan(o.finalText);

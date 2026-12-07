@@ -58,6 +58,36 @@ test('architectureDoc: default, non-empty string or null accepted; anything else
   for (const v of ['', 1, true, {}, []]) assert.throws(() => parseConfig({ architectureDoc: v }), /architectureDoc/);
 });
 
+test('config.local.json: other keys override, sessions concatenate (order: profiles.test.ts)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ port: 1, caps: { sessionMinutes: 5 }, sessions: [{ name: 'repo', match: {} }] }));
+  writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ caps: { sessionMinutes: 9 }, sessions: [{ name: 'me', match: {} }] }));
+  const base = join(dir, 'config.json'), local = join(dir, 'config.local.json');
+  const c = loadConfig(base, local);
+  assert.equal(c.caps.sessionMinutes, 9);
+  assert.equal(c.caps.sessionCostUsd, DEFAULT_CONFIG.caps.sessionCostUsd);
+  assert.equal(c.port, 1);
+  writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ sessions: [{ name: 'repo', match: {} }] }));
+  assert.throws(() => loadConfig(base, local), (e: Error) => e.message.startsWith(local) && /not unique/.test(e.message));
+  writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ sessions: [{ name: 'me', match: {} }] }));
+  assert.deepEqual(loadConfig(join(dir, 'nope.json'), local).sessions.map((p) => p.name), ['me']); // local alone
+});
+
+test('config.local.json cannot mask an invalid committed file; a JSON null is not a missing file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
+  const at = join(dir, 'config.json'), local = join(dir, 'config.local.json');
+  writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ sessions: [] }));
+  for (const bad of [{ sessions: {} }, null, { port: 'x' }]) {
+    writeFileSync(at, JSON.stringify(bad));
+    assert.throws(() => loadConfig(at, local), /config:/);
+  }
+  writeFileSync(at, '{}');
+  for (const bad of [{ sessions: {} }, null, { sessions: [{ name: 'a', match: {}, bogus: 1 }] }]) {
+    writeFileSync(join(dir, 'config.local.json'), JSON.stringify(bad));
+    assert.throws(() => loadConfig(at, local), /config:/);
+  }
+});
+
 test('local overlay: nested scalar overrides, open map merges, absent local file keeps committed values', () => {
   const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
   const base = join(dir, 'config.json'), local = join(dir, 'config.local.json');

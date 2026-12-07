@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
@@ -9,7 +10,7 @@ import { runSession, type SessionOptions } from './omp.ts';
 import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
 import { cutDiff, INTERRUPTED, nextStep, RESTART_HINT, REVERTED, runChange, type ChangeContext } from './template-change.ts';
-import { costGateSpend, type StepInput } from './run-kit.ts';
+import { costGateSpend, PROFILE_CLOSE, PROFILE_OPEN, type StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { testText } from './retro.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
@@ -812,4 +813,173 @@ test('touches_factory: leading-space package dir is detected; a diff elsewhere i
   assert.equal(await touches(' factory', (r) => join(r, ' factory')), true);
   assert.equal(await touches('other', (r) => join(r, ' factory')), false);
   assert.equal(await touches('anything', (r) => r), true);
+});
+
+// ── session profiles (D-129) ──
+
+function profiled(t: TestContext, learnings: boolean) {
+  const f: ReturnType<typeof setup> = setup(t, {
+    script: ({ role }) => [`FAKE_OMP_ARGV_FILE=${f.dir}/argv-${role}.json`, ...defaultScript({ role, n: 1 })],
+  });
+  mkdirSync(join(f.root, '.factory', 'personas'), { recursive: true });
+  writeFileSync(join(f.root, '.factory', 'personas', 'ui.md'), 'Be a picky UI reviewer.\n');
+  writeFileSync(join(f.root, 'ext.ts'), '');
+  if (learnings) writeFileSync(join(f.root, '.factory', 'learnings.local.md'), 'Prefer small diffs.\n');
+  f.ctx.config = { ...config, sessions: [
+    { name: 'ui', match: { nodes: ['build'] }, skills: ['impeccable'], extensions: ['ext.ts'], append: ['.factory/personas/ui.md'] },
+    { name: 'mine', match: {}, extensions: ['ext.ts'] },
+  ] };
+  const argv = (role: string): string[] => JSON.parse(readFileSync(join(f.dir, `argv-${role}.json`), 'utf8'));
+  /** The session profile block at the head of the role's first prompt; '' when the prompt has none. */
+  const appended = (role: string) => {
+    const p = f.prompts.find((x) => x.role === role)!.prompt;
+    return p.startsWith(PROFILE_OPEN) ? p.slice(PROFILE_OPEN.length, p.indexOf(PROFILE_CLOSE)) : '';
+  };
+  return Object.assign(f, { argv, appended });
+}
+
+test('profiles reach the session: -e once per extension, one prompt block with skill line, persona and personal learnings; first activity names the profiles', async (t) => {
+  const f = profiled(t, true);
+  const acts: Activity[] = [];
+  f.bus.subscribeActivity((a) => acts.push(a));
+  await runChange(f.ctx);
+  const a = f.argv('build');
+  assert.deepEqual(a.flatMap((x, i) => (x === '-e' ? [a[i + 1]] : [])), [join(f.root, 'ext.ts')]);
+  assert.ok(!a.includes('--append-system-prompt'));
+  assert.equal(f.appended('build'), 'Read skill://impeccable before you start; follow it.\n\n## ui\n\nBe a picky UI reviewer.\n\n## Personal learnings\n\nPrefer small diffs.\n');
+  assert.equal(f.appended('review'), '## Personal learnings\n\nPrefer small diffs.\n'); // profile 'ui' is build-only
+  assert.deepEqual(f.argv('review').filter((x) => x === '-e').length, 1); // 'mine' matches every node
+  assert.deepEqual(acts.filter((x) => x.node === 'build').map((x) => x.text).slice(0, 1), ['profiles: ui, mine']);
+  assert.deepEqual(JSON.parse(f.row('build', 1)!.profiles!), ['ui', 'mine']); // survives for late subscribers
+});
+
+test('an oversized persona is read only up to the budget and truncated with a note; a bad path past the cutoff still fails the node', async (t) => {
+  const f = profiled(t, false);
+  writeFileSync(join(f.root, '.factory', 'personas', 'ui.md'), 'x'.repeat(5 << 20));
+  writeFileSync(join(f.root, '.factory', 'personas', 'two.md'), 'second');
+  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'ui', match: {}, append: ['.factory/personas/ui.md', '.factory/personas/two.md'] }] };
+  await runChange(f.ctx);
+  assert.equal(f.row('build', 1)?.status, 'completed');
+  assert.ok(Buffer.byteLength(f.appended('build')) <= 64 * 1024);
+  assert.match(f.appended('build'), /\[session profile text truncated at 64 KiB\]\n$/);
+
+  const g = profiled(t, false);
+  writeFileSync(join(g.root, '.factory', 'personas', 'ui.md'), 'x'.repeat(100_000));
+  g.ctx.config = { ...g.ctx.config, sessions: [{ name: 'ui', match: {}, append: ['.factory/personas/ui.md', '.factory/personas/gone.md'] }] };
+  await runChange(g.ctx);
+  assert.equal(g.row('build', 1)?.status, 'failed');
+});
+
+test('newline-terminated files ahead of an oversized persona still get the truncation note', async (t) => {
+  const f = profiled(t, false);
+  const d = join(f.root, '.factory', 'personas');
+  writeFileSync(join(d, 'a.md'), 'a\n');
+  writeFileSync(join(d, 'b.md'), 'b\n');
+  writeFileSync(join(d, 'ui.md'), 'x'.repeat(100_000));
+  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'p', match: {}, append: ['.factory/personas/a.md', '.factory/personas/b.md', '.factory/personas/ui.md'] }] };
+  await runChange(f.ctx);
+  assert.ok(Buffer.byteLength(f.appended('build')) <= 64 * 1024);
+  assert.match(f.appended('build'), /\[session profile text truncated at 64 KiB\]\n$/);
+});
+
+test('profile text never becomes --append-system-prompt, so omp keeps its own APPEND_SYSTEM.md discovery; a profile with no text leaves the prompt as it was', async (t) => {
+  const f = profiled(t, true);
+  mkdirSync(join(f.wt.path, '.omp'), { recursive: true });
+  writeFileSync(join(f.wt.path, '.omp', 'APPEND_SYSTEM.md'), 'Project guidance.\n');
+  await runChange(f.ctx);
+  for (const role of ['build', 'review']) assert.ok(!f.argv(role).includes('--append-system-prompt'));
+  assert.ok(!f.appended('build').includes('Project guidance.'));
+  const build = f.prompts.find((x) => x.role === 'build')!.prompt;
+  assert.ok(build.startsWith(PROFILE_OPEN) && build.slice(build.indexOf(PROFILE_CLOSE) + PROFILE_CLOSE.length).startsWith('# '));
+
+  const g = profiled(t, false);
+  g.ctx.config = { ...g.ctx.config, sessions: [{ name: 'x', match: {}, extensions: ['ext.ts'] }] };
+  await runChange(g.ctx);
+  assert.ok(g.prompts.find((x) => x.role === 'build')!.prompt.startsWith('# '));
+  assert.equal(g.appended('build'), '');
+});
+
+test('an extension named twice (relative and a non-normalized absolute alias) is passed once; persona and learnings text is not trimmed', async (t) => {
+  const f = profiled(t, false);
+  writeFileSync(join(f.root, '.factory', 'personas', 'ui.md'), '    indented();\n');
+  writeFileSync(join(f.root, '.factory', 'learnings.local.md'), '\tfirst\n');
+  f.ctx.config = { ...f.ctx.config, sessions: [...f.ctx.config.sessions, { name: 'abs', match: {}, extensions: [`${f.root}/./ext.ts`] }] };
+  await runChange(f.ctx);
+  const a = f.argv('build');
+  assert.deepEqual(a.flatMap((x, i) => (x === '-e' ? [a[i + 1]] : [])), [join(f.root, 'ext.ts')]);
+  assert.ok(f.appended('build').includes('## ui\n\n    indented();\n'));
+  assert.ok(f.appended('build').endsWith('## Personal learnings\n\n\tfirst\n'));
+});
+
+test('a missing learnings.local.md is fine; a missing append or extension file fails the node', async (t) => {
+  const f = profiled(t, false);
+  await runChange(f.ctx);
+  assert.equal(f.row('build', 1)?.status, 'completed');
+  assert.ok(!f.appended('build').includes('Personal learnings'));
+
+  for (const gone of ['.factory/personas/ui.md', 'ext.ts']) {
+    const g = profiled(t, false);
+    rmSync(join(g.root, gone));
+    await runChange(g.ctx);
+    assert.equal(g.row('build', 1)?.status, 'failed');
+    assert.match(g.row('build', 1)!.output!, /not found|ENOENT/);
+    assert.equal(g.store.getRun(g.runId).status, 'failed');
+  }
+});
+
+test('an empty path, or an append file that is a named pipe, fails the node instead of hanging', async (t) => {
+  for (const bad of ['empty-ext', 'blank-append', 'fifo']) {
+    const g = profiled(t, false);
+    const [prof] = g.ctx.config.sessions;
+    if (bad === 'empty-ext') prof.extensions = [''];
+    if (bad === 'blank-append') prof.append = ['  '];
+    if (bad === 'fifo') {
+      rmSync(join(g.root, '.factory', 'personas', 'ui.md'));
+      execFileSync('mkfifo', [join(g.root, '.factory', 'personas', 'ui.md')]);
+    }
+    await runChange(g.ctx);
+    assert.equal(g.row('build', 1)?.status, 'failed', bad);
+    assert.match(g.row('build', 1)!.output!, /empty|not a regular file/, bad);
+  }
+});
+
+test('an unreadable extension fails the review node instead of becoming a changes verdict', async (t) => {
+  const f = profiled(t, false);
+  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['ext.ts'] }] };
+  chmodSync(join(f.root, 'ext.ts'), 0o000);
+  try { readFileSync(join(f.root, 'ext.ts')); t.skip('running as a user that can read mode 000 files'); return; } catch { /* unreadable, as intended */ }
+  await runChange(f.ctx);
+  assert.equal(f.row('build', 1)?.status, 'completed');
+  assert.equal(f.row('review', 1)?.status, 'failed');
+  assert.match(f.row('review', 1)!.output!, /extension not readable/);
+  assert.equal(f.store.getRun(f.runId).status, 'failed');
+});
+
+test('an extension directory is passed through whatever it holds, so a resource-only package reaches omp; a FIFO extension never does', async (t) => {
+  const f = profiled(t, false);
+  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['pack'] }] };
+  mkdirSync(join(f.root, 'pack', 'skills', 'review'), { recursive: true });
+  writeFileSync(join(f.root, 'pack', 'skills', 'review', 'SKILL.md'), '# review\n');
+  await runChange(f.ctx);
+  assert.equal(f.row('review', 1)?.status, 'completed');
+  const a = f.argv('review');
+  assert.equal(a[a.indexOf('-e') + 1], join(f.root, 'pack'));
+
+  const g = profiled(t, false);
+  g.ctx.config = { ...g.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['ext.ts'] }] };
+  rmSync(join(g.root, 'ext.ts'));
+  execFileSync('mkfifo', [join(g.root, 'ext.ts')]);
+  await runChange(g.ctx);
+  assert.equal(g.row('review', 1)?.status, 'failed');
+  assert.match(g.row('review', 1)!.output!, /not a regular file or directory/);
+});
+
+test('a multi-byte persona is cut on a character boundary and the prompt ends with the truncation note', async (t) => {
+  const f = profiled(t, false);
+  writeFileSync(join(f.root, '.factory', 'personas', 'ui.md'), 'é'.repeat(40_000));
+  await runChange(f.ctx);
+  const text = f.appended('build');
+  assert.ok(Buffer.byteLength(text) <= 64 * 1024);
+  assert.match(text, /\[session profile text truncated at 64 KiB\]\n$/);
+  assert.ok(!text.includes('\uFFFD'));
 });
