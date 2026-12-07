@@ -168,7 +168,7 @@ Without the link, use `node <checkout>/factory/src/cli/main.ts <command>` in pla
 
 ### 3. Set up the target repository
 
-Create `.factory/config.json` in the repository root. Every key is optional and unknown keys are rejected; this example sets all of them to the defaults except `defaultTestCmd`, which you must replace with your repository's own check (the default runs this repository's tests):
+Create `.factory/config.json` in the repository root. Every key is optional and unknown keys are rejected; this example sets every key to its default except two target-specific ones: `defaultTestCmd`, which you must replace with your repository's own check (the default runs this repository's tests), and `architectureDoc` (the default is `docs/factory/architecture.md`, this repository's doc; the example's `docs/architecture.md` stands for your own):
 
 ```json
 {
@@ -182,12 +182,13 @@ Create `.factory/config.json` in the repository root. Every key is optional and 
   "loop": { "maxBuildAttempts": 3, "maxReviewRounds": 2, "maxParallel": 2 },
   "git": { "stateCommitPrefix": "factory: state", "stateCommitDebounceSec": 60, "commitState": true },
   "defaultTestCmd": "npm ci --no-audit --no-fund && npm test",
-  "architectureDoc": "docs/architecture.md"
+  "architectureDoc": "docs/architecture.md",
+  "sessions": []
 }
 ```
 
 - `port` — HTTP/UI port.
-- `roles` — `planner` model; `executor` model per tier (`heavy`, `standard`, `light`); `reviewer` maps an executor's model family to the model that reviews it (an open map). Review always crosses families.
+- `roles` — `planner` is parsed but does not select the plan loop's model: the planner session runs at `executor.heavy`, so change that to change the planner. `executor` model per tier (`heavy`, `standard`, `light`); `reviewer` maps an executor's model family to the model that reviews it (an open map). Review always crosses families.
 - `caps` — `sessionMinutes` and `sessionCostUsd` limit one omp session; `itemCostUsd` (per tier, each > 0) limits an item's total spend across runs. At the cap the item stops at a cost gate for you to decide.
 - `loop` — `maxParallel` items at once, `maxBuildAttempts` per run, `maxReviewRounds`.
 - `git` — `stateCommitPrefix` and `stateCommitDebounceSec` for state commits; `commitState` chooses committed or personal DB (below).
@@ -219,7 +220,7 @@ artifacts/
 
 Commit `.factory/config.json` and `.factory/.gitignore` and push them to `origin/main`.
 
-**GitHub access.** The daemon reaches GitHub over HTTPS with the `gh` token, never SSH: `git@github.com:` remotes are rewritten for its own git calls only, and your remote URL is untouched (D-45). Run `gh auth login`, not an SSH agent setup.
+**GitHub access.** The daemon reaches GitHub over HTTPS with the `gh` token, never SSH: `git@github.com:owner/repo` remotes are rewritten to HTTPS for its own git calls only, and your remote URL is untouched (D-45). Use an HTTPS `origin` or that `git@github.com:` shorthand; an `ssh://git@github.com/...` origin is not rewritten and would use SSH. Run `gh auth login`, not an SSH agent setup.
 
 **Branch protection.** The daemon pushes state commits to `main` and merges with `gh pr merge --squash`, and the merge gate is your decision (D-21). Turn off branch protection for `main`: no required reviews, no required status checks, no push restrictions, or merges and state commits fail.
 
@@ -237,7 +238,7 @@ Open <http://127.0.0.1:7317> (or your `port`) for the UI, where you decide gates
 factory status        # counts, active items, open gates, waiting items
 ```
 
-`--port n` goes after the command (`factory status --port 7318`) and overrides `port` in config. To keep the daemon running, use a systemd `--user` unit (`~/.config/systemd/user/factory.service`):
+`--port n` goes after the command (`factory status --port 7318`) and overrides `port` in config. Client commands read only `config.json`, not `config.local.json`: if you set `port` in the local overlay, pass the same `--port` to every client command (`status`, `add`, `start`, `approve`, ...). To keep the daemon running, use a systemd `--user` unit (`~/.config/systemd/user/factory.service`):
 
 ```ini
 [Unit]
@@ -267,10 +268,10 @@ The run stops at a **merge gate** with the PR link. Decide it:
 
 ```bash
 factory approve <gate-id> --note "ok"    # squash-merges the PR
-factory reject <gate-id> --note "why"    # closes the run, item back to ready; the note reaches the next run
+factory reject <gate-id> --note "why"    # closes the run, item back to ready; the note is posted on the PR
 ```
 
-If a node exhausts its attempts, a **failure gate** opens: `approve` grants another full budget, `reject` cancels the item, and `override` skips to the merge gate with the last tested commit. At `caps.itemCostUsd` a **cost gate** opens: `approve` grants one more tier cap of headroom, `reject` cancels the item. Items can wait on others (`add --depends-on 1,2`); `factory undep <id> <depends-on-id>` removes an edge that is blocking one.
+If a node exhausts its attempts, a **failure gate** opens: `approve` grants another full budget, `reject` cancels the item, and `override` skips to the merge gate with the last tested commit. `override` is accepted only on a review or test failure gate (not build, and not a cost gate), and only when the run's latest test passed on exactly the commit the run branch now points at; otherwise the API refuses it. At `caps.itemCostUsd` a **cost gate** opens: `approve` grants one more tier cap of headroom, `reject` cancels the item. Items can wait on others (`add --depends-on 1,2`); `factory undep <id> <depends-on-id>` removes an edge that is blocking one.
 
 **First plan loop.** For a larger goal, let the planner split it:
 
@@ -290,11 +291,11 @@ factory start --all       # queue every ready leaf
 - `status [--json]` — counts, active items, open gates, waiting items.
 - `show <id> [--json]` — item detail with runs and gates.
 - `brief <id>` — markdown brief of an item (children, runs, gates, latest plan proposal, last retro).
-- `add --title T [--type] [--parent id] [--project KEY] [--body] [--spec path] [--tier heavy|standard|light] [--template change|plan] [--test-cmd c] [--depends-on 1,2] [--ready]` — create an item; prints its id.
+- `add --title T [--type TYPE] [--parent id] [--project KEY] [--body BODY] [--spec path] [--tier heavy|standard|light] [--template change|plan] [--test-cmd c] [--depends-on 1,2] [--ready]` — create an item; prints its id.
 - `project add KEY --name N [--description D]`, `projects` — create and list projects (KEY: A–Z, then up to 9 of A–Z or 0–9).
 - `import <prd-dir> [--dry-run]` — import a PRD directory as a work-item tree (needs `yq`, `jq`).
 - `start <id...> | --all` — queue ready leaves (`ready` → `queued`).
-- `approve|reject <gate-id> [--note N]`; `override <gate-id> [--note N]` (failure gates only).
+- `approve|reject <gate-id> [--note N]`; `override <gate-id> [--note N]` (review/test failure gates with a passing latest test at the branch tip only).
 - `undep <id> <depends-on-id>` — remove a dependency edge.
 - `watch [id...] [--activity] [--json]` — follow the event stream live for the given items and their descendants, or for everything. Ctrl-C exits 0.
 - `wait <id> [--timeout sec]` — block until the item or a descendant needs you or is finished. Exit codes: 0 done, 3 a gate is open (prints it), 4 timeout, 5 cancelled; 1 API or import error, 2 daemon unreachable, 64 usage.
@@ -328,7 +329,7 @@ git push origin factory-v1.2.3
 gh release create factory-v1.2.3 --generate-notes
 ```
 
-Bump MAJOR for a breaking config or schema change (a removed or renamed config key, or a DB migration that older checkouts cannot read); MINOR for new commands, config keys or behaviour; PATCH for fixes. To pin a consumer, `git fetch --tags && git checkout factory-v1.2.3` in its checkout, then follow Upgrade; to track the latest, stay on `main`.
+Bump MAJOR for a breaking config or schema change (a removed or renamed config key, or a DB migration that older checkouts cannot read); MINOR for new commands, config keys or behaviour; PATCH for fixes. To pin a consumer, `git fetch --tags && git checkout factory-v1.2.3` in its checkout, then skip Upgrade's `git pull` (a tag checkout is a detached HEAD, so it would fail) and run its `npm ci --prefix factory` and `npm run build:ui --prefix factory`, then restart the daemon; to track the latest, stay on `main`.
 
 ## Layout
 
