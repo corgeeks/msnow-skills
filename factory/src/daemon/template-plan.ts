@@ -2,9 +2,11 @@ import { buildPlannerPrompt } from './prompts.ts';
 import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
 import type { Store } from './store.ts';
-import { TEMPLATES, TIERS, isCostGate, type Gate, type NodeRun, type Run, type Template, type Tier } from '../shared/types.ts';
+import { TIERS, isCostGate, type Gate, type NodeRun, type Run, type Tier } from '../shared/types.ts';
 
-export interface PlanChild { title: string; body: string; tier: Tier; template: Template; test_cmd?: string; depends_on: number[] }
+/** The templates a planner may give its children; `learn` items are added by hand. */
+const PLAN_TEMPLATES = ['change', 'plan'] as const;
+export interface PlanChild { title: string; body: string; tier: Tier; template: (typeof PLAN_TEMPLATES)[number]; test_cmd?: string; depends_on: number[] }
 export interface Plan { summary: string; children: PlanChild[] }
 
 export type Step =
@@ -31,7 +33,7 @@ export function parsePlan(text: string): Plan {
     if (typeof c.title !== 'string' || !c.title.trim()) bad(`${at}: title must be a non-empty string`);
     if (typeof c.body !== 'string' || !c.body.trim()) bad(`${at}: body must be a non-empty string`);
     if (!(TIERS as readonly unknown[]).includes(c.tier)) bad(`${at}: unknown tier ${JSON.stringify(c.tier)}`);
-    if (!(TEMPLATES as readonly unknown[]).includes(c.template)) bad(`${at}: unknown template ${JSON.stringify(c.template)}`);
+    if (!(PLAN_TEMPLATES as readonly unknown[]).includes(c.template)) bad(`${at}: unknown template ${JSON.stringify(c.template)}`);
     if (c.test_cmd !== undefined && (typeof c.test_cmd !== 'string' || !c.test_cmd.trim())) bad(`${at}: test_cmd must be a non-empty string`);
     const deps = c.depends_on;
     if (!Array.isArray(deps)) bad(`${at}: depends_on must be an array`);
@@ -40,7 +42,7 @@ export function parsePlan(text: string): Plan {
       if (d === i) bad(`${at} depends on itself`);
     }
     return {
-      title: (c.title as string).trim(), body: c.body as string, tier: c.tier as Tier, template: c.template as Template,
+      title: (c.title as string).trim(), body: c.body as string, tier: c.tier as Tier, template: c.template as PlanChild['template'],
       ...(c.test_cmd !== undefined && { test_cmd: c.test_cmd as string }), depends_on: [...new Set(deps as number[])],
     };
   });

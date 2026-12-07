@@ -18,6 +18,10 @@ export interface PlannerVars {
   item_id: number; title: string; body: string; ancestors: string; human_notes: string; architecture_doc: string | null;
   previous_proposal: string; previous_attempt: number; previous_decision: string; artifacts_dir: string;
 }
+/** question: the item body (or a general-review instruction); digest: `renderLearnDigest` of the recent terminal runs. */
+export interface LearnerVars {
+  item_id: number; title: string; question: string; architecture_doc: string | null; digest: string; artifacts_dir: string;
+}
 export interface Finding { severity: 'blocking' | 'advisory'; text: string }
 export interface Verdict { verdict: 'approve' | 'changes'; findings: Finding[] }
 export const NO_VERDICT_FINDING: Finding = { severity: 'blocking', text: 'reviewer returned no parseable verdict' };
@@ -28,6 +32,7 @@ const load = (name: string) => readFileSync(new URL(`./prompts/${name}.md`, impo
 const EXECUTOR = load('executor');
 const REVIEWER = load('reviewer');
 const PLANNER = load('planner');
+const LEARNER = load('learner');
 
 type Vars = Record<string, string | number | boolean>;
 
@@ -51,6 +56,7 @@ export function render(tpl: string, vars: Vars): string {
 
 export const buildExecutorPrompt = (v: ExecutorVars): string => render(EXECUTOR, { ...v, architecture_doc: v.architecture_doc ?? '' });
 export const buildPlannerPrompt = (v: PlannerVars): string => render(PLANNER, { ...v, architecture_doc: v.architecture_doc ?? '' });
+export const buildLearnerPrompt = (v: LearnerVars): string => render(LEARNER, { ...v, architecture_doc: v.architecture_doc ?? '' });
 export const buildReviewerPrompt = (v: ReviewerVars): string => render(REVIEWER, { ...v, architecture_doc: v.architecture_doc ?? '' });
 
 export function parseVerdict(finalText: string): Verdict {
