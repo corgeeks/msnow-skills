@@ -17,6 +17,27 @@ Spec file: `{{spec_path}}`
 
 {{human_notes}}
 {{/human_notes}}
+{{#previous_findings}}
+## Previous review round
+
+{{previous_findings}}
+
+## Changes since that review
+
+```diff
+{{rework_diff}}
+```
+
+Rules for this round:
+
+- (a) Check each previous `blocking` finding against the current code and the human notes. If one is unresolved, raise it again as `blocking` and cite its number.
+- (b) A new `blocking` finding is allowed only for a defect introduced by the changes since that review (a regression), or for an unmet instruction in the human notes.
+- (c) Report anything else you newly notice as `advisory`, even if it would have been `blocking` in the first round.
+- (d) A previous `advisory` finding stays `advisory`.
+
+These rules override the severity definitions and rules in the Verdict section below. A defect that was already in the code before the changes since that review, including a false statement in the architecture doc or any problem that would have been `blocking` in the first round, is `advisory` when you first notice it in this round. The one exception is rule (b): an unmet instruction in the human notes is `blocking` even when the gap predates those changes.
+
+{{/previous_findings}}
 ## Diff (`origin/main...HEAD`)
 
 ```diff
@@ -49,7 +70,7 @@ End your reply with exactly one fenced `json` block, and nothing after it:
 { "verdict": "approve" | "changes", "findings": [{ "severity": "blocking" | "advisory", "text": "..." }] }
 ```
 
-`findings` lists concrete, actionable problems and notes. Each has a severity:
+`findings` lists concrete, actionable problems and notes. Each has a severity{{#previous_findings}} (in this round, the "Rules for this round" above decide which findings may be `blocking`){{/previous_findings}}:
 
 - `blocking` means exactly one of: a Do item is not done; a Done when (or Acceptance Criteria) criterion is unmet; the diff breaks existing behaviour or tests; the diff adds a security or data-loss defect on a path real use reaches. Each blocking finding names the criterion or the broken behaviour.
 - `advisory`: everything else: robustness against inputs or environments the spec does not mention, error-message wording, style, follow-ups. Advisory findings go to the human at the merge gate and never trigger rework.

@@ -39,8 +39,10 @@ export type Step =
   | { kind: 'revive'; row: NodeRun } // interrupted merge_gate row: back to running, then re-derive
   | { kind: 'wait' | 'finalize' | 'merge_reject' | 'failure_reject' | 'retro' | 'done' };
 
-type Out = { pre_sha?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean };
+type Out = { pre_sha?: string; rules?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean };
 const parse = (s: string | null | undefined): Out => { try { return JSON.parse(s ?? '') ?? {}; } catch { return {}; } };
+/** Marks a review that ran with the later-round rules available (D-106); absent on reviews from before them. */
+const REVIEW_RULES = 'D-106';
 const findingsOf = (s: string | null | undefined): Finding[] => (parse(s).findings ?? []).map(asFinding);
 /** SHA a failure gate may be overridden to: set only if the run's latest test node passed and recorded a head_sha. */
 export function testedSha(rows: NodeRun[]): string | undefined {
@@ -247,16 +249,23 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         if (!model) throw new Error(`no reviewer mapped for model family '${family}'`);
         // The engine overwrites an interrupted row's output, so a re-run falls back to the build's recorded head.
         const pre = s.row ? parse(s.row.output).pre_sha ?? parse(build.output).head_sha ?? wt.headSha(w) : wt.headSha(w);
-        store.updateNodeRun(k.cur!.id, { output: JSON.stringify({ pre_sha: pre }) });
+        store.updateNodeRun(k.cur!.id, { output: JSON.stringify({ pre_sha: pre, rules: REVIEW_RULES }) });
         let reverted = s.row ? k.contain(w, pre) : false;
+        // The latest earlier review (by iteration, so a re-run row still finds it) gives the reviewer memory of its previous round.
+        const earlier = rows.findLast((n) => n.node === 'review' && n.status === 'completed' && n.iteration < s.iteration);
+        // D-42: a run whose first review ran before D-106 finishes under the old rules, so that review's marker decides for the whole run.
+        const first = rows.find((n) => n.node === 'review' && n.status === 'completed');
+        const since = earlier && parse(first?.output).rules === REVIEW_RULES ? parse(earlier.output).pre_sha : undefined;
         const prompt = buildReviewerPrompt({
           ...common(i, w), diff: git(w, ['diff', 'origin/main...HEAD'], { maxBuffer: 256 << 20 }) /* node's 1 MiB default fails a large diff */, test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(gates),
+          previous_findings: since ? findingsOf(earlier!.output).map((f, n) => `${n + 1}. [${f.severity}] ${f.text}`).join('\n') : '',
+          rework_diff: since ? git(w, ['diff', `${since}..HEAD`], { maxBuffer: 256 << 20 }) : '',
         });
         const o = await session('review', prompt, model, w);
         const v: Verdict = o.status === 'completed' ? parseVerdict(o.finalText) : { verdict: 'changes', findings: [{ severity: 'blocking', text: `reviewer session ${o.status}` }] };
         if (k.contain(w, pre)) reverted = true;
         if (reverted) v.findings.push({ severity: 'advisory', text: REVERTED });
-        end('completed', { output: JSON.stringify({ pre_sha: pre, ...v }) });
+        end('completed', { output: JSON.stringify({ pre_sha: pre, rules: REVIEW_RULES, ...v }) });
         return;
       }
       case 'pr': {
