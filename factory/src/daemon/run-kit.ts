@@ -109,9 +109,10 @@ export function runKit(ctx: ChangeContext) {
     store.updateNodeRun(row.id, { ...p, ended_at: now() });
     store.transitionNodeRun(row.id, 'running', status);
   };
+  // Insert and start in one transaction: a crash never leaves a `pending` row, which recovery would not mark interrupted.
   const begin = (node: string, iteration: number, row?: NodeRun, model?: string): NodeRun =>
     (cur = row ? store.transitionNodeRun(row.id, 'failed', 'running')
-      : store.transitionNodeRun(store.createNodeRun({ run_id: runId, node, iteration, model }).id, 'pending', 'running'));
+      : store.atomic(() => store.transitionNodeRun(store.createNodeRun({ run_id: runId, node, iteration, model }).id, 'pending', 'running')));
   const end = (status: 'completed' | 'failed', p: NodeRunPatch = {}) => { close(cur!, status, p); cur = undefined; };
   /** One store transaction; `cur` is restored on rollback so the failing node stays identifiable. */
   const atomic = <T>(fn: () => T): T => {

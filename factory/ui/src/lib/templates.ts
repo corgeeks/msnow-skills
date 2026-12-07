@@ -8,8 +8,8 @@ export interface TemplateGraph {
 
 const ids = (...n: string[]) => n.map((id) => ({ id, label: id }));
 
-// Mirrors docs/factory/architecture.md section 5 (change) and 5a (plan); update together.
-export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
+// Mirrors docs/factory/architecture.md section 5 (change) and 5a (plan); update together. Other templates have no graph.
+export const TEMPLATE_GRAPHS: Record<Exclude<Template, 'learn'>, TemplateGraph> = {
   change: {
     nodes: ids('build', 'test', 'review', 'pr', 'merge_gate', 'merge', 'retro'),
     edges: [
@@ -22,15 +22,11 @@ export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
     nodes: ids('plan', 'plan_gate', 'retro'),
     edges: [{ from: 'plan', to: 'plan_gate' }, { from: 'plan_gate', to: 'retro' }],
   },
-  learn: {
-    nodes: ids('propose', 'learn_gate', 'retro'),
-    edges: [{ from: 'propose', to: 'learn_gate' }, { from: 'learn_gate', to: 'retro' }],
-  },
 };
 
 /** `run.template` is a plain string from the API; an unknown one has no graph. */
 export const templateGraph = (t: string): TemplateGraph | undefined =>
-  Object.hasOwn(TEMPLATE_GRAPHS, t) ? TEMPLATE_GRAPHS[t as Template] : undefined;
+  Object.hasOwn(TEMPLATE_GRAPHS, t) ? TEMPLATE_GRAPHS[t as keyof typeof TEMPLATE_GRAPHS] : undefined;
 
 /** Template graph decorated with each node's latest run, iteration count, and open gate. */
 export function workflowNodes(graph: TemplateGraph, nodeRuns: NodeRun[], gates: Gate[]): FlowNode[] {

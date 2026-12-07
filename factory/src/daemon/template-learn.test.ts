@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, truncateSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
@@ -48,6 +48,8 @@ test('parseLearn: rejects each rule', () => {
     [[prop({ targets: '/etc/passwd' })], /targets must be an array/],
     [[prop({ targets: ['/etc/passwd'] })], /is absolute/],
     [[prop({ targets: ['C:\\x.md'] })], /is absolute/],
+    [[prop({ targets: ['C:notes.md'] })], /is drive-relative/],
+    [[prop({ targets: ['docs/a\0.md'] })], /contains a NUL byte/],
     [[prop({ targets: ['docs/../../x'] })], /contains \.\./],
     [[prop({ targets: ['.factory/config.json'] })], /under \.factory/],
     [[prop({ targets: ['./.factory/learnings.local.md'] })], /under \.factory/],
@@ -237,13 +239,14 @@ test('approve: committed children only, personal blocks appended once across a r
   assert.equal(f.store.getChildren(f.item.id).length, 0);
   const once = readFileSync(f.personal, 'utf8');
   assert.equal(once.match(/<!-- factory-learning /g)!.length, 2);
+  assert.match(once, new RegExp(`^<!-- factory-learning gate=${g.id} n=2 -->\n## I like terse notes\n\nWrite terse notes\\.\n\nEvidence: run 1\n<!-- /factory-learning gate=${g.id} n=2 -->\n\n<!-- factory-learning gate=${g.id} n=4 -->\n## Untargeted\n\nPrefer x\\.\n\nEvidence: run 1\n<!-- /factory-learning gate=${g.id} n=4 -->\n$`));
+  // A crash mid-append left proposal 4's block without its end marker: the relaunch cuts and rewrites it.
+  truncateSync(f.personal, once.indexOf('Prefer x'));
 
   f.store.createItemsBatch = batch;
   f.stop(false);
   await f.run(); // relaunch, as recovery does for a paused run with a closed gate
-  const text = readFileSync(f.personal, 'utf8');
-  assert.equal(text, once);
-  assert.match(text, new RegExp(`^<!-- factory-learning gate=${g.id} n=2 -->\n## I like terse notes\n\nWrite terse notes\\.\n\nEvidence: run 1\n\n<!-- factory-learning gate=${g.id} n=4 -->\n## Untargeted\n\nPrefer x\\.\n`));
+  assert.equal(readFileSync(f.personal, 'utf8'), once);
   const kids = f.store.getChildren(f.item.id);
   assert.deepEqual(kids.map((k) => [k.title, k.status, k.template, k.tier, k.type]), [['Learn: Keep tests small', 'ready', 'change', 'standard', 'learning']]);
   assert.match(kids[0].body, /^\*\*Do:\*\* Apply this change to `docs\/testing\.md`, and record the decision as a new D-NN entry in `docs\/factory\/architecture\.md`, citing the evidence below\.\n\ndo x\n\nEvidence:\n\n- run 1: "keep tests small"\n- source https:\/\/martinfowler\.com\/x\n\n\*\*Out of scope:\*\* files outside the targets/);
@@ -290,6 +293,19 @@ test('a personal file git does not ignore fails the node; nothing is written', a
   assert.equal(f.store.listNodeRuns(f.runId).find((n) => n.node === 'learn_gate')!.status, 'failed');
   assert.match(f.store.getRetro(f.runId)!.notes, /^node learn_gate errored: \.factory\/learnings\.local\.md is not ignored by git/);
   assert.equal(existsSync(f.personal), false);
+  assert.equal(f.store.getChildren(f.item.id).length, 0);
+});
+
+test('a symlinked personal file fails the node; its target is untouched', async (t) => {
+  const f = setup(t);
+  await f.run();
+  mkdirSync(join(f.repos.root, '.factory'), { recursive: true });
+  symlinkSync(join(f.repos.root, 'README.md'), f.personal);
+  f.decide('approve', 'route 3 skip\nroute 4 skip');
+  await f.run();
+  assert.equal(f.store.getRun(f.runId).status, 'failed');
+  assert.match(f.store.getRetro(f.runId)!.notes, /learnings\.local\.md is a symlink; refusing/);
+  assert.equal(readFileSync(join(f.repos.root, 'README.md'), 'utf8'), '# test\n');
   assert.equal(f.store.getChildren(f.item.id).length, 0);
 });
 

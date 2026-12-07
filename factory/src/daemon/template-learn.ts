@@ -1,5 +1,6 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname, join, posix, win32 } from 'node:path';
+import { closeSync, constants, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs';
+import { join, posix, win32 } from 'node:path';
+import { symlinked } from './artifacts.ts';
 import { git } from './git.ts';
 import { renderLearnDigest } from './learn.ts';
 import { buildLearnerPrompt } from './prompts.ts';
@@ -42,7 +43,9 @@ const isHttp = (s: string) => {
 /** Why `t` is not a repo-relative target outside `.factory/`; undefined if it is one. */
 function targetError(t: string): string | undefined {
   if (!t.trim()) return 'is empty';
+  if (t.includes('\0')) return 'contains a NUL byte';
   if (posix.isAbsolute(t) || win32.isAbsolute(t)) return 'is absolute';
+  if (/^[a-z]:/i.test(t)) return 'is drive-relative';
   const parts = t.split(/[\\/]+/);
   if (parts.includes('..')) return 'contains ..';
   if (parts.find((p) => p !== '' && p !== '.') === '.factory') return 'is under .factory/';
@@ -163,21 +166,37 @@ export function childBody(p: LearnProposal, architectureDoc: string | null): str
   ].join('\n\n');
 }
 
-const marker = (gateId: number, n: number) => `<!-- factory-learning gate=${gateId} n=${n} -->`;
+const marker = (gateId: number, n: number, end = false) => `<!-- ${end ? '/' : ''}factory-learning gate=${gateId} n=${n} -->`;
 
-/** Appends approved personal proposals (`n` 1-based) to `<root>/.factory/learnings.local.md`, skipping any whose marker is already there. Throws if git does not ignore the file. */
+/**
+ * Appends approved personal proposals (`n` 1-based) to `<root>/.factory/learnings.local.md`, each block between a start and an end marker.
+ * A complete block is skipped; a start marker without its end marker is an interrupted append (always the file's tail), which is cut and written again.
+ * Throws if git does not ignore the file, or if it or `.factory` is a symlink or not a regular file.
+ */
 export function appendPersonal(root: string, gateId: number, items: { n: number; p: LearnProposal }[]): void {
   if (!items.length) return;
   try { git(root, ['check-ignore', '-q', PERSONAL_FILE]); } catch {
     throw new Error(`${PERSONAL_FILE} is not ignored by git; refusing to write personal learnings where they could be committed`);
   }
+  const dir = join(root, '.factory');
   const file = join(root, PERSONAL_FILE);
-  const have = existsSync(file) ? readFileSync(file, 'utf8') : '';
-  const blocks = items.filter(({ n }) => !have.includes(marker(gateId, n))).map(({ n, p }) =>
-    `${marker(gateId, n)}\n## ${oneLine(p.title)}\n\n${p.change.trim()}\n\nEvidence: ${p.evidence.map((e) => `${e.kind} ${e.ref}`).join('; ')}\n`);
-  if (!blocks.length) return;
-  mkdirSync(dirname(file), { recursive: true });
-  appendFileSync(file, (have === '' ? '' : have.endsWith('\n') ? '\n' : '\n\n') + blocks.join('\n'));
+  mkdirSync(dir, { recursive: true });
+  const l = symlinked(dir, file);
+  if (l) throw new Error(`${l} is a symlink; refusing to write personal learnings through it`);
+  // O_NOFOLLOW: a symlink swapped in after the check fails the open instead of redirecting the write.
+  const fd = openSync(file, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error(`${PERSONAL_FILE} is not a regular file`);
+    let have = readFileSync(fd);
+    for (const { n } of items) {
+      const at = have.indexOf(marker(gateId, n));
+      if (at >= 0 && have.indexOf(marker(gateId, n, true), at) < 0) { ftruncateSync(fd, at); have = have.subarray(0, at); }
+    }
+    const text = have.toString();
+    const blocks = items.filter(({ n }) => !text.includes(marker(gateId, n))).map(({ n, p }) =>
+      `${marker(gateId, n)}\n## ${oneLine(p.title)}\n\n${p.change.trim()}\n\nEvidence: ${p.evidence.map((e) => `${e.kind} ${e.ref}`).join('; ')}\n${marker(gateId, n, true)}\n`);
+    if (blocks.length) writeSync(fd, (text === '' || text.endsWith('\n\n') ? '' : text.endsWith('\n') ? '\n' : '\n\n') + blocks.join('\n'));
+  } finally { closeSync(fd); }
 }
 
 /** Pure: the next step for a learn run, derived only from persisted rows. The session is replaced by a cost gate once the item's spend reaches its cap. */
