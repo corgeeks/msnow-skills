@@ -67,6 +67,11 @@ test('parseLearn: rejects each rule', () => {
   assert.throws(() => parseLearn('nothing here'), /no parseable JSON/);
 });
 
+test('parseLearn ignores a project field on a non-project kind', () => {
+  const l = parseLearn(out([prop({ project: proj() })]));
+  assert.equal(l.proposals[0].project, undefined);
+});
+
 const proj = (o: object = {}) => ({ key: 'ABC', name: 'Alpha', item_ids: [3, 4, 5], ...o });
 const projectProp = (o: object = {}) => ({
   title: 'Alpha project', kind: 'project', change: 'these share a scope', evidence: [{ kind: 'item', ref: '3' }], confidence: 'high', unknowns: [],
@@ -90,7 +95,6 @@ test('parseLearn: project proposals', () => {
     [[projectProp({ project: proj({ item_ids: ['3'] }) })], /item_ids must be a non-empty array/],
     [[projectProp({ project: proj({ item_ids: [0] }) })], /item_ids must be a non-empty array/],
     [[projectProp({ project: proj({ item_ids: [1.5] }) })], /item_ids must be a non-empty array/],
-    [[prop({ project: proj() })], /project is only for kind project/],
     [[projectProp({ evidence: [] })], /evidence must be a non-empty array/],
     [[projectProp(), projectProp({ title: 'again' })], /same project key/],
   ];
@@ -236,6 +240,9 @@ test('renderLearnDigest: lists projects with counts and open items without a pro
   assert.match(d, /### Existing projects\n- ABC: Alpha — the a thing \(1 items: [a-z]+ 1\)\n- EMPTY: Empty \(0 items\)\n\n### Open items without a project\n/);
   assert.match(d, new RegExp(`- #${epic.id} \\[epic\\] epic\n- #${kid.id} \\[[a-z]+\\] kid \\(parent #${epic.id}\\)$`));
   assert.doesNotMatch(d, new RegExp(`#${inP.id} |#${closed.id} `));
+  for (let n = 0; n < 205; n++) store.createItem({ title: `bulk ${n}` });
+  const last = store.listItems().at(-1)!;
+  assert.match(renderLearnDigest(store, { limit: 5 }), new RegExp(`- #${last.id} \\[[a-z]+\\] bulk 204$`));
 });
 
 // ── runLearn against a real store, worktree and fake-omp ──
@@ -382,6 +389,18 @@ test('approve: a project proposal creates the project and assigns only unassigne
   assert.equal(f.store.getItem(f.item.id).status, 'done');
   assert.equal(f.store.getRun(f.runId).status, 'completed');
   assert.equal(f.store.getRetro(f.runId)!.notes, 'project ABC: assigned #3, #5; skipped #4 (already in OLD), #99 (not found)\nproject BETA: assigned #6; skipped #3 (already in ABC)');
+});
+
+test('approve: a key taken after the gate closed is skipped; the run still completes', async (t) => {
+  const f = projectFixture(t);
+  await f.run();
+  f.decide('approve', 'route 2 skip');
+  f.store.createProject({ key: 'ABC', name: 'Late' });
+  await f.run();
+  assert.equal(f.store.getRun(f.runId).status, 'completed');
+  assert.equal(f.store.getItem(f.item.id).status, 'done');
+  assert.equal(f.store.getItem(3).project_key, null);
+  assert.match(f.store.getRetro(f.runId)!.notes, /^project ABC: skipped, the key already exists/);
 });
 
 test('approve: a skipped project proposal creates nothing; reject creates nothing', async (t) => {

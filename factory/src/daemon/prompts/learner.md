@@ -29,6 +29,8 @@ Put material that helps the human review the proposals in `{{artifacts_dir}}` (o
 
 ## Output
 
+Only a proposal of kind `project` adds one more field, `"project": { "key": "ABC", "name": "...", "description": "optional", "item_ids": [12, 13, 14] }` (its `change` says why those items belong together; `targets` may be `[]`). Leave `project` out of every other kind.
+
 End your reply with exactly one fenced `json` block, and nothing after it:
 
 ```json
@@ -40,8 +42,7 @@ End your reply with exactly one fenced `json` block, and nothing after it:
       "kind": "process" | "prompt" | "convention" | "template" | "preference" | "project",
       "audience": "team" | "me",
       "targets": ["path/relative/to/repo.md"],
-      "project": { "key": "ABC", "name": "...", "description": "optional", "item_ids": [12, 13, 14] },
-      "change": "markdown: what to change (for a project: why these items belong together)",
+      "change": "markdown: what to change",
       "evidence": [{ "kind": "run" | "item" | "gate" | "source", "ref": "70 or https://...", "quote": "optional" }],
       "confidence": "low" | "medium" | "high",
       "unknowns": []

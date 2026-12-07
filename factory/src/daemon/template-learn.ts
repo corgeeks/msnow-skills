@@ -103,7 +103,7 @@ export function parseLearn(text: string): Learn {
         key: pr.key as string, name: (pr.name as string).trim(), ...(pr.description !== undefined && { description: pr.description as string }),
         item_ids: [...new Set(pr.item_ids as number[])],
       };
-    } else if (p.project !== undefined) bad(`${at}: project is only for kind project`);
+    } // a `project` field on another kind is ignored, as before D-132
     return {
       title: (p.title as string).trim(), kind: p.kind as LearnProposal['kind'], audience: isProject ? 'team' : p.audience as LearnProposal['audience'],
       targets: [...new Set(p.targets as string[])], change: p.change as string, evidence,
@@ -306,6 +306,8 @@ export function checkProjects(store: Store, ps: LearnProposal[], routes: Resolve
 
 /** Creates the project and assigns each listed item that has no project yet, through `updateItem` (so `project_seq` follows D-63). Returns the retro note line; call inside the outcome transaction. */
 function applyProject(store: Store, pr: ProjectProposal): string {
+  // A key taken after the gate closed (the pre-check cannot see it): skip it, so the run still ends (D-132).
+  if (store.listProjects().some((x) => x.key === pr.key)) return `project ${pr.key}: skipped, the key already exists; nothing assigned`;
   store.createProject({ key: pr.key, name: pr.name, description: pr.description });
   const assigned: string[] = [];
   const skipped: string[] = [];

@@ -10,7 +10,6 @@ const cut = (s: string, n = 500) => {
 };
 
 const CLOSED: readonly string[] = ['done', 'cancelled'];
-const MAX_UNASSIGNED = 200;
 
 /** Markdown digest of the last `limit` terminal runs, newest first (the item, its retro and every gate decision with its note), then the existing projects and the open items with no project (D-132). Reads only. */
 // ponytail: a fixed window of the last `limit` terminal runs; make it configurable when needed.
@@ -27,9 +26,8 @@ export function renderLearnDigest(store: Store, o: { limit: number }): string {
     })].join('\n'));
   }
   if (loose.length) {
-    parts.push(['### Open items without a project', ...loose.slice(0, MAX_UNASSIGNED).map((i) =>
-      `- #${i.id} [${i.type}] ${cut(i.title, 200)}${i.parent_id === null ? '' : ` (parent #${i.parent_id})`}`),
-    ...(loose.length > MAX_UNASSIGNED ? [`… ${loose.length - MAX_UNASSIGNED} more`] : [])].join('\n'));
+    parts.push(['### Open items without a project', ...loose.map((i) =>
+      `- #${i.id} [${i.type}] ${cut(i.title, 200)}${i.parent_id === null ? '' : ` (parent #${i.parent_id})`}`)].join('\n'));
   }
   return parts.join('\n\n');
 }
