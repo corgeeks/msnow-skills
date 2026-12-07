@@ -7,8 +7,8 @@ import { beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createBus } from './bus.ts';
 import { openDb } from './db.ts';
-import { killAllSessions, providerSettings, runSession, type SessionOptions } from './omp.ts';
-import { runKit } from './run-kit.ts';
+import { killAllSessions, runSession, type SessionOptions } from './omp.ts';
+import { PROFILE_CLOSE, PROFILE_OPEN, runKit } from './run-kit.ts';
 import { createStore } from './store.ts';
 import type { ChangeContext } from './template-change.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
@@ -140,7 +140,7 @@ test('argv flags', async () => {
   assert.deepEqual(argv.flatMap((a, i) => (a === '-e' ? [argv[i + 1]] : [])), ['/x/a.ts', '/x/b.ts']);
 });
 
-test('session profiles: one -e per extension and one --append-system-prompt with the skill line, persona and personal learnings', async () => {
+test('session profiles: one -e per extension, no --append-system-prompt, and the skill line, persona and personal learnings ahead of the prompt', async () => {
   const root = mkdtempSync(join(tmpdir(), 'omp-profiles-'));
   const file = join(root, 'argv.json');
   process.env.FAKE_OMP_ARGV_FILE = file;
@@ -150,6 +150,7 @@ test('session profiles: one -e per extension and one --append-system-prompt with
   writeFileSync(join(root, 'a.ts'), '');
   writeFileSync(join(root, 'b.ts'), '');
   const db = openDb(join(root, 'f.db'));
+  let sent = '';
   try {
     const store = createStore(db, createBus());
     const item = store.createItem({ title: 't', body: '', status: 'active' });
@@ -161,16 +162,15 @@ test('session profiles: one -e per extension and one --append-system-prompt with
     const ctx = {
       runId: run.id, stopped: () => false, store, bus: createBus(), config,
       paths: { root, packageDir: root, sessionsDir: root, artifactsDir: root },
-      runSession: (prompt: string, o: SessionOptions) => runSession(prompt, { ...o, command: ['node', fake] }),
+      runSession: (prompt: string, o: SessionOptions) => { sent = prompt; return runSession(prompt, { ...o, command: ['node', fake] }); },
     } as unknown as ChangeContext;
     const k = runKit(ctx);
     k.begin('build', 1);
     await k.session(item, 'build', 'hi', 'm/x', root);
     const argv: string[] = JSON.parse(readFileSync(file, 'utf8'));
     assert.deepEqual(argv.flatMap((a, i) => (a === '-e' ? [argv[i + 1]] : [])), [join(root, 'a.ts'), join(root, 'b.ts')]);
-    assert.equal(argv.filter((a) => a === '--append-system-prompt').length, 1);
-    assert.equal(argv[argv.indexOf('--append-system-prompt') + 1],
-      'Read skill://impeccable before you start; follow it.\n\n## ui\n\nBe a picky UI reviewer.\n\n## Personal learnings\n\nPrefer small diffs.\n');
+    assert.ok(!argv.includes('--append-system-prompt'));
+    assert.equal(sent, `${PROFILE_OPEN}Read skill://impeccable before you start; follow it.\n\n## ui\n\nBe a picky UI reviewer.\n\n## Personal learnings\n\nPrefer small diffs.\n${PROFILE_CLOSE}hi`);
   } finally { db.close(); }
 });
 
@@ -186,10 +186,3 @@ test('killAllSessions: pending session resolves crashed', async () => {
   killAllSessions();
 });
 
-test('providerSettings reads omp config get; a key omp does not know reads as empty, non-strings are dropped', async () => {
-  const script = (v: string) => `const k = process.argv[3]; if (process.argv[1] === "--version") console.log("omp/${v}"); else if (k === "enabledProviders") console.log(JSON.stringify({ value: ["codex", 7] })); else if (process.argv[2] === "path") console.log("/relocated/agent"); else process.exit(1);`;
-  assert.deepEqual(await providerSettings(tmpdir(), [process.execPath, '-e', script('19.4.1'), '--']), { enabled: ['codex'], disabled: [], multiBase: false, agentDir: '/relocated/agent' });
-  // omp before 19.3 searches the foreign config bases too.
-  assert.equal((await providerSettings(tmpdir(), [process.execPath, '-e', script('19.1.0'), '--'])).multiBase, true);
-  assert.equal((await providerSettings(tmpdir(), [process.execPath, '-e', script('19.3.0'), '--'])).multiBase, false);
-});

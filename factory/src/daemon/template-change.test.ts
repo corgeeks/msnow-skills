@@ -6,11 +6,11 @@ import { join } from 'node:path';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
 import { createStore } from './store.ts';
-import { runSession, type ProviderSettings, type SessionOptions } from './omp.ts';
+import { runSession, type SessionOptions } from './omp.ts';
 import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
 import { cutDiff, INTERRUPTED, nextStep, RESTART_HINT, REVERTED, runChange, type ChangeContext } from './template-change.ts';
-import { costGateSpend, type StepInput } from './run-kit.ts';
+import { costGateSpend, PROFILE_CLOSE, PROFILE_OPEN, type StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { testText } from './retro.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
@@ -830,18 +830,22 @@ function profiled(t: TestContext, learnings: boolean) {
     { name: 'mine', match: {}, extensions: ['ext.ts'] },
   ] };
   const argv = (role: string): string[] => JSON.parse(readFileSync(join(f.dir, `argv-${role}.json`), 'utf8'));
-  const appended = (role: string) => { const a = argv(role); return a[a.indexOf('--append-system-prompt') + 1]; };
+  /** The session profile block at the head of the role's first prompt; '' when the prompt has none. */
+  const appended = (role: string) => {
+    const p = f.prompts.find((x) => x.role === role)!.prompt;
+    return p.startsWith(PROFILE_OPEN) ? p.slice(PROFILE_OPEN.length, p.indexOf(PROFILE_CLOSE)) : '';
+  };
   return Object.assign(f, { argv, appended });
 }
 
-test('profiles reach the session: -e once per extension, one append with skill line, persona and personal learnings; first activity names the profiles', async (t) => {
+test('profiles reach the session: -e once per extension, one prompt block with skill line, persona and personal learnings; first activity names the profiles', async (t) => {
   const f = profiled(t, true);
   const acts: Activity[] = [];
   f.bus.subscribeActivity((a) => acts.push(a));
   await runChange(f.ctx);
   const a = f.argv('build');
   assert.deepEqual(a.flatMap((x, i) => (x === '-e' ? [a[i + 1]] : [])), [join(f.root, 'ext.ts')]);
-  assert.equal(a.filter((x) => x === '--append-system-prompt').length, 1);
+  assert.ok(!a.includes('--append-system-prompt'));
   assert.equal(f.appended('build'), 'Read skill://impeccable before you start; follow it.\n\n## ui\n\nBe a picky UI reviewer.\n\n## Personal learnings\n\nPrefer small diffs.\n');
   assert.equal(f.appended('review'), '## Personal learnings\n\nPrefer small diffs.\n'); // profile 'ui' is build-only
   assert.deepEqual(f.argv('review').filter((x) => x === '-e').length, 1); // 'mine' matches every node
@@ -857,7 +861,7 @@ test('an oversized persona is read only up to the budget and truncated with a no
   await runChange(f.ctx);
   assert.equal(f.row('build', 1)?.status, 'completed');
   assert.ok(Buffer.byteLength(f.appended('build')) <= 64 * 1024);
-  assert.match(f.appended('build'), /\[append text truncated at 64 KiB\]$/);
+  assert.match(f.appended('build'), /\[session profile text truncated at 64 KiB\]\n$/);
 
   const g = profiled(t, false);
   writeFileSync(join(g.root, '.factory', 'personas', 'ui.md'), 'x'.repeat(100_000));
@@ -875,51 +879,24 @@ test('newline-terminated files ahead of an oversized persona still get the trunc
   f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'p', match: {}, append: ['.factory/personas/a.md', '.factory/personas/b.md', '.factory/personas/ui.md'] }] };
   await runChange(f.ctx);
   assert.ok(Buffer.byteLength(f.appended('build')) <= 64 * 1024);
-  assert.match(f.appended('build'), /\[append text truncated at 64 KiB\]$/);
+  assert.match(f.appended('build'), /\[session profile text truncated at 64 KiB\]\n$/);
 });
 
-test('an inherited APPEND_SYSTEM.md that overflows is the only thing cut: profile and learnings text stay whole and the prompt ends with the note', async (t) => {
+test('profile text never becomes --append-system-prompt, so omp keeps its own APPEND_SYSTEM.md discovery; a profile with no text leaves the prompt as it was', async (t) => {
   const f = profiled(t, true);
   mkdirSync(join(f.wt.path, '.omp'), { recursive: true });
-  writeFileSync(join(f.wt.path, '.omp', 'APPEND_SYSTEM.md'), 'g'.repeat(64 * 1024));
+  writeFileSync(join(f.wt.path, '.omp', 'APPEND_SYSTEM.md'), 'Project guidance.\n');
   await runChange(f.ctx);
-  const text = f.appended('build');
-  assert.ok(Buffer.byteLength(text) <= 64 * 1024);
-  assert.match(text, /^g+\n\nRead skill:\/\/impeccable before you start; follow it\.\n\n## ui\n\nBe a picky UI reviewer\.\n\n## Personal learnings\n\nPrefer small diffs\.\n\n\n\[append text truncated at 64 KiB\]$/);
-});
+  for (const role of ['build', 'review']) assert.ok(!f.argv(role).includes('--append-system-prompt'));
+  assert.ok(!f.appended('build').includes('Project guidance.'));
+  const build = f.prompts.find((x) => x.role === 'build')!.prompt;
+  assert.ok(build.startsWith(PROFILE_OPEN) && build.slice(build.indexOf(PROFILE_CLOSE) + PROFILE_CLOSE.length).startsWith('# '));
 
-test('an inherited APPEND_SYSTEM.md whose first 64 KiB is blank still ends the prompt with the note; a blank file that fits adds nothing', async (t) => {
-  const run = async (inherited: string) => {
-    const f = profiled(t, true);
-    mkdirSync(join(f.wt.path, '.omp'), { recursive: true });
-    writeFileSync(join(f.wt.path, '.omp', 'APPEND_SYSTEM.md'), inherited);
-    await runChange(f.ctx);
-    return f.appended('build');
-  };
-  const over = await run(`${' '.repeat(64 * 1024 + 1)}\nGuidance past the cap.\n`);
-  assert.ok(Buffer.byteLength(over) <= 64 * 1024);
-  assert.ok(over.startsWith('Read skill://impeccable') && !over.includes('Guidance') && over.endsWith('[append text truncated at 64 KiB]'));
-  const blank = await run('  \n');
-  assert.ok(blank.startsWith('Read skill://impeccable') && !blank.includes('truncated'));
-});
-
-test('the 64 KiB cap cuts only what does not fit: profile text of 65,520 bytes plus a tiny inherited file is sent whole; a larger inherited file drops out with the note at the end', async (t) => {
-  const run = async (inherited: string) => {
-    const f = profiled(t, false);
-    f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'p', match: {}, append: ['.factory/personas/ui.md'] }] };
-    writeFileSync(join(f.root, '.factory', 'personas', 'ui.md'), `${'y'.repeat(65_520 - '## p\n\n'.length - 1)}\n`);
-    mkdirSync(join(f.wt.path, '.omp'), { recursive: true });
-    writeFileSync(join(f.wt.path, '.omp', 'APPEND_SYSTEM.md'), inherited);
-    await runChange(f.ctx);
-    return f.appended('build');
-  };
-  const fits = await run('x\n');
-  assert.equal(Buffer.byteLength(fits), 2 + 1 + 65_520);
-  assert.ok(fits.startsWith('x\n\n## p\n\n') && !fits.includes('truncated'));
-
-  const over = await run('x'.repeat(100));
-  assert.ok(Buffer.byteLength(over) <= 64 * 1024);
-  assert.ok(over.startsWith('## p\n\n') && over.endsWith('[append text truncated at 64 KiB]'));
+  const g = profiled(t, false);
+  g.ctx.config = { ...g.ctx.config, sessions: [{ name: 'x', match: {}, extensions: ['ext.ts'] }] };
+  await runChange(g.ctx);
+  assert.ok(g.prompts.find((x) => x.role === 'build')!.prompt.startsWith('# '));
+  assert.equal(g.appended('build'), '');
 });
 
 test('an extension named twice (relative and a non-normalized absolute alias) is passed once; persona and learnings text is not trimmed', async (t) => {
@@ -948,76 +925,6 @@ test('a missing learnings.local.md is fine; a missing append or extension file f
     assert.match(g.row('build', 1)!.output!, /not found|ENOENT/);
     assert.equal(g.store.getRun(g.runId).status, 'failed');
   }
-});
-
-test('omp\'s own APPEND_SYSTEM.md leads the append when profiles add text, and is left to omp when they add none', async (t) => {
-  const f = profiled(t, true);
-  mkdirSync(join(f.wt.path, '.omp'), { recursive: true });
-  writeFileSync(join(f.wt.path, '.omp', 'APPEND_SYSTEM.md'), 'Project guidance.\n');
-  await runChange(f.ctx);
-  assert.equal(f.appended('build'), 'Project guidance.\n\nRead skill://impeccable before you start; follow it.\n\n## ui\n\nBe a picky UI reviewer.\n\n## Personal learnings\n\nPrefer small diffs.\n');
-
-  const g = profiled(t, false);
-  mkdirSync(join(g.wt.path, '.omp'), { recursive: true });
-  writeFileSync(join(g.wt.path, '.omp', 'APPEND_SYSTEM.md'), 'Project guidance.\n');
-  g.ctx.config = { ...g.ctx.config, sessions: [{ name: 'x', match: {}, extensions: ['ext.ts'] }] };
-  await runChange(g.ctx);
-  assert.ok(!g.argv('build').includes('--append-system-prompt'));
-});
-
-test('omp\'s APPEND_SYSTEM.md is discovered as omp does: the project .omp, the active profile\'s agent dir, PI_CODING_AGENT_DIR, and the omp < 19.3 .claude/.codex/.gemini and CLAUDE_CONFIG_DIR locations', async (t) => {
-  const keys = ['HOME', 'OMP_PROFILE', 'PI_PROFILE', 'PI_CODING_AGENT_DIR', 'PI_CONFIG_DIR', 'CLAUDE_CONFIG_DIR'];
-  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
-  t.after(() => { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } });
-  /** The first line of the build append when `files` (relative to HOME, or to the worktree if prefixed `wt:`) hold guidance named after their path. */
-  const guidance = async (files: string[], env: Record<string, string> = {}, providers: ProviderSettings = { enabled: [], disabled: [] }) => {
-    const f = profiled(t, true);
-    f.ctx.providerSettings = async () => ({ ...providers, ...(providers.agentDir && { agentDir: providers.agentDir.replace('$HOME', join(f.dir, 'home')) }) });
-    const home = join(f.dir, 'home');
-    for (const k of keys) delete process.env[k];
-    process.env.HOME = home;
-    for (const [k, v] of Object.entries(env)) process.env[k] = v.replace('$HOME', home);
-    for (const file of files) {
-      const path = file.startsWith('wt:') ? join(f.wt.path, file.slice(3)) : join(home, file);
-      mkdirSync(join(path, '..'), { recursive: true });
-      writeFileSync(path, `from ${file}\n`);
-    }
-    await runChange(f.ctx);
-    return f.appended('build').split('\n')[0];
-  };
-  const work = '.omp/profiles/work/agent/APPEND_SYSTEM.md';
-  const dflt = '.omp/agent/APPEND_SYSTEM.md';
-
-  // Named profile: only its own agent dir counts, whatever the default agent dir holds.
-  assert.equal(await guidance([work, dflt], { OMP_PROFILE: 'work' }), `from ${work}`);
-  assert.equal(await guidance([work, dflt], { PI_PROFILE: 'work' }), `from ${work}`);
-  // OMP_PROFILE, even empty, wins over PI_PROFILE; empty means the default profile.
-  assert.equal(await guidance([work, dflt], { OMP_PROFILE: '', PI_PROFILE: 'work' }), `from ${dflt}`);
-  // Default profile: PI_CODING_AGENT_DIR relocates the agent dir.
-  assert.equal(await guidance(['elsewhere/APPEND_SYSTEM.md', dflt], { PI_CODING_AGENT_DIR: '$HOME/elsewhere' }), 'from elsewhere/APPEND_SYSTEM.md');
-  // omp's own answer (`omp config path`: its .env files can relocate the agent dir to somewhere the daemon's env does not show) wins over the reconstruction.
-  assert.equal(await guidance(['viaenv/APPEND_SYSTEM.md', dflt], {}, { enabled: [], disabled: [], agentDir: '$HOME/viaenv' }), 'from viaenv/APPEND_SYSTEM.md');
-  // The project .omp beats the user level.
-  assert.equal(await guidance(['wt:.omp/APPEND_SYSTEM.md', dflt]), 'from wt:.omp/APPEND_SYSTEM.md');
-  // omp >= 19.3 (installed 19.4.1) only looks in the project .omp and the agent dir: a foreign file would be ignored, so it is not injected.
-  const skillOnly = 'Read skill://impeccable before you start; follow it.';
-  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md', 'wt:.codex/APPEND_SYSTEM.md']), skillOnly);
-  assert.equal(await guidance(['claude/APPEND_SYSTEM.md'], { CLAUDE_CONFIG_DIR: '$HOME/claude' }, { enabled: ['claude'], disabled: [] }), skillOnly);
-  // omp < 19.3 (verified 19.1.0) also reads .claude/.codex/.gemini in the cwd and CLAUDE_CONFIG_DIR: a skill-only profile must not hide them.
-  const old = (enabled: string[] = [], disabled: string[] = []): ProviderSettings => ({ enabled, disabled, multiBase: true });
-  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md'], {}, old()), 'from wt:.claude/APPEND_SYSTEM.md');
-  assert.equal(await guidance(['wt:.gemini/APPEND_SYSTEM.md', 'wt:.codex/APPEND_SYSTEM.md'], {}, old()), 'from wt:.codex/APPEND_SYSTEM.md');
-  assert.equal(await guidance(['claude/APPEND_SYSTEM.md', dflt], { CLAUDE_CONFIG_DIR: '$HOME/claude' }, old()), `from ${dflt}`);
-  assert.equal(await guidance(['claude/APPEND_SYSTEM.md'], { CLAUDE_CONFIG_DIR: '$HOME/claude' }, old()), 'from claude/APPEND_SYSTEM.md');
-  // Without CLAUDE_CONFIG_DIR a user-level Claude dir is not omp's: nothing is injected.
-  assert.equal(await guidance(['.claude/APPEND_SYSTEM.md'], {}, old()), skillOnly);
-  // omp < 19.3: the provider switches decide which user bases count (enabledProviders opts one in, disabledProviders removes it) but never filter the project bases.
-  assert.equal(await guidance(['.codex/APPEND_SYSTEM.md'], {}, old(['codex'])), 'from .codex/APPEND_SYSTEM.md');
-  assert.equal(await guidance(['.codex/APPEND_SYSTEM.md'], {}, old(['claude'])), skillOnly);
-  assert.equal(await guidance(['.codex/APPEND_SYSTEM.md'], {}, old(['codex'], ['codex'])), skillOnly);
-  assert.equal(await guidance(['claude/APPEND_SYSTEM.md'], { CLAUDE_CONFIG_DIR: '$HOME/claude' }, old([], ['claude'])), skillOnly);
-  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md'], {}, old([], ['claude'])), 'from wt:.claude/APPEND_SYSTEM.md');
-  assert.equal(await guidance(['wt:.claude/APPEND_SYSTEM.md', 'wt:.codex/APPEND_SYSTEM.md'], {}, old([], ['claude'])), 'from wt:.claude/APPEND_SYSTEM.md');
 });
 
 test('an empty path, or an append file that is a named pipe, fails the node instead of hanging', async (t) => {
@@ -1073,6 +980,6 @@ test('a multi-byte persona is cut on a character boundary and the prompt ends wi
   await runChange(f.ctx);
   const text = f.appended('build');
   assert.ok(Buffer.byteLength(text) <= 64 * 1024);
-  assert.match(text, /\[append text truncated at 64 KiB\]$/);
+  assert.match(text, /\[session profile text truncated at 64 KiB\]\n$/);
   assert.ok(!text.includes('\uFFFD'));
 });

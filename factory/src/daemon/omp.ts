@@ -1,6 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
-import { isAbsolute } from 'node:path';
-import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
 
 export interface SessionOptions {
   cwd: string;                 // worktree path
@@ -22,36 +20,6 @@ export interface SessionOutcome {
   costUsd: number;             // get_session_stats.data.cost (0 if unavailable)
   sessionId: string | null;
   sessionFile: string | null;  // get_state.data.sessionFile
-}
-
-/** `multiBase`: omp < 19.3 looks for config files in the foreign `.claude`/`.codex`/`.gemini` bases too; from 19.3 on only in `.omp` and the agent dir. Absent: the newer rules. */
-export interface ProviderSettings { enabled: string[]; disabled: string[]; multiBase?: boolean; agentDir?: string }
-/** omp's effective `enabledProviders` and `disabledProviders` for `cwd`, as `omp config get` resolves them (settings layers, path-scoped entries), whether this omp version searches the foreign config bases, and the agent dir omp resolves for `cwd` (`omp config path`, which applies profile, `.env` files and `PI_CODING_AGENT_DIR`; absent if the output is not an absolute path). A key the installed omp does not have, or a failing call, reads as an empty list; an unreadable version reads as a current omp. */
-export async function providerSettings(cwd: string, command = ['omp']): Promise<ProviderSettings> {
-  const [cmd, ...pre] = command;
-  const get = async (key: string): Promise<string[]> => {
-    try {
-      const { stdout } = await promisify(execFile)(cmd, [...pre, 'config', 'get', key, '--json'], { cwd, timeout: 10_000 });
-      const v = JSON.parse(stdout).value;
-      return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
-    } catch { return []; }
-  };
-  const version = async () => {
-    try {
-      const { stdout } = await promisify(execFile)(cmd, [...pre, '--version'], { cwd, timeout: 10_000 });
-      const m = /(\d+)\.(\d+)\.\d+/.exec(stdout);
-      return !!m && (+m[1] < 19 || (+m[1] === 19 && +m[2] < 3));
-    } catch { return false; }
-  };
-  const agent = async () => {
-    try {
-      const { stdout } = await promisify(execFile)(cmd, [...pre, 'config', 'path'], { cwd, timeout: 10_000 });
-      const p = stdout.trim();
-      return isAbsolute(p) ? p : undefined;
-    } catch { return undefined; }
-  };
-  const [enabled, disabled, multiBase, agentDir] = await Promise.all([get('enabledProviders'), get('disabledProviders'), version(), agent()]);
-  return { enabled, disabled, multiBase, ...(agentDir && { agentDir }) };
 }
 
 const live = new Set<number>();

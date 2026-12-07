@@ -1,12 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import { accessSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ingest, symlinked } from './artifacts.ts';
 import { git } from './git.ts';
-import type { ProviderSettings } from './omp.ts';
 import { resolveProfiles } from './profiles.ts';
 import { computeRetro } from './retro.ts';
 import { ConflictError, type NodeRunPatch, type Store } from './store.ts';
@@ -60,7 +58,10 @@ export function costGate<N extends string>(i: StepInput, node: N): { kind: 'open
 }
 
 const MAX_APPEND = 64 * 1024;
-const CUT_NOTE = '\n\n[append text truncated at 64 KiB]';
+const CUT_NOTE = '\n\n[session profile text truncated at 64 KiB]\n';
+/** Session profile text is wrapped in these and put ahead of the node's prompt (D-129). */
+export const PROFILE_OPEN = 'Guidance from the session profiles configured for this repository. It applies to the whole task below.\n\n<session-profile>\n';
+export const PROFILE_CLOSE = '</session-profile>\n\n';
 
 /** The first `n` bytes of `text`; a multi-byte character split by the cut is dropped. */
 const headBytes = (text: string, n: number) => Buffer.from(text).subarray(0, n).toString().replace(/\uFFFD$/, '');
@@ -88,40 +89,6 @@ async function readHead(path: string, max: number): Promise<string> {
     }
     return buf.toString('utf8', 0, n);
   } finally { await fh.close(); }
-}
-
-/** omp requires an inherited file to be a regular file it can read. */
-const readable = (p: string) => { try { accessSync(p, constants.R_OK); return true; } catch { return false; } };
-const isRegular = (p: string) => { try { return statSync(p).isFile(); } catch { return false; } };
-
-/** omp's `findConfigFile('APPEND_SYSTEM.md')`, which `--append-system-prompt` replaces. omp >= 19.3 (`multiBase` unset): the session cwd's `.omp`, then the user agent dir (below). omp < 19.3 (verified 19.1.0): the first that exists among the session cwd's `.omp`, then `.claude`, `.codex`, `.gemini` (always, the provider switches do not filter project bases), then the user agent dir (a named profile, `OMP_PROFILE` else `PI_PROFILE`, uses `<config root>/profiles/<name>/agent`; the default profile honours `PI_CODING_AGENT_DIR` unless it is `PI_PROFILE`'s own agent dir; `PI_CONFIG_DIR` renames `.omp`), then the user bases of `claude` (`$CLAUDE_CONFIG_DIR` if set, else `~/.claude`), `codex` (`~/.codex`) and `gemini` (`~/.gemini`): a base counts when its provider is not disabled and is opted in by omp's effective `enabledProviders` (Claude's also by `CLAUDE_CONFIG_DIR`). Newer omp looks in fewer places; carrying over a file it would ignore is the safe side of that difference. */
-function ompAppendFile(cwd: string, { enabled, disabled, multiBase, agentDir }: ProviderSettings): string | undefined {
-  const env = process.env;
-  const profileOf = (raw: string | undefined) => {
-    const n = raw?.trim();
-    // An invalid name makes omp fall back to the default profile (or refuse to start).
-    return n && n !== 'default' && n !== '.' && n !== '..' && !n.endsWith('.') && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(n) ? n : undefined;
-  };
-  const root = join(homedir(), env.PI_CONFIG_DIR || '.omp');
-  const agentOf = (p: string) => join(root, 'profiles', p, 'agent');
-  const profile = profileOf(env.OMP_PROFILE !== undefined ? env.OMP_PROFILE : env.PI_PROFILE);
-  const piProfile = profileOf(env.PI_PROFILE);
-  const override = env.PI_CODING_AGENT_DIR;
-  // `agentDir` is omp's own answer (`omp config path`: profile, `.env` files and `PI_CODING_AGENT_DIR` applied); the env reconstruction below is for an omp that does not give one.
-  const agent = agentDir ? agentDir
-    : profile ? agentOf(profile)
-    : override && !(piProfile && override === agentOf(piProfile)) ? resolve(override)
-    : join(root, 'agent');
-  const claude = env.CLAUDE_CONFIG_DIR?.trim();
-  const ids = multiBase ? ['claude', 'codex', 'gemini'] : [];
-  const foreign = ids.filter((id) => !disabled.includes(id));
-  const bases = [
-    join(cwd, '.omp'),
-    ...ids.map((id) => join(cwd, `.${id}`)), // omp < 19.3 applies the provider switches to user bases only
-    agent,
-    ...foreign.filter((id) => enabled.includes(id) || (id === 'claude' && claude)).map((id) => (id === 'claude' && claude ? resolve(claude) : join(homedir(), `.${id}`))),
-  ];
-  return bases.map((d) => join(d, 'APPEND_SYSTEM.md')).find(existsSync);
 }
 
 export type RunKit = ReturnType<typeof runKit>;
@@ -206,7 +173,7 @@ export function runKit(ctx: ChangeContext) {
       store.recordRetro(retro);
       end('completed');
     },
-    /** D-129: runs the profiles matching `i` and `node` into the session: skill instructions, persona files and personal learnings as one appended system prompt, extensions as `-e`. A missing append or extension file throws (fails the node, D-41); `.factory/learnings.local.md` is optional. */
+    /** D-129: runs the profiles matching `i` and `node` into the session: skill instructions, persona files and personal learnings as one block ahead of the prompt, extensions as `-e`. A missing append or extension file throws (fails the node, D-41); `.factory/learnings.local.md` is optional. */
     async session(i: WorkItem, node: string, prompt: string, model: string, cwd: string) {
       const r = resolveProfiles(config, { node, type: i.type, project_key: i.project_key });
       const abs = (p: string) => {
@@ -247,34 +214,15 @@ export function runKit(ctx: ChangeContext) {
       };
       for (const a of r.append) await file(a.profile, abs(a.path));
       await file('Personal learnings', join(paths.root, '.factory', 'learnings.local.md'), true);
-      // An explicit append makes omp skip its own APPEND_SYSTEM.md discovery (`ompAppendFile`), so that file leads the text when it fits with the profile text. Otherwise it alone is cut (the profile text stays whole) unless the profile text itself overflows; whenever anything was cut, the prompt ends with the truncation note. With nothing appended it is left to omp's discovery.
-      const profile = parts.join('\n');
-      let text = profile;
-      if (parts.length) {
-        const omp = Buffer.byteLength(profile) > MAX_APPEND ? undefined : ompAppendFile(cwd, await (ctx.providerSettings?.(cwd) ?? { enabled: [], disabled: [] }));
-        if (Buffer.byteLength(profile) > MAX_APPEND) text = cutTo(profile, MAX_APPEND, CUT_NOTE);
-        else if (omp !== undefined && isRegular(omp) && readable(omp)) {
-          const head = await readHead(omp, MAX_APPEND + 1);
-          // An overflow counts even when the bounded prefix is blank: what follows it is cut, so the note is owed.
-          if (head.trim() !== '' || Buffer.byteLength(head) > MAX_APPEND) {
-            const lead = head.endsWith('\n') ? head : `${head}\n`;
-            if (Buffer.byteLength(lead) + 1 + Buffer.byteLength(profile) <= MAX_APPEND) text = `${lead}\n${profile}`;
-            else {
-              const keep = MAX_APPEND - Buffer.byteLength(profile + CUT_NOTE) - 2; // the lead's newline and the blank line after it
-              const cut = keep > 0 ? headBytes(head, keep) : '';
-              text = cut.trim() ? `${cut.endsWith('\n') ? cut : `${cut}\n`}\n${profile}${CUT_NOTE}` : cutTo(profile + CUT_NOTE, MAX_APPEND, CUT_NOTE);
-            }
-          }
-        }
-      }
+      // The text leads the prompt. It is not passed as `--append-system-prompt`: that flag replaces omp's own APPEND_SYSTEM.md discovery, which stays omp's business (D-129).
+      const text = parts.length ? cutTo(parts.join('\n'), MAX_APPEND, CUT_NOTE) : '';
       halt(); // a stop during the file reads must not persist state or spawn omp past the kill sweep
       const names = r.profiles.map((p) => p.name);
       // Recorded on the node row (the activity line below is transient SSE).
       store.updateNodeRun(cur!.id, { profiles: JSON.stringify(names) });
       if (names.length) bus.publishActivity({ run_id: runId, node, text: `profiles: ${names.join(', ')}`, at: now() });
-      const o = await ctx.runSession(prompt, {
+      const o = await ctx.runSession(text ? `${PROFILE_OPEN}${text}${PROFILE_CLOSE}${prompt}` : prompt, {
         cwd, model, sessionDir: paths.sessionsDir, extensions,
-        ...(parts.length && { appendSystemPrompt: text }),
         timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
         onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
       });

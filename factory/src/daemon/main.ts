@@ -9,7 +9,7 @@ import { createEngine, validateReviewerMapping } from './engine.ts';
 import { createQueue, git } from './git.ts';
 import { createApiServer } from './http.ts';
 import { acquireInstanceLock, installSignalHandlers, onShutdown } from './lifecycle.ts';
-import { killAllSessions, providerSettings, runSession } from './omp.ts';
+import { killAllSessions, runSession } from './omp.ts';
 import { resolvePaths, unignoredLocalConfig } from './paths.ts';
 import { createStateCommitter } from './state-commit.ts';
 import { createStore } from './store.ts';
@@ -86,7 +86,7 @@ const committer = createStateCommitter({
 onShutdown(async () => { committer.stop(); await committer.flush('shutdown'); });
 onShutdown(() => killAllSessions());
 installSignalHandlers({ server, db });
-engine = createEngine({ store, bus, config, paths, runSession, providerSettings, worktrees, forge, committer });
+engine = createEngine({ store, bus, config, paths, runSession, worktrees, forge, committer });
 onShutdown(() => engine!.stop());
 console.log(`factory daemon listening on http://127.0.0.1:${(server.address() as AddressInfo).port} (root ${paths.root})`);
 await engine.start();
