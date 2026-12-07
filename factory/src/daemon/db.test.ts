@@ -76,3 +76,47 @@ test('v3 migration defaults existing work items to the change template', () => {
   assert.equal((db.prepare('SELECT template FROM work_items WHERE id = 1').get() as { template: string }).template, 'change');
   db.close();
 });
+
+test('v4 migration backfills closed_at for done and cancelled items from their closing event', () => {
+  const path = join(tmp(), 'f.db');
+  const old = new DatabaseSync(path);
+  for (const m of MIGRATIONS.slice(0, 3)) old.exec(m);
+  old.exec(`INSERT INTO meta VALUES ('schema_version', '3');
+    INSERT INTO work_items (id, title, status, created_at, updated_at) VALUES
+      (1, 'done via event', 'done', 'c', 'u'),
+      (2, 'cancelled, reopened, cancelled again', 'cancelled', 'c', 'u'),
+      (3, 'done, no event', 'done', 'c', 'u3'),
+      (4, 'ready', 'ready', 'c', 'u4'),
+      (5, 'done, only a same-status event', 'done', 'c', 'u5');
+    INSERT INTO events (item_id, type, data, at) VALUES
+      (1, 'item.updated', '{"status":"active","from":"ready"}', 'a1'),
+      (1, 'item.updated', '{"status":"done","from":"active"}', 'd1'),
+      (1, 'item.updated', '{"status":"done","from":"done"}', 'd2'),
+      (2, 'item.updated', '{"status":"cancelled","from":"active"}', 'x1'),
+      (2, 'item.updated', '{"status":"ready","from":"cancelled"}', 'r2'),
+      (2, 'item.updated', '{"status":"cancelled","from":"ready"}', 'x2'),
+      (5, 'item.updated', '{"status":"done","from":"done"}', 's5');`);
+  old.close();
+  const db = openDb(path);
+  assert.deepEqual(db.prepare('SELECT id, closed_at FROM work_items ORDER BY id').all().map((r) => ({ ...r })), [
+    { id: 1, closed_at: 'd1' }, { id: 2, closed_at: 'x2' }, { id: 3, closed_at: 'u3' }, { id: 4, closed_at: null },
+    { id: 5, closed_at: 'u5' }]);
+  db.close();
+});
+
+test('v5 migration adds projects and per-project seq to existing work items', () => {
+  const path = join(tmp(), 'f.db');
+  const old = new DatabaseSync(path);
+  for (const m of MIGRATIONS.slice(0, 4)) old.exec(m);
+  old.exec(`INSERT INTO meta VALUES ('schema_version', '4'); INSERT INTO work_items (id, title) VALUES (1, 't')`);
+  old.close();
+  const db = openDb(path);
+  assert.equal(schemaVersion(db), MIGRATIONS.length);
+  assert.deepEqual({ ...db.prepare('SELECT project_key, project_seq FROM work_items WHERE id = 1').get() }, { project_key: null, project_seq: null });
+  db.exec(`INSERT INTO projects (key, name) VALUES ('FAC', 'Factory'); INSERT INTO work_items (title, project_key, project_seq) VALUES ('a', 'FAC', 1)`);
+  assert.throws(() => db.exec(`INSERT INTO work_items (title, project_key, project_seq) VALUES ('b', 'FAC', 1)`), /UNIQUE/);
+  assert.throws(() => db.exec(`INSERT INTO work_items (title, project_key, project_seq) VALUES ('c', 'NOPE', 1)`), /FOREIGN KEY/);
+  assert.throws(() => db.exec(`INSERT INTO projects (key, name) VALUES ('fac', 'lower')`), /CHECK/);
+  db.exec(`INSERT INTO work_items (title) VALUES ('d'), ('e')`); // the unique index is partial: many items without a project
+  db.close();
+});

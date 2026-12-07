@@ -41,7 +41,7 @@ function setup(t: TestContext, maxParallel = 2, failFirst = false, mainPollMs = 
   const queue = createQueue();
   const forge = createForge({ root: repos.root, mainWorktree: repos.mainWorktree, queue });
   const engine = createEngine({
-    store, bus, config, paths: { root: repos.root, sessionsDir: join(repos.dir, 'sessions') }, runSession,
+    store, bus, config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') }, runSession,
     worktrees, forge, committer: { flush: async () => {} }, runners: { change: runChange, ...extraRunners }, tickMs: 60_000, mainPollMs, clock,
   });
   t.after(async () => { await engine.stop(); db.close(); rmSync(repos.dir, { recursive: true, force: true }); });
@@ -127,6 +127,8 @@ test('container roll-up walks to the root', async (t) => {
   store.transitionItem(c2.id, 'active', 'cancelled');
   assert.equal(store.getItem(p.id).status, 'done');
   assert.equal(store.getItem(gp.id).status, 'done');
+  assert.notEqual(store.getItem(p.id).closed_at, null);
+  assert.notEqual(store.getItem(gp.id).closed_at, null);
   store.transitionItem(d2.id, 'active', 'blocked');
   assert.equal(store.getItem(q.id).status, 'active');
 });
@@ -203,7 +205,7 @@ test('an unexpected node error frees the slot', async (t) => {
   assert.equal(store.getRetro(1)?.notes, 'node build errored: boom');
 });
 
-test('red main blocks dispatch and emits main.red once per SHA', async (t) => {
+test('red main blocks dispatch; rechecking an already-red SHA emits no duplicate main.red', async (t) => {
   const { store, engine, calls, testRuns, pushMain, mainEvents } = setup(t);
   const sha = pushMain({ BROKEN: 'x' });
   const item = store.createItem({ title: 'a', status: 'queued' });
@@ -219,6 +221,14 @@ test('red main blocks dispatch and emits main.red once per SHA', async (t) => {
   assert.equal(e.data.exit_code, 1);
   assert.match(String(e.data.output), /broken main/);
   assert.deepEqual({ sha: engine.mainHealth()?.sha, status: engine.mainHealth()?.status }, { sha, status: 'red' });
+});
+
+test('the first green check emits main.green once, so a UI showing "unchecked" refetches', async (t) => {
+  const { store, engine, mainEvents } = setup(t);
+  store.createItem({ title: 'a', status: 'queued' });
+  await engine.tick();
+  await engine.tick();
+  assert.deepEqual(mainEvents().map((e) => e.type), ['main.green']);
 });
 
 test('a fix on origin/main resumes dispatch and emits main.green', async (t) => {
@@ -283,7 +293,7 @@ test('stop() kills a running main check', async (t) => {
   assert.equal(engine.mainHealth(), undefined);
 });
 
-test('a factory.db-only commit on red main emits main.red for the new SHA without re-running the command', async (t) => {
+test('a factory.db-only commit on red main reuses the result and emits nothing: the status did not change', async (t) => {
   const { store, engine, testRuns, pushMain, mainEvents } = setup(t);
   const red = pushMain({ BROKEN: 'x' });
   store.createItem({ title: 'a', status: 'queued' });
@@ -292,9 +302,27 @@ test('a factory.db-only commit on red main emits main.red for the new SHA withou
   await engine.tick();
   await engine.tick();
   assert.equal(testRuns(), 1);
-  assert.deepEqual(mainEvents().map((e) => [e.type, e.data.sha, e.data.exit_code]), [['main.red', red, 1], ['main.red', dbSha, 1]]);
-  assert.match(String(mainEvents()[1].data.output), /broken main/);
+  assert.deepEqual(mainEvents().map((e) => [e.type, e.data.sha]), [['main.red', red]]);
   assert.equal(engine.mainHealth()?.sha, dbSha);
+  assert.equal(engine.mainHealth()?.status, 'red');
+});
+
+test('main returning to a cached red SHA re-emits main.red; re-checking while red emits nothing', async (t) => {
+  const { repos, store, engine, testRuns, pushMain, mainEvents } = setup(t);
+  store.createItem({ title: 'a', status: 'queued' });
+  const red = pushMain({ BROKEN: 'x' });
+  await engine.tick();
+  const green = pushMain({ BROKEN: null });
+  await engine.tick();
+  store.createItem({ title: 'b', status: 'queued' }); // a green main is not fetched while nothing is dispatchable
+  git(repos.root, ['push', '--force', 'origin', `${red}:main`]); // origin/main back to the red SHA
+  await engine.tick();
+  await engine.tick();
+  assert.equal(testRuns(), 2); // the red SHA's result is cached: no third run
+  assert.deepEqual(mainEvents().map((e) => [e.type, e.data.sha]), [['main.red', red], ['main.green', green], ['main.red', red]]);
+  assert.equal(mainEvents()[2].data.exit_code, 1);
+  assert.match(String(mainEvents()[2].data.output), /broken main/);
+  assert.deepEqual({ sha: engine.mainHealth()?.sha, status: engine.mainHealth()?.status }, { sha: red, status: 'red' });
 });
 
 test('origin is fetched at most once per poll interval', async (t) => {

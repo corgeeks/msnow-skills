@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 
 // Daemon identity for every factory-made commit; unsigned (global signers block unattended).
 export const DAEMON_COMMIT_FLAGS = ['-c', 'user.name=factory', '-c', 'user.email=factory@localhost', '-c', 'commit.gpgsign=false'];
@@ -38,12 +38,13 @@ export class GitError extends Error {
   }
 }
 
-export function git(cwd: string, args: string[], o?: { env?: NodeJS.ProcessEnv }): string {
+export function git(cwd: string, args: string[], o?: { env?: NodeJS.ProcessEnv; maxBuffer?: number }): string {
   try {
     return execFileSync('git', args, {
       cwd,
       env: o?.env ?? { ...process.env, ...gitRemoteEnv() },
       encoding: 'utf8',
+      ...(o?.maxBuffer ? { maxBuffer: o.maxBuffer } : {}),
       stdio: ['ignore', 'pipe', 'pipe'],
     }).trim();
   } catch (e) {
@@ -51,6 +52,28 @@ export function git(cwd: string, args: string[], o?: { env?: NodeJS.ProcessEnv }
     const stderr = (err.stderr ?? '').trim();
     throw new GitError(args, stderr, typeof err.status === 'number' ? err.status : null);
   }
+}
+
+/** Raw stdout of a git command, read through a bound: at most `max` bytes are kept and `truncated` says more was available (the child is killed then). */
+export function gitBytes(cwd: string, args: string[], max: number): Promise<{ data: Buffer; truncated: boolean }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', args, { cwd, env: { ...process.env, ...gitRemoteEnv() }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const out: Buffer[] = [];
+    let size = 0, truncated = false, stderr = '';
+    child.stdout.on('data', (c: Buffer) => {
+      if (truncated) return;
+      const room = max - size;
+      out.push(c.length > room ? c.subarray(0, room) : c);
+      size += Math.min(c.length, room);
+      if (c.length > room) { truncated = true; child.kill(); }
+    });
+    child.stderr.on('data', (c: Buffer) => { if (stderr.length < 8192) stderr += c; });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (truncated || code === 0) resolve({ data: Buffer.concat(out), truncated });
+      else reject(new GitError(args, stderr.trim(), code));
+    });
+  });
 }
 
 export interface Queue { run<T>(fn: () => Promise<T> | T): Promise<T> }

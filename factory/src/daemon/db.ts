@@ -88,6 +88,40 @@ ALTER TABLE gates_new RENAME TO gates;
 CREATE INDEX gates_open ON gates(run_id) WHERE closed_at IS NULL;`,
   // v3: work_items.template. No CHECK: allowed values live in TEMPLATES (app code), so a new template needs no migration.
   `ALTER TABLE work_items ADD COLUMN template TEXT NOT NULL DEFAULT 'change';`,
+  // v4: work_items.closed_at (opened = created_at). Backfill: the latest item.updated event that moved the item
+  // into its current closed status (data.status matches and data.from differs, so same-status writes are not closes), else updated_at.
+  `ALTER TABLE work_items ADD COLUMN closed_at TEXT;
+UPDATE work_items SET closed_at = coalesce(
+  (SELECT e.at FROM events e WHERE e.item_id = work_items.id AND e.type = 'item.updated'
+     AND json_extract(e.data, '$.status') = work_items.status
+     AND json_extract(e.data, '$.from') IS NOT json_extract(e.data, '$.status')
+     ORDER BY e.seq DESC LIMIT 1),
+  updated_at)
+WHERE status IN ('done', 'cancelled');`,
+  // v5: projects (key format ^[A-Z][A-Z0-9]{1,9}$ is checked in app code; the CHECK only guards the first letter)
+  // and per-project item labels KEY-n. ids stay the primary identity; project_seq is unique per project.
+  // last_seq is the highest seq ever issued in the project, so keys are never reused: after FAC-1 moves out of an
+  // otherwise empty project the next item is FAC-2 (not COALESCE(MAX(project_seq), 0) + 1, which would reissue FAC-1).
+  `CREATE TABLE projects (
+  key         TEXT PRIMARY KEY CHECK (key GLOB '[A-Z]*'),
+  name        TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  last_seq    INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+ALTER TABLE work_items ADD COLUMN project_key TEXT REFERENCES projects(key);
+ALTER TABLE work_items ADD COLUMN project_seq INTEGER;
+CREATE UNIQUE INDEX work_items_project_seq ON work_items(project_key, project_seq) WHERE project_key IS NOT NULL;`,
+  // v6: gate artifacts (D-112). Rows only; the bytes live in the gitignored blob store .factory/artifacts/blobs/<sha256>.
+  `CREATE TABLE gate_artifacts (
+  id      INTEGER PRIMARY KEY,
+  gate_id INTEGER NOT NULL REFERENCES gates(id) ON DELETE CASCADE,
+  name    TEXT NOT NULL,
+  mime    TEXT NOT NULL,
+  size    INTEGER NOT NULL,
+  sha256  TEXT NOT NULL,
+  UNIQUE (gate_id, name)
+);`,
 ];
 
 export function schemaVersion(db: DatabaseSync): number {

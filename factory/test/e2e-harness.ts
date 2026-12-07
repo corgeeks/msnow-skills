@@ -64,7 +64,7 @@ export async function setupFactory(t: TestContext, opts: { script?: Script } = {
   rmSync(seed, { recursive: true, force: true });
   gitOut(root, ['pull', '-q']);
 
-  const paths = resolvePaths(root);
+  const paths = { ...resolvePaths(root), packageDir: join(root, 'factory') }; // the fixture repo hosts a fake factory/ dir
   mkdirSync(paths.liveDir, { recursive: true });
   const db = openDb(paths.liveDb);
   const bus = createBus();
@@ -96,7 +96,7 @@ export async function setupFactory(t: TestContext, opts: { script?: Script } = {
   };
   const newEngine = () => createEngine({ store, bus, config, paths, runSession: recordingRunSession, worktrees, forge, committer, tickMs: 50 });
 
-  const server = createApiServer({ store, bus, uiDir: paths.uiDir, root });
+  const server = createApiServer({ store, bus, uiDir: paths.uiDir, root, artifactsDir: paths.artifactsDir });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = (server.address() as AddressInfo).port;

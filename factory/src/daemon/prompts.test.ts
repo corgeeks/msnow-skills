@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildExecutorPrompt, buildReviewerPrompt, parseVerdict, render, NO_VERDICT_FINDING, type ExecutorVars } from './prompts.ts';
+import { buildExecutorPrompt, buildPlannerPrompt, buildReviewerPrompt, parseVerdict, render, NO_VERDICT_FINDING, type ExecutorVars } from './prompts.ts';
 
 const exec: ExecutorVars = {
   item_id: 7, title: 'Do thing', body: 'item body', spec: 'SPEC TEXT', spec_path: 'docs/prd/x/specs/a.md',
   prd_path: 'docs/prd/x/PRD.md', test_cmd: 'npm test', iteration: 1, failure_output: '', review_findings: '',
-  human_notes: '', resume: false,
+  human_notes: '', resume: false, architecture_doc: 'docs/factory/architecture.md', artifacts_dir: '/tmp/art',
 };
 
 test('executor: no conditional sections when empty', () => {
@@ -20,13 +20,28 @@ test('executor: no conditional sections when empty', () => {
 test('executor: architecture doc sync rule', () => {
   const out = buildExecutorPrompt(exec);
   assert.ok(out.includes('If your change alters behavior, interfaces, data model, or decisions described in docs/factory/architecture.md, update the relevant section in the same change.'));
-  assert.ok(out.includes('Add a new decision-log entry (D-NN) when you make a design decision.'));
+  assert.ok(out.includes('Add a new decision-log entry named `D-7` when you make a design decision; if you make several, use `D-7a`, `D-7b`, and so on.'));
+});
+
+test('executor: decision-log id is the item id', () => {
+  const out = buildExecutorPrompt({ ...exec, item_id: 101 });
+  assert.ok(out.includes('named `D-101`'));
+  assert.ok(!out.includes('D-NN'));
 });
 
 test('executor: resume and failure sections', () => {
   const out = buildExecutorPrompt({ ...exec, resume: true, failure_output: 'BOOM 42', review_findings: '- fix x', human_notes: '- (failure gate, approve) try y' });
   assert.ok(out.includes('A previous session was interrupted'));
   assert.ok(out.includes('BOOM 42') && out.includes('- fix x') && out.includes('try y'));
+  assert.ok(out.includes('one line per finding or instruction'));
+  assert.ok(out.includes('**Done when** is your stopping condition') && out.includes('do not widen scope'));
+  assert.ok(out.includes('is not implemented, even when the work is in the same component or the item\'s general scope; answer it in the commit message instead.'));
+  assert.ok(out.includes('against the item\'s accepted **Do** / **Done when** requirements') && out.includes('**Acceptance Criteria** count as Done when'));
+  assert.ok(out.includes('remove or narrow the offending change rather than adding work to the item'));
+  assert.ok(out.includes('This scope filter applies to reviewer findings only: never use it to skip a human instruction.') && out.includes('unless a later human instruction reverses it, in which case say so in the commit message'));
+  assert.ok(!out.includes('fix any blocking defect'));
+  assert.ok(!buildExecutorPrompt(exec).includes('one line per finding or instruction'));
+  assert.ok(buildExecutorPrompt(exec).includes('**Done when** is your stopping condition. Once every **Do** item is done'));
   assert.ok(!out.includes('{{'));
 });
 
@@ -39,14 +54,43 @@ test('unknown var throws', () => {
   assert.throws(() => render('{{#nope}}x{{/nope}}', {}), /nope/);
 });
 
+test('executor rework: architecture-doc correction is not scope expansion', () => {
+  const base = { item_id: 1, title: 't', body: 'b', spec: '', spec_path: '', prd_path: '', human_notes: '', resume: false, failure_output: '', review_findings: 'F', artifacts_dir: '/tmp/art', test_cmd: 'npm test', iteration: 1 };
+  assert.ok(buildExecutorPrompt({ ...base, architecture_doc: 'docs/a.md' }).includes('Correcting a statement in docs/a.md that your diff made false is part of the required change, not scope expansion'));
+  assert.ok(!buildExecutorPrompt({ ...base, architecture_doc: null }).includes('made false'));
+});
+
 test('reviewer render', () => {
-  const out = buildReviewerPrompt({ item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: '+added line', test_output: 'ok', human_notes: '' });
+  const out = buildReviewerPrompt({ item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: '+added line', test_output: 'ok', human_notes: '', architecture_doc: 'docs/factory/architecture.md' });
   assert.ok(out.includes('+added line'));
   assert.ok(out.includes('Do not modify, create, or delete any files, and do not commit. Changes you make will be reverted and reported.'));
   assert.ok(out.includes('{ "verdict": "approve" | "changes", "findings": [{ "severity": "blocking" | "advisory", "text": "..." }] }'));
-  assert.ok(out.includes('a correctness, security, data-loss, or spec-violation problem in this change'));
+  assert.ok(out.includes('Go through each **Do** item and each **Done when** criterion one at a time.') && out.includes('Record each as met or unmet, with evidence'));
+  assert.ok(out.includes('`blocking` means exactly one of: a Do item is not done; a Done when (or Acceptance Criteria) criterion is unmet; the diff breaks existing behaviour or tests; the diff adds a security or data-loss defect on a path real use reaches.'));
+  assert.ok(out.includes('treat each of those as a **Done when** criterion'));
+  assert.ok(out.includes('robustness against inputs or environments the spec does not mention'));
+  assert.ok(!out.includes('Check correctness') && !out.includes('every blocking problem'));
+  assert.ok(out.includes('with text starting `Follow-up: `'));
+  assert.ok(out.includes('A statement in docs/factory/architecture.md that this diff makes false'));
+  assert.ok(out.includes('the branch being behind `origin/main`'));
+  assert.ok(out.includes('Report every unmet criterion in this round, one finding per root cause'));
+  assert.ok(out.includes('The diff itself makes a change that Out of scope forbids: that is `blocking`'));
+  assert.ok(out.includes('the fix is to narrow or remove the offending change') && out.includes('A problem the diff did not cause'));
+  assert.ok(out.includes('the diff exposes an unchanged helper on a real-use path') && out.includes('it exists with or without this diff'));
+  assert.ok(!buildReviewerPrompt({ item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'd', test_output: 'ok', human_notes: '', architecture_doc: null }).includes('that this diff makes false'));
   assert.ok(out.includes('Flag changes that make docs/factory/architecture.md inaccurate.'));
   assert.ok(!/\{\{\w/.test(out));
+});
+
+test('architecture doc: configured path appears in all three prompts; null omits every reference', () => {
+  const rev = { item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'd', test_output: 'ok', human_notes: '' };
+  const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/tmp/art' };
+  const withDoc = [buildExecutorPrompt({ ...exec, architecture_doc: 'notes/arch.md' }), buildReviewerPrompt({ ...rev, architecture_doc: 'notes/arch.md' }), buildPlannerPrompt({ ...plan, architecture_doc: 'notes/arch.md' })];
+  for (const out of withDoc) assert.ok(out.includes('notes/arch.md') && !out.includes('docs/factory/architecture.md') && !/\{\{/.test(out));
+  const without = [buildExecutorPrompt({ ...exec, architecture_doc: null }), buildReviewerPrompt({ ...rev, architecture_doc: null }), buildPlannerPrompt({ ...plan, architecture_doc: null })];
+  for (const out of without) assert.ok(!/architecture|decision-log|D-NN/i.test(out) && !/\{\{/.test(out));
+  assert.ok(without[2].includes('1. Read the code this item touches. Ground the plan in what exists.'));
+  assert.ok(!without[0].includes('**Docs:**') && without[0].includes('**Do not:**'));
 });
 
 const bad = { verdict: 'changes', findings: [NO_VERDICT_FINDING] };

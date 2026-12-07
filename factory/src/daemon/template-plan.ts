@@ -1,7 +1,8 @@
 import { buildPlannerPrompt } from './prompts.ts';
-import { costGate, drive, errorMessage, humanNotes, isCostGate, latest, runKit, type StepInput } from './run-kit.ts';
+import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
-import { TEMPLATES, TIERS, type NodeRun, type Run, type Template, type Tier } from '../shared/types.ts';
+import type { Store } from './store.ts';
+import { TEMPLATES, TIERS, isCostGate, type Gate, type NodeRun, type Run, type Template, type Tier } from '../shared/types.ts';
 
 export interface PlanChild { title: string; body: string; tier: Tier; template: Template; test_cmd?: string; depends_on: number[] }
 export interface Plan { summary: string; children: PlanChild[] }
@@ -75,7 +76,7 @@ export function nextStep(i: StepInput): Step {
 function derive({ run, nodeRuns, gates, retro }: StepInput): Step {
   const terminal = run.status === 'completed' || run.status === 'cancelled' || run.status === 'failed';
   const last = latest(gates);
-  if (last && isCostGate(last, run.item_id) && last.decision === 'reject') return terminal ? { kind: retro ? 'done' : 'retro' } : { kind: 'failure_reject' };
+  if (last && isCostGate(last) && last.decision === 'reject') return terminal ? { kind: retro ? 'done' : 'retro' } : { kind: 'failure_reject' };
   const interrupted = nodeRuns.find((n) => n.status === 'failed' && n.output === INTERRUPTED);
   if (interrupted) return interrupted.node === 'plan_gate' ? { kind: 'revive', row: interrupted } : { kind: 'plan', row: interrupted };
   if (terminal) return { kind: retro ? 'done' : 'retro' };
@@ -92,6 +93,17 @@ function derive({ run, nodeRuns, gates, retro }: StepInput): Step {
   throw new Error(`no next step (plan ${plan.status})`);
 }
 
+export interface Proposal { run: Run; markdown: string; gate: Gate | undefined }
+
+/** The item's most recent completed plan proposal from a run before `beforeRunId` (default: any run), with that run's last plan-gate decision. Only one, to bound prompt/brief size. */
+export function lastProposal(store: Store, itemId: number, beforeRunId = Infinity): Proposal | undefined {
+  for (const run of store.listRuns({ item_id: itemId }).filter((r) => r.id < beforeRunId).reverse()) {
+    const rows = store.listNodeRuns(run.id);
+    const p = rows.findLast((n) => n.node === 'plan' && n.status === 'completed');
+    if (p) return { run, markdown: planMarkdown(JSON.parse(p.output!)), gate: latest(store.listRunGates(run.id).filter((g) => g.node === 'plan_gate')) };
+  }
+}
+
 const planOf = (rows: NodeRun[]): Plan & { reverted?: boolean } => JSON.parse(rows.findLast((n) => n.node === 'plan' && n.status === 'completed')!.output!);
 
 /** Drives one `plan` run: planner session → plan gate → children on approve. Re-entrant: state lives in the store. */
@@ -101,7 +113,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
   // Runs AFTER the terminal transaction, best-effort: the human's decision is already recorded, so a failing
   // removal is logged and the worktree/branch leak (cosmetic) rather than failing the run and losing the decision.
   const cleanup = (r: Run) => {
-    try { wt.removeWorktree(paths.root, r.worktree!, { deleteBranch: r.branch }); }
+    try { k.unstage(); wt.removeWorktree(paths.root, r.worktree!, { deleteBranch: r.branch }); }
     catch (e) { console.error(`factory: run ${runId}: plan cleanup failed: ${errorMessage(e)}`); }
   };
 
@@ -127,8 +139,12 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
           ancestors.unshift(`### #${a.id} ${a.title}\n\n${a.body}`);
           id = a.parent_id;
         }
+        const prev = lastProposal(store, i.id, r.id);
         const prompt = buildPlannerPrompt({
-          item_id: i.id, title: i.title, body: i.body, ancestors: ancestors.join('\n\n'), human_notes: humanNotes(store.listItemGates(i.id)),
+          item_id: i.id, title: i.title, body: i.body, ancestors: ancestors.join('\n\n'), human_notes: humanNotes(store.listItemGates(i.id)), architecture_doc: config.architectureDoc,
+          previous_proposal: prev?.markdown ?? '', previous_attempt: prev?.run.attempt ?? 0,
+          previous_decision: prev?.gate?.decision ? `${prev.gate.decision}${prev.gate.note ? `: ${prev.gate.note}` : ''}` : 'no decision recorded',
+          artifacts_dir: k.stage(),
         });
         const o = await k.session('plan', prompt, model, w);
         if (k.contain(w, pre)) reverted = true;
@@ -146,7 +162,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
           store.openGate({
             run_id: runId, node: 'plan_gate', kind: 'plan',
             question: `Approve plan for #${i.id} ${i.title} (${plan.children.length} children)?`,
-            recommendation: planMarkdown(plan) + (plan.reverted ? '\n\nNote: the planner modified the worktree; its changes were reverted.' : ''),
+            ...k.attach(planMarkdown(plan) + (plan.reverted ? '\n\nNote: the planner modified the worktree; its changes were reverted.' : ''), { markdown: true }),
           });
           k.setRun('running', 'paused');
         });

@@ -4,7 +4,8 @@ import { useResource } from '@/lib/events';
 import { formatCost, formatTime } from '@/lib/format';
 import { StatusBadge } from '@/components/status-badge';
 import { Badge } from '@/components/ui/badge';
-import { ItemList } from '@/components/items/item-list';
+import { IssueTable } from '@/components/items/issue-table';
+import { Stack, Inline, Surface } from '@/components/layout';
 import { Markdown } from '@/components/markdown';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -34,24 +35,27 @@ function Page() {
 
   const { item } = data;
   const fields: [string, string | number | null][] = [
-    ['Tier', item.tier], ['Priority', item.priority], ['Spec', item.spec_path], ['Test command', item.test_cmd],
-    ['Source', item.source_ref], ['Created', formatTime(item.created_at)], ['Updated', formatTime(item.updated_at)],
+    ['Tier', item.tier], ['Priority', item.priority], ['Opened', formatTime(item.created_at)], ['Closed', formatTime(item.closed_at)],
+    ['Updated', formatTime(item.updated_at)], ['Spec', item.spec_path], ['Test command', item.test_cmd], ['Source', item.source_ref],
   ];
   const runs = [...data.runs].sort((a, b) => b.attempt - a.attempt);
 
   return (
-    <div className="space-y-6">
-      <header className="space-y-2">
-        <p className="text-sm text-muted-foreground">
-          #{item.id} · {item.type} · <Badge variant="outline">{item.template}</Badge>
-          {item.parent_id !== null && (
-            <> · parent <Link to="/items/$id" params={{ id: String(item.parent_id) }} className={linkCls}>#{item.parent_id}</Link></>
-          )}
-        </p>
-        <div className="flex items-center gap-3">
+    <Stack space="200">
+      <Surface>
+        <Inline space="100">
+          <span className="text-muted-foreground">#{item.id}</span>
           <h1 className="text-2xl font-semibold">{item.title}</h1>
           <StatusBadge status={item.status} />
-        </div>
+          <Badge variant="outline">{item.template}</Badge>
+          <Badge variant="secondary">{item.type}</Badge>
+        </Inline>
+        {item.parent_id !== null && (
+          <p className="text-sm text-muted-foreground">Parent <Link to="/items/$id" params={{ id: String(item.parent_id) }} className={linkCls}>#{item.parent_id}</Link></p>
+        )}
+      </Surface>
+
+      <Surface title="Metadata">
         <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
           {fields.map(([k, v]) => (
             <div key={k} className="contents">
@@ -60,22 +64,18 @@ function Page() {
             </div>
           ))}
         </dl>
-      </header>
+      </Surface>
 
-      <section className="space-y-2">
-        <h2 className="text-lg font-semibold">Description</h2>
-        {item.body ? <Markdown text={item.body} /> : <p className="text-muted-foreground">—</p>}
-      </section>
+      <Surface title="Description">
+        <Markdown text={item.body} acceptance />
+      </Surface>
 
-      <div className="grid gap-6 md:grid-cols-3">
-        <ItemList title="Depends on" items={data.deps} />
-        <ItemList title="Dependents" items={data.dependents} />
-        <ItemList title="Children" items={data.children} />
-      </div>
+      <Surface title="Depends On"><IssueTable items={data.deps} /></Surface>
+      <Surface title="Dependents"><IssueTable items={data.dependents} /></Surface>
+      <Surface title="Children"><IssueTable items={data.children} /></Surface>
 
-      <section className="space-y-2">
-        <h2 className="text-lg font-semibold">Runs</h2>
-        {runs.length === 0 ? <p className="text-muted-foreground">None</p> : (
+      <Surface title="Runs">
+        {runs.length === 0 ? <p className="text-sm text-muted-foreground">None</p> : (
           <Table>
             <TableHeader>
               <TableRow>
@@ -100,7 +100,7 @@ function Page() {
             </TableBody>
           </Table>
         )}
-      </section>
-    </div>
+      </Surface>
+    </Stack>
   );
 }
