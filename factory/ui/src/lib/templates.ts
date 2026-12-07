@@ -22,6 +22,10 @@ export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
     nodes: ids('plan', 'plan_gate', 'retro'),
     edges: [{ from: 'plan', to: 'plan_gate' }, { from: 'plan_gate', to: 'retro' }],
   },
+  learn: {
+    nodes: ids('propose', 'learn_gate', 'retro'),
+    edges: [{ from: 'propose', to: 'learn_gate' }, { from: 'learn_gate', to: 'retro' }],
+  },
 };
 
 /** `run.template` is a plain string from the API; an unknown one has no graph. */

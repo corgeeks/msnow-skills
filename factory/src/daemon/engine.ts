@@ -3,6 +3,7 @@ import { git } from './git.ts';
 import { computeRetro } from './retro.ts';
 import { runChange as realRunChange, runTest, INTERRUPTED, type ChangeContext } from './template-change.ts';
 import { runPlan } from './template-plan.ts';
+import { runLearn } from './template-learn.ts';
 import { releaseItem } from './run-kit.ts';
 import type * as Worktrees from './worktrees.ts';
 import type { Config, FactoryEvent, ItemStatus, MainHealth, Template } from '../shared/types.ts';
@@ -10,7 +11,7 @@ import type { Config, FactoryEvent, ItemStatus, MainHealth, Template } from '../
 export type Runner = (ctx: ChangeContext) => Promise<void>;
 
 /** One runner per template; the engine launches `RUNNERS[run.template]`. */
-export const RUNNERS: Record<Template, Runner> = { change: realRunChange, plan: runPlan };
+export const RUNNERS: Record<Template, Runner> = { change: realRunChange, plan: runPlan, learn: runLearn };
 
 export type EngineDeps = Omit<ChangeContext, 'runId' | 'stopped'> & {
   worktrees: ChangeContext['worktrees'] & Pick<typeof Worktrees, 'createWorktree' | 'pruneWorktrees'>;
