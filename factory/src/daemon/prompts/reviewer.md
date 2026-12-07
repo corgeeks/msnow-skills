@@ -17,6 +17,27 @@ Spec file: `{{spec_path}}`
 
 {{human_notes}}
 {{/human_notes}}
+{{#previous_findings}}
+## Previous review round
+
+{{previous_findings}}
+
+## Changes since that review
+
+```diff
+{{rework_diff}}
+```
+
+Rules for this round:
+
+- (a) Check each previous `blocking` finding against the current code and the human notes. If one is unresolved, raise it again as `blocking` and cite its number.
+- (b) A new `blocking` finding is allowed only for a defect introduced by the changes since that review (a regression), or for an unmet instruction in the human notes.
+- (c) Report anything else you newly notice as `advisory`, even if it would have been `blocking` in the first round.
+- (d) A previous `advisory` finding stays `advisory`.
+
+These rules override the severity definitions and rules in the Verdict section below. A defect that was already in the code before the changes since that review, including a false statement in the architecture doc or any problem that would have been `blocking` in the first round, is `advisory` when you first notice it in this round. The one exception is rule (b): an unmet instruction in the human notes is `blocking` even when the gap predates those changes.
+
+{{/previous_findings}}
 ## Diff (`origin/main...HEAD`)
 
 ```diff
@@ -31,7 +52,13 @@ Spec file: `{{spec_path}}`
 
 ## Task
 
-Review the diff against the spec's acceptance criteria and its Out of Scope section. Check correctness, missing criteria, and scope creep. Run the test command (`{{test_cmd}}`) if useful.
+Review the diff against the item's accepted spec, not against your own idea of what it should do.
+
+1. Go through each **Do** item and each **Done when** criterion one at a time. An item imported from a PRD task spec has its completion checklist under **Acceptance Criteria**; treat each of those as a **Done when** criterion, with the same evidence and severity rules. Record each as met or unmet, with evidence: `file:line`, a test name, or command output. Run the test command (`{{test_cmd}}`) if useful.
+2. Check that the diff does not break existing behaviour or tests.
+3. Check that the diff does not itself make a change **Out of scope** forbids.
+
+Your verdict follows from this check.
 
 {{#architecture_doc}}Flag changes that make {{architecture_doc}} inaccurate.
 
@@ -43,16 +70,16 @@ End your reply with exactly one fenced `json` block, and nothing after it:
 { "verdict": "approve" | "changes", "findings": [{ "severity": "blocking" | "advisory", "text": "..." }] }
 ```
 
-`findings` lists concrete, actionable problems and notes. Each has a severity:
+`findings` lists concrete, actionable problems and notes. Each has a severity{{#previous_findings}} (in this round, the "Rules for this round" above decide which findings may be `blocking`){{/previous_findings}}:
 
-- `blocking`: a correctness, security, data-loss, or spec-violation problem in code or docs that this diff adds or changes, fixable within this item's scope.
-- `advisory`: everything else: hardening, style, hypothetical threats outside the stated threat model, follow-ups. Advisory findings go to the human at the merge gate and never trigger rework.
+- `blocking` means exactly one of: a Do item is not done; a Done when (or Acceptance Criteria) criterion is unmet; the diff breaks existing behaviour or tests; the diff adds a security or data-loss defect on a path real use reaches. Each blocking finding names the criterion or the broken behaviour.
+- `advisory`: everything else: robustness against inputs or environments the spec does not mention, error-message wording, style, follow-ups. Advisory findings go to the human at the merge gate and never trigger rework.
 
 Rules:
 
-- Out of scope is `advisory`, with text starting `Follow-up: `. This covers defects in code the diff does not touch, problems the change exposes elsewhere, and fixes that need work outside the item (another subsystem, anything the item's Out of scope excludes). Example: an engine event-contract change requested of a UI styling item.
+- Two cases touch Out of scope; do not confuse them. (a) The diff itself makes a change that Out of scope forbids: that is `blocking`, because the item is not done as specified; name the Out of scope line it violates. A diff that breaks existing behaviour or tests, or adds a security or data-loss defect on a path real use reaches, is `blocking` too, even when the defect sits in code the diff does not touch (for example, the diff exposes an unchanged helper on a real-use path) and even when preserving the behaviour would mean editing something Out of scope excludes: the fix is to narrow or remove the offending change (the one that exposes it), so say that. (b) A problem the diff did not cause (it exists with or without this diff, or its fix needs work Out of scope excludes and the diff neither exposes nor worsens it) is `advisory`, with text starting `Follow-up: `. Example: an engine event-contract change requested of a UI styling item.
 {{#architecture_doc}}- A statement in {{architecture_doc}} that this diff makes false, about behavior, an interface, the data model, or a decision the diff changes, is `blocking`. Wording that is imprecise or incomplete but not false, docs about behavior the diff does not change, and backlog or module-map polish are `advisory`.
 {{/architecture_doc}}- Not findings at all: the branch being behind `origin/main`, decision numbers or other text taken on main since the branch was cut, and merge conflicts. The diff is `origin/main...HEAD`; mergeability is handled at merge.
-- Report every blocking problem you find in this round, one finding per root cause.
+- Report every unmet criterion in this round, one finding per root cause.
 
 Use `changes` only if at least one finding is blocking; otherwise `approve`, listing any advisory findings.

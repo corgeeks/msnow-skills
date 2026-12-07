@@ -79,7 +79,7 @@ export async function latestSeq(api: Client, signal?: AbortSignal): Promise<numb
 export function createClient(port: number): Client {
   const base = `http://127.0.0.1:${port}`;
   async function req(method: string, path: string, body?: unknown, text = false, signal?: AbortSignal): Promise<any> {
-    let res: Response, raw: string;
+    let res: Response;
     try {
       res = await fetch(`${base}${path}`, {
         method,
@@ -87,13 +87,18 @@ export function createClient(port: number): Client {
         body: body === undefined ? undefined : JSON.stringify(body),
         signal,
       });
-      raw = await res.text(); // a drop mid-body is a transport failure too
     } catch (e) {
       if (signal?.aborted) throw e;
-      throw new DaemonUnreachableError(); // refused, reset or dropped: the daemon is not answering
+      throw new DaemonUnreachableError(); // refused, reset or dropped before headers: the daemon is not answering
+    }
+    let raw: string | null;
+    try { raw = await res.text(); } catch (e) {
+      if (signal?.aborted) throw e;
+      if (method === 'GET' && res.ok) throw new DaemonUnreachableError(); // a read needs its body: a drop mid-body is a transport failure too
+      raw = null; // the daemon answered: a mutation, or an error response, keeps its status without the body
     }
     let data: any = raw;
-    if (!text || !res.ok) try { data = JSON.parse(raw); } catch { data = null; }
+    if (raw !== null && (!text || !res.ok)) try { data = JSON.parse(raw); } catch { data = null; }
     if (!res.ok) throw new ApiError(res.status, data?.error?.code ?? 'http_error', data?.error?.message ?? `HTTP ${res.status}`);
     return data;
   }

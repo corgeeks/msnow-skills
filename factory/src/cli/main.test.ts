@@ -504,6 +504,16 @@ test('a dropped connection or truncated body is exit 2 at startup and a retry in
   } finally { px.close(); }
 });
 
+test('a mutation whose response body is cut after HTTP 200 still reports success', async () => {
+  const px = await faultyProxy();
+  try {
+    px.fault.partial = true; px.fault.prefix = '/api/items/'; px.fault.fail = 1;
+    assert.equal(await cli(['undep', '1', '2', '--port', px.port]), 0, stderr);
+    assert.match(stdout, /removed dep 1 -> 2/);
+    assert.equal(px.fault.hits, 1);
+  } finally { px.close(); }
+});
+
 test('wait returns 3 when the terminal event of a child precedes the root gate opened in the same transaction', async () => {
   const root = await add('--title', 'TxR');
   const child = await add('--title', 'TxC', '--parent', String(root));

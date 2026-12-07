@@ -10,14 +10,19 @@ import { createQueue, git } from './git.ts';
 import { createApiServer } from './http.ts';
 import { acquireInstanceLock, installSignalHandlers, onShutdown } from './lifecycle.ts';
 import { killAllSessions, runSession } from './omp.ts';
-import { resolvePaths } from './paths.ts';
+import { resolvePaths, unignoredLocalConfig } from './paths.ts';
 import { createStateCommitter } from './state-commit.ts';
 import { createStore } from './store.ts';
 import * as worktrees from './worktrees.ts';
 
 const { values } = parseArgs({ options: { root: { type: 'string' }, port: { type: 'string' } } });
 const paths = resolvePaths(values.root);
-const config = loadConfig(paths.configFile);
+const unignored = unignoredLocalConfig(paths.root, paths.localConfig);
+if (unignored) {
+  console.error(unignored);
+  process.exit(1);
+}
+const config = loadConfig(paths.configFile, paths.localConfig);
 const port = values.port !== undefined ? Number(values.port) : config.port;
 
 // Personal mode never creates an empty DB over a snapshot the user hasn't pulled: that would be the only copy, silently forked.
