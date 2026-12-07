@@ -8,6 +8,7 @@ import { resolvePaths } from '../daemon/paths.ts';
 import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type RunDetail, type WorkItem } from '../shared/types.ts';
 import { ApiError, createClient, DaemonUnreachableError, eventPages, latestSeq, retryTransient, type Client, type Frame } from './client.ts';
 import { buildImportBatch } from './import.ts';
+import { deriveStatus, statusSequence, type ReportedState, type StatusSnapshot } from './herdr-status.ts';
 
 const USAGE = `usage: factory <command> [--port n]
 
@@ -27,7 +28,7 @@ commands:
   approve <gate-id> [--note N]
   reject <gate-id> [--note N]
   override <gate-id> [--note N]           failure gate only: skip to the merge gate with the last tested commit
-  watch [id...] [--activity] [--json]     follow events live (of the items and their descendants, or all); Ctrl-C exits 0
+  watch [id...] [--activity] [--json] [--report-status]  follow events live (of the items and their descendants, or all); Ctrl-C exits 0; --report-status shows the scope's status in herdr (on a terminal)
   wait <id> [--timeout sec]               block until the item (or a descendant) needs you or is finished
 
 exit codes: 0 ok (wait: item done), 1 API or import error, 2 daemon unreachable, 64 usage;
@@ -60,7 +61,7 @@ const COMMANDS: Record<string, Opts> = {
   approve: { note: { type: 'string' } },
   reject: { note: { type: 'string' } },
   override: { note: { type: 'string' } },
-  watch: { activity: { type: 'boolean' }, json: { type: 'boolean' } },
+  watch: { activity: { type: 'boolean' }, json: { type: 'boolean' }, 'report-status': { type: 'boolean' } },
   wait: { timeout: { type: 'string' } },
 };
 
@@ -181,7 +182,7 @@ export async function main(argv: string[]): Promise<number> {
         out(`gate ${id} ${{ approve: 'approved', reject: 'rejected', override: 'overridden' }[cmd]}`);
         return 0;
       }
-      case 'watch': return await watch(api, pos.map((s) => int(s, 'id')), v.activity === true, v.json === true);
+      case 'watch': return await watch(api, pos.map((s) => int(s, 'id')), v.activity === true, v.json === true, v['report-status'] === true);
       case 'wait': {
         const secs = v.timeout === undefined ? undefined : int(v.timeout as string, '--timeout');
         if (secs !== undefined && secs > MAX_TIMEOUT_SECS) throw new UsageError(`--timeout must be at most ${MAX_TIMEOUT_SECS}`);
@@ -362,10 +363,19 @@ function describe(e: FactoryEvent): string {
   return parts.join(' ');
 }
 
+/** The reads behind `--report-status`, all plain GETs so the caller can retry them. `/api/runs` is every run: an open gate on a finished run still blocks.
+ponytail: `/api/gates` caps at 100 gates; past 100 open gates, one beyond the cap is not seen. */
+async function statusSnapshot(api: Client, signal: AbortSignal): Promise<StatusSnapshot> {
+  const [health, items, runs, gates] = await Promise.all([
+    api.get('/api/health', signal), api.get('/api/items', signal), api.get('/api/runs', signal), api.get('/api/gates?open=1', signal),
+  ]);
+  return { main: health.main, items, runs, gates };
+}
+
 /** Set by Ctrl-C in `watch`: its pending stdout write (an idle reader, a full pipe) would otherwise keep the process alive after `watch` returns 0. */
 let interrupted = false;
 
-async function watch(api: Client, ids: number[], activity: boolean, json: boolean): Promise<number> {
+async function watch(api: Client, ids: number[], activity: boolean, json: boolean, reportStatus: boolean): Promise<number> {
   const ac = new AbortController();
   const stop = () => { interrupted = true; ac.abort(); };
   process.once('SIGINT', stop);
@@ -375,11 +385,20 @@ async function watch(api: Client, ids: number[], activity: boolean, json: boolea
     const seq = await latestSeq(api, ac.signal);
     const scope = ids.length ? await resolveScope(api, ids, ac.signal) : undefined;
     const source = api.follow(seq, ac.signal);
+    // herdr status only on a terminal: the OSC bytes would otherwise land in a pipe or file as text. Written only when the state changes.
+    const herdr = reportStatus && process.stdout.isTTY === true;
+    let reported: ReportedState | undefined;
+    const reportState = async () => {
+      const state = deriveStatus(await retryTransient(() => statusSnapshot(api, ac.signal), ac.signal), ids);
+      if (state !== reported) { reported = state; process.stdout.write(statusSequence(state)); }
+    };
+    if (herdr) await reportState();
     for await (const f of scope ? scope.frames(source) : source) { // the scope drops events and activity of other items
       const time = (f.kind === 'event' ? f.event.at : f.activity.at).slice(11, 19);
       if (f.kind === 'event') {
         const e = f.event;
         await emit(json ? JSON.stringify(e) : oneLine([time, e.item_id === null ? '-' : `#${e.item_id}`, e.run_id === null ? '-' : `run ${e.run_id}`, e.node ?? '-', e.type, describe(e)].join(' ').trimEnd()));
+        if (herdr) await reportState();
       } else if (activity) {
         const a = f.activity;
         const item = scope?.runs.get(a.run_id);

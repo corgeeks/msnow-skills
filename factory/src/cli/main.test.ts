@@ -270,6 +270,43 @@ test('watch <id> ignores unrelated items and follows a child created after start
   assert.match(lines[1], /item\.updated draft -> ready$/);
 });
 
+const states = () => [...stdout.matchAll(/\x1b\]7501;state=(\w+):app=factory\x1b\\/g)].map((m) => m[1]);
+test('watch --report-status writes herdr state on a terminal, once per change', async () => {
+  const parent = await add('--title', 'HP');
+  const child = await add('--title', 'HC', '--parent', String(parent));
+  const tty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+  Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+  try {
+    const base = connects;
+    const p = run('watch', String(parent), '--report-status');
+    await connected(base);
+    const r = store.createRun({ item_id: child, template: 't' });
+    const g = store.openGate({ run_id: r.id, node: 'n', kind: 'plan', question: 'ok?' });
+    await until(() => states().includes('blocked'));
+    store.decideGate(g.id, 'approve');
+    await until(() => states().includes('working'));
+    sigint();
+    assert.equal(await p, 0, stderr);
+    assert.deepEqual(states(), ['idle', 'blocked', 'working']);
+  } finally {
+    Object.defineProperty(process.stdout, 'isTTY', tty ?? { value: undefined, configurable: true });
+  }
+});
+
+test('watch --report-status writes no herdr bytes to a pipe', async () => {
+  const parent = await add('--title', 'HPP');
+  const child = await add('--title', 'HPC', '--parent', String(parent));
+  const base = connects;
+  const p = run('watch', String(parent), '--report-status');
+  await connected(base);
+  const r = store.createRun({ item_id: child, template: 't' });
+  store.openGate({ run_id: r.id, node: 'n', kind: 'plan', question: 'ok?' });
+  await until(() => /gate\.opened/.test(stdout));
+  sigint();
+  assert.equal(await p, 0, stderr);
+  assert.equal(stdout.includes('\x1b]7501'), false);
+});
+
 test('watch resumes after a dropped connection without duplicate or missing seqs', async () => {
   const start = await latestSeq(createClient(Number(port)));
   const base = connects;
