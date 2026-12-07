@@ -363,13 +363,20 @@ function describe(e: FactoryEvent): string {
   return parts.join(' ');
 }
 
-/** The reads behind `--report-status`, all plain GETs so the caller can retry them. `/api/runs` is every run: an open gate on a finished run still blocks.
-ponytail: `/api/gates` caps at 100 gates; past 100 open gates, one beyond the cap is not seen. */
+/** The reads behind `--report-status`, all plain GETs so the caller can retry them. `/api/runs` is every run: an open gate on a finished run still blocks. */
 async function statusSnapshot(api: Client, signal: AbortSignal): Promise<StatusSnapshot> {
   const [health, items, runs, gates] = await Promise.all([
     api.get('/api/health', signal), api.get('/api/items', signal), api.get('/api/runs', signal), api.get('/api/gates?open=1', signal),
   ]);
   return { main: health.main, items, runs, gates };
+}
+
+/** Passes every frame through; `onMain` runs first for each main.red/main.green, which carry no item and so no scope. */
+async function* seeMain(source: AsyncGenerator<Frame>, onMain: () => Promise<void>): AsyncGenerator<Frame> {
+  for await (const f of source) {
+    if (f.kind === 'event' && f.event.item_id === null && (f.event.type === 'main.red' || f.event.type === 'main.green')) await onMain();
+    yield f;
+  }
 }
 
 /** Set by Ctrl-C in `watch`: its pending stdout write (an idle reader, a full pipe) would otherwise keep the process alive after `watch` returns 0. */
@@ -388,12 +395,17 @@ async function watch(api: Client, ids: number[], activity: boolean, json: boolea
     // herdr status only on a terminal: the OSC bytes would otherwise land in a pipe or file as text. Written only when the state changes.
     const herdr = reportStatus && process.stdout.isTTY === true;
     let reported: ReportedState | undefined;
+    let lastMain: MainHealth | null = null; // last known: a daemon that restarted answers `main: null` until its first check, which must not clear a red
     const reportState = async () => {
-      const state = deriveStatus(await retryTransient(() => statusSnapshot(api, ac.signal), ac.signal), ids);
+      const snap = await retryTransient(() => statusSnapshot(api, ac.signal), ac.signal);
+      lastMain = snap.main ?? lastMain;
+      const state = deriveStatus({ ...snap, main: lastMain }, ids);
       if (state !== reported) { reported = state; process.stdout.write(statusSequence(state)); }
     };
     if (herdr) await reportState();
-    for await (const f of scope ? scope.frames(source) : source) { // the scope drops events and activity of other items
+    // A scoped watch drops the item-less main events, but main health is part of the status: they refresh it and print nothing.
+    const events = scope && herdr ? seeMain(source, reportState) : source;
+    for await (const f of scope ? scope.frames(events) : events) { // the scope drops events and activity of other items
       const time = (f.kind === 'event' ? f.event.at : f.activity.at).slice(11, 19);
       if (f.kind === 'event') {
         const e = f.event;
