@@ -186,7 +186,8 @@ test('nextStep: propose → gate → decision; cost cap; interrupted rows', () =
     ({ id, node, kind, question, decision, closed_at: decision ? 'x' : null }) as Gate;
   const step = (nodeRuns: NodeRun[], gates: Gate[] = [], itemCost = 0, r = run) =>
     nextStep({ run: r, nodeRuns, gates, retro: false, config: cfg, itemCost, tier: null, approvedSpend: 0 });
-  const done = nr(1, 'propose', 'completed', '{}');
+  const done = nr(1, 'propose', 'completed', '{"digest":"d"}');
+  const legacy = nr(1, 'propose', 'completed', '{}'); // from before the challenge existed: no digest
   const ch = nr(2, 'challenge', 'completed', '{}');
   assert.deepEqual(step([]), { kind: 'propose' });
   const cap = cfg.caps.itemCostUsd.standard;
@@ -207,13 +208,24 @@ test('nextStep: propose → gate → decision; cost cap; interrupted rows', () =
   assert.deepEqual(step([done, lg], [gate(3, 'learn_gate', 'learn')]), { kind: 'wait' });
   assert.deepEqual(step([done, lg], [gate(3, 'learn_gate', 'learn', 'approve')]), { kind: 'approve' });
   assert.deepEqual(step([done, lg], [gate(3, 'learn_gate', 'learn', 'reject')]), { kind: 'reject' });
-  assert.deepEqual(step([done, lg]), { kind: 'challenge' });
+  // Proposals without recorded provenance are regenerated before they are challenged; an opened gate is not.
+  assert.deepEqual(step([legacy]), { kind: 'propose', iteration: 2 });
+  assert.deepEqual(step([legacy], [], cap), { kind: 'open_cost_gate', node: 'propose', spent: cap, cap });
+  assert.deepEqual(step([legacy, lg], [gate(3, 'learn_gate', 'learn')]), { kind: 'wait' });
+  assert.deepEqual(step([legacy, lg], [gate(3, 'learn_gate', 'learn', 'approve')]), { kind: 'approve' });
+  const again = nr(4, 'propose', 'completed', '{"digest":"d"}');
+  assert.deepEqual(step([legacy, again]), { kind: 'challenge' });
   const ip = nr(1, 'propose', 'failed', INTERRUPTED);
   assert.deepEqual(step([ip]), { kind: 'propose', row: ip });
   const ic = nr(2, 'challenge', 'failed', INTERRUPTED);
   assert.deepEqual(step([done, ic]), { kind: 'challenge', row: ic });
   const ig = nr(3, 'learn_gate', 'failed', INTERRUPTED);
   assert.deepEqual(step([done, ch, ig]), { kind: 'revive', row: ig });
+  // An interrupted learn_gate row with no gate is not revived before the challenge has completed.
+  assert.deepEqual(step([done, ig]), { kind: 'challenge' });
+  assert.deepEqual(step([legacy, ig]), { kind: 'propose', iteration: 2 });
+  assert.deepEqual(step([done, ic, nr(5, 'learn_gate', 'failed', INTERRUPTED)]), { kind: 'challenge', row: ic });
+  assert.deepEqual(step([done, ig], [gate(3, 'learn_gate', 'learn')]), { kind: 'revive', row: ig }); // an opened gate is
   assert.deepEqual(step([ip], [gate(3, 'propose', 'failure', 'reject', 'Item #1 has spent $2 (cap $2). Continue?')]), { kind: 'failure_reject' });
 });
 
@@ -493,5 +505,61 @@ test('a same-family challenger is rejected before launch', async (t) => {
   assert.deepEqual(f.models, []);
   assert.equal(f.store.getRun(f.runId).status, 'failed');
   assert.match(f.store.getRetro(f.runId)!.notes, /node challenge errored: reviewer anthropic\/claude-sonnet-5-5 is of the proposer's family 'anthropic'/);
+  assert.equal(f.store.listGates({ run_id: f.runId }).length, 0);
+});
+
+/** A gate opened by an earlier daemon: legacy propose row (no digest), a running learn_gate row, no challenge row. */
+function seedLegacy(f: ReturnType<typeof setup>, model = f.ctx.config.roles.executor.heavy) {
+  const row = f.store.createNodeRun({ run_id: f.runId, node: 'propose', iteration: 1, model });
+  f.store.transitionNodeRun(row.id, 'pending', 'running');
+  f.store.updateNodeRun(row.id, { output: JSON.stringify(parseLearn(proposals)) });
+  f.store.transitionNodeRun(row.id, 'running', 'completed');
+  const lg = f.store.createNodeRun({ run_id: f.runId, node: 'learn_gate', iteration: 1 });
+  f.store.transitionNodeRun(lg.id, 'pending', 'running');
+  return lg;
+}
+const interrupt = (f: ReturnType<typeof setup>, id: number) => {
+  f.store.updateNodeRun(id, { output: INTERRUPTED });
+  f.store.transitionNodeRun(id, 'running', 'failed');
+};
+
+test('a pre-upgrade learn gate that was approved is applied on resume, without a challenge', async (t) => {
+  const f = setup(t);
+  seedLegacy(f);
+  f.store.openGate({ run_id: f.runId, node: 'learn_gate', kind: 'learn', question: 'Apply learnings?' });
+  f.store.transitionItem(f.item.id, 'active', 'blocked');
+  f.store.transitionRun(f.runId, 'running', 'paused');
+  f.decide('approve', 'route 3 skip\nroute 4 skip');
+  await f.run();
+  assert.deepEqual(f.models, []);
+  assert.deepEqual(f.store.getChildren(f.item.id).map((k) => k.title), ['Learn: Keep tests small']);
+  assert.equal(f.store.getRun(f.runId).status, 'completed');
+  assert.match(readFileSync(f.personal, 'utf8'), /## I like terse notes/);
+  assert.deepEqual(f.store.listNodeRuns(f.runId).map((n) => [n.node, n.status]), [['propose', 'completed'], ['learn_gate', 'completed'], ['retro', 'completed']]);
+});
+
+test('pre-upgrade proposals with no learn gate are regenerated, then challenged at the family of the regenerating model; the interrupted gate row is revived only afterwards', async (t) => {
+  const f = setup(t);
+  const lg = seedLegacy(f, 'openai-codex/gpt-6.2-sol'); // a recorded model that is not the current heavy executor
+  interrupt(f, lg.id);
+  await f.run();
+  const family = (m: string) => m.split('/')[0];
+  assert.deepEqual(f.models, [config.roles.executor.heavy, config.roles.reviewer[family(config.roles.executor.heavy)]]);
+  assert.notEqual(family(f.models[0]), family(f.models[1]));
+  assert.match(f.prompts[1], /### run \d+: item #\d+ earlier/); // the digest the regenerating learner saw
+  assert.deepEqual(f.store.listNodeRuns(f.runId).map((n) => [n.node, n.iteration, n.status]),
+    [['propose', 1, 'completed'], ['learn_gate', 1, 'running'], ['propose', 2, 'completed'], ['challenge', 1, 'completed']]);
+  assert.equal(f.store.listGates({ run_id: f.runId }).length, 1);
+  assert.match(f.gate().recommendation!, /Challenge: \*\*support\*\*/);
+});
+
+test('a challenge that fails leaves the pre-upgrade learn_gate row failed, not running', async (t) => {
+  const f = setup(t, proposals, true, chOut([verdict(1)]));
+  interrupt(f, seedLegacy(f).id);
+  await f.run();
+  assert.equal(f.store.getRun(f.runId).status, 'failed');
+  assert.deepEqual(f.store.listNodeRuns(f.runId).filter((n) => n.status === 'running'), []);
+  assert.deepEqual(f.store.listNodeRuns(f.runId).map((n) => [n.node, n.status]).slice(0, 4),
+    [['propose', 'completed'], ['learn_gate', 'failed'], ['propose', 'completed'], ['challenge', 'failed']]);
   assert.equal(f.store.listGates({ run_id: f.runId }).length, 0);
 });

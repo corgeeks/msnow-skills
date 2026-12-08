@@ -34,7 +34,7 @@ export interface Challenge { verdicts: ChallengeVerdict[] }
 export const PERSONAL_FILE = '.factory/learnings.local.md';
 
 export type Step =
-  | { kind: 'propose'; row?: NodeRun }
+  | { kind: 'propose'; row?: NodeRun; iteration?: number } // `iteration` > 1: proposals regenerated because the recorded ones lack provenance (D-131)
   | { kind: 'open_learn_gate'; row?: NodeRun }
   | { kind: 'challenge'; row?: NodeRun }
   | { kind: 'open_cost_gate'; node: 'propose' | 'challenge'; spent: number; cap: number }
@@ -280,26 +280,33 @@ export function nextStep(i: StepInput): Step {
   return s.kind === 'propose' || s.kind === 'challenge' ? costGate(i, s.kind) ?? s : s;
 }
 
+const digested = (n: NodeRun) => {
+  try { return typeof JSON.parse(n.output ?? '').digest === 'string'; } catch { return false; }
+};
+
 function derive({ run, nodeRuns, gates, retro }: StepInput): Step {
   const terminal = run.status === 'completed' || run.status === 'cancelled' || run.status === 'failed';
   const last = latest(gates);
   if (last && isCostGate(last) && last.decision === 'reject') return terminal ? { kind: retro ? 'done' : 'retro' } : { kind: 'failure_reject' };
-  const interrupted = nodeRuns.find((n) => n.status === 'failed' && n.output === INTERRUPTED);
+  const lgGate = latest(gates.filter((x) => x.node === 'learn_gate'));
+  // D-131: a learn_gate row from before the challenge existed, with no gate yet, is revived only once the challenge has completed; until then it must not run beside it.
+  const gateless = !lgGate && !nodeRuns.some((n) => n.node === 'challenge' && n.status === 'completed');
+  const interrupted = nodeRuns.find((n) => n.status === 'failed' && n.output === INTERRUPTED && !(n.node === 'learn_gate' && gateless));
   if (interrupted) return interrupted.node === 'learn_gate' ? { kind: 'revive', row: interrupted } : { kind: interrupted.node === 'challenge' ? 'challenge' : 'propose', row: interrupted };
   if (terminal) return { kind: retro ? 'done' : 'retro' };
   if (last && last.closed_at === null) return { kind: 'wait' };
   const lg = nodeRuns.findLast((n) => n.node === 'learn_gate');
   // D-131: a learn gate opened before the challenge existed (it has a gate row) keeps its routing; none opens without a completed challenge.
   if (lg) {
-    const g = latest(gates.filter((x) => x.node === 'learn_gate'));
-    if (g) return { kind: g.decision === 'approve' ? 'approve' : 'reject' };
+    if (lgGate) return { kind: lgGate.decision === 'approve' ? 'approve' : 'reject' };
     if (nodeRuns.some((n) => n.node === 'challenge' && n.status === 'completed')) return { kind: 'open_learn_gate', row: lg.status === 'running' ? lg : undefined };
   }
   const p = nodeRuns.findLast((n) => n.node === 'propose');
   if (!p) return { kind: 'propose' };
   if (p.status !== 'completed') throw new Error(`no next step (propose ${p.status})`);
   const c = nodeRuns.findLast((n) => n.node === 'challenge');
-  if (!c) return { kind: 'challenge' };
+  // D-131: proposals from before the challenge existed carry no digest, and their recorded model may not be the one that wrote them: regenerate rather than challenge on guessed provenance.
+  if (!c) return digested(p) ? { kind: 'challenge' } : { kind: 'propose', iteration: p.iteration + 1 };
   if (c.status === 'completed') return { kind: 'open_learn_gate' };
   throw new Error(`no next step (challenge ${c.status})`);
 }
@@ -341,7 +348,7 @@ export async function runLearn(ctx: ChangeContext): Promise<void> {
         k.resume(); // a cost gate may have left the item blocked and the run paused
         const i = k.item();
         const model = config.roles.executor.heavy;
-        k.begin('propose', 1, s.row, model);
+        k.begin('propose', s.iteration ?? 1, s.row, model);
         const pre = r.head_sha ?? wt.headSha(w);
         if (r.head_sha === null) store.updateRun(runId, { head_sha: pre });
         store.updateNodeRun(k.cur!.id, { model, output: JSON.stringify({ pre_sha: pre }) }); // a revived row records the model actually used
@@ -373,7 +380,7 @@ export async function runLearn(ctx: ChangeContext): Promise<void> {
         const pre = r.head_sha ?? wt.headSha(w);
         let reverted = s.row ? k.contain(w, pre) : false;
         const prompt = buildChallengerPrompt({
-          item_id: i.id, title: i.title, architecture_doc: config.architectureDoc, digest: l.digest ?? renderLearnDigest(store, { limit: 30 }),
+          item_id: i.id, title: i.title, architecture_doc: config.architectureDoc, digest: l.digest!,
           proposals: JSON.stringify(l.proposals.map((p, n) => ({ n: n + 1, ...p })), null, 2),
         });
         const o = await k.session(i, 'challenge', prompt, model, w);
