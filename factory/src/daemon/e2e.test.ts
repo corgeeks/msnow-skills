@@ -287,7 +287,11 @@ test('e2e', { concurrency: 1 }, async (t) => {
       { title: 'Terse gate notes', kind: 'preference', audience: 'me', targets: [], change: 'Keep my gate notes terse.', evidence: [{ kind: 'item', ref: '1' }], confidence: 'medium', unknowns: [] },
       { title: 'Unsure', kind: 'process', audience: 'team', targets: ['docs/x.md'], change: 'Maybe.', evidence: [{ kind: 'run', ref: '99' }], confidence: 'low', unknowns: ['all of it'] },
     ] }) + '\n```';
-    const f = await setupFactory(t, { script: (c) => c.role === 'build' && c.n === 1 ? { FAKE_OMP_SCENARIO: 'complete', FAKE_OMP_TEXT: learn } : defaultScript(c) });
+    const challenge = '```json\n' + JSON.stringify({ verdicts: ['high', 'medium', 'low'].map((confidence, i) => ({ n: i + 1, verdict: 'support', reasons: ['ok'], missing_evidence: [], confidence })) }) + '\n```';
+    const f = await setupFactory(t, {
+      script: (c) => c.role === 'build' && c.n === 1 ? { FAKE_OMP_SCENARIO: 'complete', FAKE_OMP_TEXT: learn }
+        : c.role === 'review' && c.n === 1 ? { FAKE_OMP_SCENARIO: 'complete', FAKE_OMP_TEXT: challenge } : defaultScript(c),
+    });
     writeFileSync(join(f.root, '.git', 'info', 'exclude'), '.factory/*.local.*\n');
     const item = f.store.createItem({ title: 'retro', template: 'learn' });
     f.store.transitionItem(item.id, 'draft', 'ready');

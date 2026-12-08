@@ -206,6 +206,11 @@ test('learn gate: an unresolved ask, a bad number, committed without targets and
   store.updateNodeRun(node.id, { output: JSON.stringify({ summary: 's', proposals: [p({}), p({ confidence: 'low' }), p({ targets: [] })] }) });
   store.transitionNodeRun(node.id, 'pending', 'running');
   store.transitionNodeRun(node.id, 'running', 'completed');
+  const v = (n: number, o: object = {}) => ({ n, verdict: 'support', reasons: [], missing_evidence: [], confidence: 'high', ...o });
+  const challenge = store.createNodeRun({ run_id: run.id, node: 'challenge' });
+  store.updateNodeRun(challenge.id, { output: JSON.stringify({ verdicts: [v(1), v(2, { confidence: 'low' }), v(3)] }) });
+  store.transitionNodeRun(challenge.id, 'pending', 'running');
+  store.transitionNodeRun(challenge.id, 'running', 'completed');
   const gate = store.openGate({ run_id: run.id, node: 'learn_gate', kind: 'learn', question: 'Apply learnings?' });
   const decide = (body: object) => call('POST', `/api/gates/${gate.id}/decision`, body);
   const ask = await decide({ decision: 'approve', note: 'route 2 skip' });

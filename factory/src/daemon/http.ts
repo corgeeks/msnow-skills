@@ -123,7 +123,8 @@ function checkReviewFinal(store: Store, gateId: number): void {
 function checkLearn(store: Store, gateId: number, note: string | undefined): void {
   const gate = store.getGate(gateId);
   if (gate.kind !== 'learn' || gate.closed_at !== null) return; // a closed gate is decideGate's 409
-  resolveRoutes(learnOf(store.listNodeRuns(gate.run_id)).proposals, note ?? null);
+  const rows = store.listNodeRuns(gate.run_id);
+  resolveRoutes(learnOf(rows).proposals, note ?? null, challengeOf(rows));
 }
 
 export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; root: string; artifactsDir: string; mainHealth?: () => MainHealth | undefined }): http.Server {
