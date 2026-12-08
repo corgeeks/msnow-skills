@@ -302,6 +302,8 @@ factory start --all       # queue every ready leaf
 
 Factory-made commits are unsigned (`commit.gpgsign=false`), because an interactive signer can't run unattended.
 
+**Follow the factory in herdr.** Run `factory watch --report-status` in its own herdr tab. It reports the scope's status (`idle`, `working`, `done`, `blocked` when a gate is open, `error` when main is red) to herdr's agent list, once per change. Open it with `herdr-app do tab.new --name factory --argv '["factory","watch","--report-status"]'`, or `node <factory-checkout>/factory/src/cli/main.ts watch --report-status` when `factory` is not on PATH. Add an item id to follow one item's tree. Plain `factory watch` works the same in aoe or tmux; without a terminal, `--report-status` writes nothing.
+
 ### 5. Upgrade
 
 The daemon does not restart itself after you update the factory (D-35). In the msnow-skills checkout:
