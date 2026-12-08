@@ -79,7 +79,7 @@ export async function setupFactory(t: TestContext, opts: { script?: Script } = {
   const committer = createStateCommitter({ db, bus, queue, mainWorktree: paths.mainWorktree, prefix: DEFAULT_CONFIG.git.stateCommitPrefix, debounceSec: 3600 });
   const config = {
     ...structuredClone(DEFAULT_CONFIG),
-    loop: { ...DEFAULT_CONFIG.loop, maxParallel: 1 },
+    loop: { ...DEFAULT_CONFIG.loop, maxParallel: 1, maxReviewRounds: 2 }, // the scripted scenarios exhaust review in two rounds
     caps: { ...DEFAULT_CONFIG.caps, sessionMinutes: 1 },
     defaultTestCmd: 'sh test.sh',
   };
