@@ -10,7 +10,7 @@ import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
 import { renderLearnDigest } from './learn.ts';
-import { childBody, learnMarkdown, nextStep, parseLearn, resolveRoutes, routeOf, type LearnProposal } from './template-learn.ts';
+import { childBody, effectiveConfidence, learnMarkdown, nextStep, parseChallenge, parseLearn, resolveRoutes, routeOf, type Challenge, type ChallengeVerdict, type LearnProposal } from './template-learn.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
 import { RUNNERS } from './engine.ts';
 import type { Forge } from './forge.ts';
@@ -21,6 +21,11 @@ const prop = (o: object = {}) => ({
   evidence: [{ kind: 'run', ref: '1' }], confidence: 'high', unknowns: [], ...o,
 });
 const out = (proposals: unknown[], summary = 's') => '```json\n' + JSON.stringify({ summary, proposals }) + '\n```';
+const verdict = (n: number, o: object = {}) => ({ n, verdict: 'support', reasons: ['ok'], missing_evidence: [], confidence: 'high', ...o }) as ChallengeVerdict;
+const chOut = (verdicts: unknown[]) => '```json\n' + JSON.stringify({ verdicts }) + '\n```';
+/** A challenge that supports every proposal at the proposer's own confidence: routes stay as the proposer's alone would set them. */
+const support = (ps: LearnProposal[]): Challenge => ({ verdicts: ps.map((p, i) => verdict(i + 1, { confidence: p.confidence })) });
+const resolve = (ps: LearnProposal[], note: string | null) => resolveRoutes(ps, note, support(ps));
 
 // ── parseLearn ──
 
@@ -85,29 +90,85 @@ test('routeOf: low → ask; me → personal; team with targets → committed; el
 
 test('resolveRoutes: note lines override, case-insensitive, last wins, other lines are free text; errors', () => {
   const ps = [P(), P({ audience: 'me' }), P({ confidence: 'low' }), P({ targets: [] })];
-  assert.deepEqual(resolveRoutes(ps, 'looks good\n  ROUTE 3 Committed\nroute #4 personal\nroute 1 skip\nroute 1 personal\nroute 2 maybe'),
+  assert.deepEqual(resolve(ps, 'looks good\n  ROUTE 3 Committed\nroute #4 personal\nroute 1 skip\nroute 1 personal\nroute 2 maybe'),
     ['personal', 'personal', 'committed', 'personal']);
-  assert.throws(() => resolveRoutes(ps, null), (e: Error & { code: string }) => e.code === 'unresolved_route' && /proposal 3, 4/.test(e.message));
-  assert.throws(() => resolveRoutes(ps, 'route 3 skip'), (e: Error & { code: string }) => e.code === 'unresolved_route' && /proposal 4\b/.test(e.message));
-  assert.throws(() => resolveRoutes(ps, 'route 3 skip\nroute 4 committed'), (e: Error & { code: string }) => e.code === 'bad_request' && /proposal 4 has no targets/.test(e.message));
+  assert.throws(() => resolve(ps, null), (e: Error & { code: string }) => e.code === 'unresolved_route' && /proposal 3, 4/.test(e.message));
+  assert.throws(() => resolve(ps, 'route 3 skip'), (e: Error & { code: string }) => e.code === 'unresolved_route' && /proposal 4\b/.test(e.message));
+  assert.throws(() => resolve(ps, 'route 3 skip\nroute 4 committed'), (e: Error & { code: string }) => e.code === 'bad_request' && /proposal 4 has no targets/.test(e.message));
   for (const n of ['0', '5', 'x', '1.5']) {
-    assert.throws(() => resolveRoutes(ps, `route ${n} skip\nroute 3 skip\nroute 4 skip`), (e: Error & { code: string }) => e.code === 'bad_request' && /no proposal/.test(e.message), n);
+    assert.throws(() => resolve(ps, `route ${n} skip\nroute 3 skip\nroute 4 skip`), (e: Error & { code: string }) => e.code === 'bad_request' && /no proposal/.test(e.message), n);
   }
-  assert.deepEqual(resolveRoutes([P()], ''), ['committed']);
+  assert.deepEqual(resolve([P()], ''), ['committed']);
+});
+
+test('routeOf: refute → skip; the lower confidence decides ask; a refute outranks low', () => {
+  const v = (kind: string, confidence: string) => verdict(1, { verdict: kind, confidence });
+  assert.equal(routeOf(P(), v('refute', 'high')), 'skip');
+  assert.equal(routeOf(P({ confidence: 'low' }), v('refute', 'low')), 'skip');
+  assert.equal(routeOf(P({ audience: 'me' }), v('refute', 'high')), 'skip');
+  assert.equal(routeOf(P(), v('weaken', 'low')), 'ask'); // challenger lower than proposer
+  assert.equal(routeOf(P({ confidence: 'low' }), v('support', 'high')), 'ask'); // proposer lower than challenger
+  assert.equal(routeOf(P({ audience: 'me' }), v('support', 'low')), 'ask');
+  assert.equal(routeOf(P({ confidence: 'medium' }), v('weaken', 'high')), 'committed');
+  assert.equal(routeOf(P({ audience: 'me' }), v('support', 'medium')), 'personal');
+  assert.equal(effectiveConfidence(P({ confidence: 'high' }), v('support', 'medium')), 'medium');
+  assert.equal(effectiveConfidence(P({ confidence: 'low' }), v('support', 'high')), 'low');
+});
+
+test('resolveRoutes: a refute skips by default, a route line overrides it; a downgrade to low turns committed into ask', () => {
+  const ps = [P(), P(), P()];
+  const ch: Challenge = { verdicts: [verdict(1, { verdict: 'refute' }), verdict(2, { confidence: 'low' }), verdict(3)] };
+  assert.throws(() => resolveRoutes(ps, null, ch), (e: Error & { code: string }) => e.code === 'unresolved_route' && /proposal 2\b/.test(e.message));
+  assert.deepEqual(resolveRoutes(ps, 'route 2 personal', ch), ['skip', 'personal', 'committed']);
+  assert.deepEqual(resolveRoutes(ps, 'route 1 committed\nroute 2 skip', ch), ['committed', 'skip', 'committed']);
+});
+
+test('parseChallenge: accepts one verdict per proposal, sorted by n; rejects each rule', () => {
+  const r = verdict(2, { verdict: 'refute', reasons: ['r'], missing_evidence: ['m'], confidence: 'low' });
+  assert.deepEqual(parseChallenge(`prose\n${chOut([r, verdict(1), { ...verdict(3), extra: 1 }])}`, 3), { verdicts: [verdict(1), r, verdict(3)] });
+  assert.equal(parseChallenge(JSON.stringify({ verdicts: [verdict(1)] }), 1).verdicts.length, 1); // unfenced
+  const rejects: [unknown[], number, RegExp][] = [
+    [[], 1, /missing verdict for proposal 1/],
+    [[verdict(1)], 2, /missing verdict for proposal 2/],
+    [[verdict(1), verdict(1)], 2, /duplicate verdict for proposal 1/],
+    [[verdict(1), verdict(3)], 2, /n must be a proposal number 1-2/],
+    [[verdict(0)], 1, /n must be a proposal number/],
+    [[{ ...verdict(1), n: 1.5 }], 1, /n must be a proposal number/],
+    [[{ ...verdict(1), n: '1' }], 1, /n must be a proposal number/],
+    [[verdict(1, { verdict: 'maybe' })], 1, /unknown verdict/],
+    [[verdict(1, { reasons: 'because' })], 1, /reasons must be an array of strings/],
+    [[verdict(1, { reasons: [1] })], 1, /reasons must be an array of strings/],
+    [[verdict(1, { missing_evidence: undefined })], 1, /missing_evidence must be an array of strings/],
+    [[verdict(1, { confidence: 'sure' })], 1, /unknown confidence/],
+    [[1], 1, /verdict 1 is not an object/],
+  ];
+  for (const [vs, n, re] of rejects) assert.throws(() => parseChallenge(chOut(vs), n), re, JSON.stringify(vs));
+  assert.throws(() => parseChallenge('```json\n{"verdicts":{}}\n```', 1), /verdicts must be an array/);
+  assert.throws(() => parseChallenge('```json\n[1]\n```', 1), /challenge: not a JSON object/);
+  assert.throws(() => parseChallenge('nothing here', 1), /challenge: no parseable JSON/);
 });
 
 // ── learnMarkdown ──
 
-test('learnMarkdown: route, confidence, unknowns, targets, change, evidence; unknown refs are marked', () => {
-  const md = learnMarkdown({
+test('learnMarkdown: route, confidence, unknowns, targets, change, evidence, challenge; unknown refs are marked', () => {
+  const l = {
     summary: 'SUM',
     proposals: [
       P({ title: 'one', unknowns: [], evidence: [{ kind: 'run', ref: '1' }, { kind: 'item', ref: '#9' }, { kind: 'gate', ref: 'abc' }, { kind: 'source', ref: 'https://x.example', quote: 'a\nb' }] }),
       P({ title: 'two', confidence: 'low', targets: [], unknowns: ['why', 'when'], change: 'line one\n\nline two' }),
+      P({ title: 'three' }),
     ],
-  }, (kind, id) => kind === 'run' && id === 1);
-  assert.match(md, /^SUM\n\n1\. \*\*one\*\* \(route: committed, confidence: high, kind: convention, audience: team\)\n\n {3}Unknowns: none stated\n\n {3}Targets: `docs\/x\.md`\n\n {3}do x\n\n {3}Evidence:\n {3}- run 1\n {3}- item #9 \(not found\)\n {3}- gate abc \(not found\)\n {3}- source https:\/\/x\.example: "a b"\n/);
-  assert.match(md, /2\. \*\*two\*\* \(route: ask, confidence: low[^\n]*\n\n {3}Unknowns: why; when\n\n {3}Targets: none\n\n {3}line one\n\n {3}line two\n/);
+  };
+  const ch: Challenge = { verdicts: [
+    verdict(1, { verdict: 'weaken', reasons: ['one thing', 'another\nthing'], missing_evidence: ['run 4 retro'], confidence: 'medium' }),
+    verdict(2, { confidence: 'low', reasons: [] }),
+    verdict(3, { verdict: 'refute', reasons: ['contradicted by gate 5'] }),
+  ] };
+  const md = learnMarkdown(l, ch, (kind, id) => kind === 'run' && id === 1);
+  assert.match(md, /^SUM\n\n1\. \*\*one\*\* \(route: committed, confidence: high, kind: convention, audience: team\)\n\n {3}Unknowns: none stated\n\n {3}Targets: `docs\/x\.md`\n\n {3}do x\n\n {3}Evidence:\n {3}- run 1\n {3}- item #9 \(not found\)\n {3}- gate abc \(not found\)\n {3}- source https:\/\/x\.example: "a b"\n\n {3}Challenge: \*\*weaken\*\*\n {3}Reasons: one thing; another thing\n {3}Missing evidence: run 4 retro\n {3}Confidence: proposer high, challenger medium — \*\*differs\*\* \(effective: medium\)\n/);
+  assert.match(md, /2\. \*\*two\*\* \(route: ask, confidence: low[^\n]*\n\n {3}Unknowns: why; when\n\n {3}Targets: none\n\n {3}line one\n\n {3}line two\n[\s\S]*? {3}Reasons: none\n {3}Missing evidence: none\n {3}Confidence: proposer low, challenger low\n/);
+  assert.match(md, /3\. \*\*three\*\* \(route: skip, confidence: high[^\n]*\n[\s\S]*Challenge: \*\*refute\*\*\n {3}Reasons: contradicted by gate 5\n/);
+  assert.equal(md.match(/differs/g)!.length, 1); // only proposal 1's confidences differ
   assert.match(md, /---\n\nRoutes: [\s\S]*`route <n> committed\|personal\|skip`/);
 });
 
@@ -126,20 +187,28 @@ test('nextStep: propose → gate → decision; cost cap; interrupted rows', () =
   const step = (nodeRuns: NodeRun[], gates: Gate[] = [], itemCost = 0, r = run) =>
     nextStep({ run: r, nodeRuns, gates, retro: false, config: cfg, itemCost, tier: null, approvedSpend: 0 });
   const done = nr(1, 'propose', 'completed', '{}');
+  const ch = nr(2, 'challenge', 'completed', '{}');
   assert.deepEqual(step([]), { kind: 'propose' });
   const cap = cfg.caps.itemCostUsd.standard;
   assert.deepEqual(step([], [], cap), { kind: 'open_cost_gate', node: 'propose', spent: cap, cap });
-  assert.deepEqual(step([done]), { kind: 'open_learn_gate' });
-  const lg = nr(2, 'learn_gate', 'running');
-  assert.deepEqual(step([done, lg]), { kind: 'open_learn_gate', row: lg });
-  assert.deepEqual(step([done, lg], [gate(3, 'learn_gate', 'learn')]), { kind: 'wait' });
-  assert.deepEqual(step([done, lg], [gate(3, 'learn_gate', 'learn', 'approve')]), { kind: 'approve' });
-  assert.deepEqual(step([done, lg], [gate(3, 'learn_gate', 'learn', 'reject')]), { kind: 'reject' });
-  assert.deepEqual(step([done, lg], [gate(3, 'learn_gate', 'learn', 'approve')], 0, { ...run, status: 'completed' }), { kind: 'retro' });
+  assert.deepEqual(step([done]), { kind: 'challenge' });
+  assert.deepEqual(step([done], [], cap), { kind: 'open_cost_gate', node: 'challenge', spent: cap, cap });
+  const cg = gate(9, 'challenge', 'failure', 'approve', `Item #1 has spent $${cap} (cap $${cap}). Continue?`);
+  assert.deepEqual(nextStep({ run, nodeRuns: [done], gates: [cg], retro: false, config: cfg, itemCost: cap, tier: null, approvedSpend: cap }), { kind: 'challenge' });
+  assert.deepEqual(step([done, ch]), { kind: 'open_learn_gate' });
+  assert.deepEqual(step([done, ch], [], cap), { kind: 'open_learn_gate' }); // the gate is not a session: no cost gate
+  const lg = nr(3, 'learn_gate', 'running');
+  assert.deepEqual(step([done, ch, lg]), { kind: 'open_learn_gate', row: lg });
+  assert.deepEqual(step([done, ch, lg], [gate(3, 'learn_gate', 'learn')]), { kind: 'wait' });
+  assert.deepEqual(step([done, ch, lg], [gate(3, 'learn_gate', 'learn', 'approve')]), { kind: 'approve' });
+  assert.deepEqual(step([done, ch, lg], [gate(3, 'learn_gate', 'learn', 'reject')]), { kind: 'reject' });
+  assert.deepEqual(step([done, ch, lg], [gate(3, 'learn_gate', 'learn', 'approve')], 0, { ...run, status: 'completed' }), { kind: 'retro' });
   const ip = nr(1, 'propose', 'failed', INTERRUPTED);
   assert.deepEqual(step([ip]), { kind: 'propose', row: ip });
-  const ig = nr(2, 'learn_gate', 'failed', INTERRUPTED);
-  assert.deepEqual(step([done, ig]), { kind: 'revive', row: ig });
+  const ic = nr(2, 'challenge', 'failed', INTERRUPTED);
+  assert.deepEqual(step([done, ic]), { kind: 'challenge', row: ic });
+  const ig = nr(3, 'learn_gate', 'failed', INTERRUPTED);
+  assert.deepEqual(step([done, ch, ig]), { kind: 'revive', row: ig });
   assert.deepEqual(step([ip], [gate(3, 'propose', 'failure', 'reject', 'Item #1 has spent $2 (cap $2). Continue?')]), { kind: 'failure_reject' });
 });
 
@@ -183,7 +252,7 @@ const proposals = out([
   prop({ title: 'Untargeted', targets: [], confidence: 'medium', change: 'Prefer x.' }),
 ], 'two things');
 
-function setup(t: TestContext, text = proposals, ignore = true) {
+function setup(t: TestContext, text = proposals, ignore = true, challenge?: string) {
   const repos = makeRepos();
   if (ignore) appendFileSync(join(repos.root, '.git', 'info', 'exclude'), '.factory/*.local.*\n');
   const db = openDb(join(repos.dir, 'f.db'));
@@ -192,6 +261,7 @@ function setup(t: TestContext, text = proposals, ignore = true) {
   terminalRun(store, 'earlier', 'keep tests small');
   const item = store.createItem({ title: 'retro', body: 'Why so much rework?', template: 'learn', status: 'active' });
   const prompts: string[] = [];
+  const models: string[] = [];
   let stopped = false;
   const wt = worktrees.createWorktree(repos.root, { itemId: item.id, attempt: 1, base: 'origin/main' });
   const run = store.createRun({ item_id: item.id, template: 'learn', attempt: 1 });
@@ -202,14 +272,15 @@ function setup(t: TestContext, text = proposals, ignore = true) {
     paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') },
     worktrees, forge: {} as Forge, committer: { flush: async () => {} },
     runSession: (prompt: string, opts: SessionOptions) => {
-      assert.equal(opts.model, config.roles.executor.heavy);
+      models.push(opts.model);
       prompts.push(prompt);
-      return runSession(prompt, { ...opts, command: ['env', 'FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${text}`, process.execPath, fakeOmp], graceMs: { ready: 2000, exit: 500, abort: 500 } });
+      const reply = opts.model === config.roles.executor.heavy ? text : challenge ?? chOut(support(parseLearn(text).proposals).verdicts);
+      return runSession(prompt, { ...opts, command: ['env', 'FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${reply}`, process.execPath, fakeOmp], graceMs: { ready: 2000, exit: 500, abort: 500 } });
     },
   };
   const personal = join(repos.root, '.factory', 'learnings.local.md');
   return {
-    repos, store, item, wt, runId: run.id, prompts, personal, run: () => RUNNERS.learn(ctx), stop: (v: boolean) => { stopped = v; },
+    repos, store, item, wt, runId: run.id, prompts, models, personal, run: () => RUNNERS.learn(ctx), stop: (v: boolean) => { stopped = v; },
     gate: () => store.listGates({ run_id: run.id })[0],
     decide: (decision: 'approve' | 'reject', note?: string) => store.decideGate(store.listGates({ run_id: run.id, open: true })[0].id, decision, note),
   };
@@ -334,5 +405,50 @@ test('an invalid output fails the run (D-41) without a gate', async (t) => {
   assert.equal(f.store.getRun(f.runId).status, 'failed');
   assert.equal(f.store.getItem(f.item.id).status, 'ready');
   assert.match(f.store.getRetro(f.runId)!.notes, /^node propose errored: learn: proposal 1: target "\.factory\/x" is under \.factory\//);
+  assert.equal(f.store.listGates({ run_id: f.runId }).length, 0);
+});
+
+test('the challenge runs after propose at the reviewer of another family, with the proposals, digest and architecture doc; the gate shows the verdicts', async (t) => {
+  const f = setup(t, proposals, true, chOut([
+    verdict(1, { verdict: 'weaken', reasons: ['thin'], missing_evidence: ['more runs'], confidence: 'medium' }),
+    verdict(2), verdict(3, { confidence: 'low' }), verdict(4, { confidence: 'medium' }),
+  ]));
+  await f.run();
+  const family = (m: string) => m.split('/')[0];
+  assert.deepEqual(f.models, [config.roles.executor.heavy, config.roles.reviewer[family(config.roles.executor.heavy)]]);
+  assert.notEqual(family(f.models[0]), family(f.models[1]));
+  assert.match(f.prompts[1], /"n": 1,\n {4}"title": "Keep tests small"/);
+  assert.match(f.prompts[1], /note: keep tests small/);
+  assert.match(f.prompts[1], /docs\/factory\/architecture\.md/);
+  assert.deepEqual(f.store.listNodeRuns(f.runId).map((n) => [n.node, n.status, n.model]),
+    [['propose', 'completed', f.models[0]], ['challenge', 'completed', f.models[1]], ['learn_gate', 'running', null]]);
+  assert.match(f.gate().recommendation!, /Challenge: \*\*weaken\*\*\n {3}Reasons: thin\n {3}Missing evidence: more runs\n {3}Confidence: proposer high, challenger medium — \*\*differs\*\*/);
+  assert.match(f.gate().recommendation!, /1\. \*\*Keep tests small\*\* \(route: committed/);
+});
+
+test('a refuted proposal is skipped by default and a route line overrides; a downgrade to low asks', async (t) => {
+  const two = out([prop({ title: 'Refuted' }), prop({ title: 'Downgraded' }), prop({ title: 'Fine' })]);
+  const f = setup(t, two, true, chOut([verdict(1, { verdict: 'refute', reasons: ['contradicted'] }), verdict(2, { verdict: 'weaken', confidence: 'low' }), verdict(3)]));
+  await f.run();
+  assert.match(f.gate().recommendation!, /1\. \*\*Refuted\*\* \(route: skip,/);
+  assert.match(f.gate().recommendation!, /2\. \*\*Downgraded\*\* \(route: ask, confidence: high,/);
+  assert.match(f.gate().recommendation!, /3\. \*\*Fine\*\* \(route: committed,/);
+  f.decide('approve', 'route 2 committed');
+  await f.run();
+  assert.deepEqual(f.store.getChildren(f.item.id).map((k) => k.title), ['Learn: Downgraded', 'Learn: Fine']);
+
+  const g = setup(t, two, true, chOut([verdict(1, { verdict: 'refute' }), verdict(2), verdict(3)]));
+  await g.run();
+  g.decide('approve', 'route 1 committed');
+  await g.run();
+  assert.deepEqual(g.store.getChildren(g.item.id).map((k) => k.title), ['Learn: Refuted', 'Learn: Downgraded', 'Learn: Fine']);
+});
+
+test('an invalid challenge fails the run (D-41) before any gate', async (t) => {
+  const f = setup(t, out([prop(), prop()]), true, chOut([verdict(1)]));
+  await f.run();
+  assert.equal(f.store.getRun(f.runId).status, 'failed');
+  assert.equal(f.store.getItem(f.item.id).status, 'ready');
+  assert.match(f.store.getRetro(f.runId)!.notes, /^node challenge errored: challenge: missing verdict for proposal 2/);
   assert.equal(f.store.listGates({ run_id: f.runId }).length, 0);
 });

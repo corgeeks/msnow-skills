@@ -4,7 +4,7 @@ import { join, posix, win32 } from 'node:path';
 import { symlinked } from './artifacts.ts';
 import { git } from './git.ts';
 import { renderLearnDigest } from './learn.ts';
-import { buildLearnerPrompt } from './prompts.ts';
+import { buildChallengerPrompt, buildLearnerPrompt } from './prompts.ts';
 import { costGate, drive, errorMessage, latest, runKit, type StepInput } from './run-kit.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
 import { NotFoundError, type Store } from './store.ts';
@@ -22,15 +22,22 @@ export interface LearnProposal {
 }
 export interface Learn { summary: string; proposals: LearnProposal[] }
 /** Where a proposal goes by default (`routeOf`), and after the human's note (`resolveRoutes`). */
-export type Route = 'committed' | 'personal' | 'ask';
+export type Route = 'committed' | 'personal' | 'ask' | 'skip';
 export type Resolved = 'committed' | 'personal' | 'skip';
+
+export const VERDICTS = ['support', 'weaken', 'refute'] as const;
+export interface ChallengeVerdict {
+  n: number; verdict: (typeof VERDICTS)[number]; reasons: string[]; missing_evidence: string[]; confidence: (typeof CONFIDENCES)[number];
+}
+export interface Challenge { verdicts: ChallengeVerdict[] }
 
 export const PERSONAL_FILE = '.factory/learnings.local.md';
 
 export type Step =
   | { kind: 'propose'; row?: NodeRun }
   | { kind: 'open_learn_gate'; row?: NodeRun }
-  | { kind: 'open_cost_gate'; node: 'propose'; spent: number; cap: number }
+  | { kind: 'challenge'; row?: NodeRun }
+  | { kind: 'open_cost_gate'; node: 'propose' | 'challenge'; spent: number; cap: number }
   | { kind: 'revive'; row: NodeRun } // interrupted learn_gate row: back to running, then re-derive
   | { kind: 'wait' | 'approve' | 'reject' | 'failure_reject' | 'retro' | 'done' };
 
@@ -52,13 +59,19 @@ function targetError(t: string): string | undefined {
   if (parts.find((p) => p !== '' && p !== '.') === '.factory') return 'is under .factory/';
 }
 
-/** Pure: validates the learner's final text: one JSON object (the last fenced `json` block, else the outermost braces). Throws on anything invalid. */
-export function parseLearn(text: string): Learn {
+/** The last fenced `json` block of `text`, else its outermost braces, parsed as one JSON object. Throws `<label>: …` otherwise. */
+function jsonObject(text: string, label: string): Record<string, unknown> {
   const fenced = [...text.matchAll(/^```json[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gim)].at(-1)?.[1];
   let j: unknown;
-  try { j = JSON.parse(fenced ?? text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { throw new Error('learn: no parseable JSON object'); }
+  try { j = JSON.parse(fenced ?? text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { throw new Error(`${label}: no parseable JSON object`); }
+  if (!isObj(j)) throw new Error(`${label}: not a JSON object`);
+  return j;
+}
+
+/** Pure: validates the learner's final text: one JSON object (the last fenced `json` block, else the outermost braces). Throws on anything invalid. */
+export function parseLearn(text: string): Learn {
+  const o = jsonObject(text, 'learn');
   const bad = (msg: string): never => { throw new Error(`learn: ${msg}`); };
-  const o = isObj(j) ? j : bad('not a JSON object');
   if (typeof o.summary !== 'string') bad('summary must be a string');
   if (!Array.isArray(o.proposals) || o.proposals.length === 0) bad('proposals must be a non-empty array');
   const proposals = (o.proposals as unknown[]).map((p, i): LearnProposal => {
@@ -95,11 +108,41 @@ export function parseLearn(text: string): Learn {
   return { summary: o.summary as string, proposals };
 }
 
-/** Pure: the default route (D-130a). */
-export function routeOf(p: LearnProposal): Route {
-  if (p.confidence === 'low') return 'ask';
+const LEVEL = { low: 0, medium: 1, high: 2 };
+/** The lower of the proposer's and the challenger's confidence. */
+export const effectiveConfidence = (p: LearnProposal, v?: ChallengeVerdict): ChallengeVerdict['confidence'] =>
+  v && LEVEL[v.confidence] < LEVEL[p.confidence] ? v.confidence : p.confidence;
+
+/** Pure: the default route (D-130a, D-131): a `refute` skips; a low effective confidence asks; else the audience and targets decide. */
+export function routeOf(p: LearnProposal, v?: ChallengeVerdict): Route {
+  if (v?.verdict === 'refute') return 'skip';
+  if (effectiveConfidence(p, v) === 'low') return 'ask';
   if (p.audience === 'me') return 'personal';
   return p.targets.length ? 'committed' : 'ask';
+}
+
+/** Pure: validates the challenger's final text: exactly one verdict per proposal number 1..`count`. Throws on anything invalid. */
+export function parseChallenge(text: string, count: number): Challenge {
+  const o = jsonObject(text, 'challenge');
+  const bad = (msg: string): never => { throw new Error(`challenge: ${msg}`); };
+  if (!Array.isArray(o.verdicts)) bad('verdicts must be an array');
+  const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+  const seen = new Map<number, ChallengeVerdict>();
+  (o.verdicts as unknown[]).forEach((v, i) => {
+    const at = `verdict ${i + 1}`;
+    if (!isObj(v)) return bad(`${at} is not an object`);
+    const n = v.n;
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > count) bad(`${at}: n must be a proposal number 1-${count}`);
+    if (seen.has(n as number)) bad(`${at}: duplicate verdict for proposal ${n}`);
+    if (!oneOf(VERDICTS, v.verdict)) bad(`${at}: unknown verdict ${JSON.stringify(v.verdict)}`);
+    if (!strings(v.reasons)) bad(`${at}: reasons must be an array of strings`);
+    if (!strings(v.missing_evidence)) bad(`${at}: missing_evidence must be an array of strings`);
+    if (!oneOf(CONFIDENCES, v.confidence)) bad(`${at}: unknown confidence ${JSON.stringify(v.confidence)}`);
+    seen.set(n as number, { n: n as number, verdict: v.verdict as ChallengeVerdict['verdict'], reasons: v.reasons as string[], missing_evidence: v.missing_evidence as string[], confidence: v.confidence as ChallengeVerdict['confidence'] });
+  });
+  const missing = Array.from({ length: count }, (_, i) => i + 1).filter((n) => !seen.has(n));
+  if (missing.length) bad(`missing verdict for proposal ${missing.join(', ')}`);
+  return { verdicts: [...seen.values()].sort((a, b) => a.n - b.n) };
 }
 
 /** A note that cannot approve a learn gate; `code` is the API error code. */
@@ -108,9 +151,9 @@ export class RouteError extends Error {
   constructor(message: string, code: RouteError['code'] = 'bad_request') { super(message); this.code = code; }
 }
 
-/** Pure: each proposal's final route: `routeOf`, overridden by note lines `route <n> committed|personal|skip` (case-insensitive; the last line for a number wins; other lines are free text). Throws RouteError on a bad number, an unresolved `ask`, or `committed` without targets. */
-export function resolveRoutes(ps: LearnProposal[], note: string | null): Resolved[] {
-  const out: (Route | Resolved)[] = ps.map(routeOf);
+/** Pure: each proposal's final route: `routeOf` with its challenge verdict, overridden by note lines `route <n> committed|personal|skip` (case-insensitive; the last line for a number wins; other lines are free text). Throws RouteError on a bad number, an unresolved `ask`, or `committed` without targets. */
+export function resolveRoutes(ps: LearnProposal[], note: string | null, ch: Challenge): Resolved[] {
+  const out: (Route | Resolved)[] = ps.map((p, i) => routeOf(p, ch.verdicts[i]));
   for (const line of (note ?? '').split(/\r?\n/)) {
     const m = /^\s*route\s+#?(\S+)\s+(committed|personal|skip)\s*$/i.exec(line);
     if (!m) continue;
@@ -134,20 +177,28 @@ const evidenceLine = (e: Evidence, known: (kind: 'run' | 'item' | 'gate', id: nu
 };
 
 const FOOTER = '---\n\nRoutes: `committed` creates a ready `change` child that applies the change to its targets; `personal` appends it to '
-  + `\`${PERSONAL_FILE}\` (gitignored); \`ask\` must be resolved before you approve. To set a route, add a note line per proposal: `
+  + `\`${PERSONAL_FILE}\` (gitignored); \`ask\` must be resolved before you approve. A proposal the challenger refuted defaults to \`skip\`; a low confidence on either side defaults to \`ask\`. To set a route, add a note line per proposal: `
   + '`route <n> committed|personal|skip` (case-insensitive); other note lines are free text. Reject writes nothing.';
 
-/** Pure: Markdown for the learn gate. `known` says whether a run/item/gate id exists; other refs are marked `(not found)`. */
-export function learnMarkdown(l: Learn, known: (kind: 'run' | 'item' | 'gate', id: number) => boolean): string {
+/** Pure: Markdown for the learn gate. `known` says whether a run/item/gate id exists; other refs are marked `(not found)`. `ch` holds one verdict per proposal. */
+export function learnMarkdown(l: Learn, ch: Challenge, known: (kind: 'run' | 'item' | 'gate', id: number) => boolean): string {
   const indent = (s: string, w: number) => s.split('\n').map((x) => (x ? `${' '.repeat(w)}${x}` : x)).join('\n');
   return [l.summary, ...l.proposals.map((p, i) => {
+    const v = ch.verdicts[i];
+    const list = (xs: string[]) => (xs.length ? xs.map(oneLine).join('; ') : 'none');
     const body = [
       `Unknowns: ${p.unknowns.length ? p.unknowns.map(oneLine).join('; ') : 'none stated'}`,
       `Targets: ${p.targets.length ? p.targets.map((t) => `\`${t}\``).join(', ') : 'none'}`,
       p.change,
       ['Evidence:', ...p.evidence.map((e) => evidenceLine(e, known))].join('\n'),
+      [
+        `Challenge: **${v.verdict}**`,
+        `Reasons: ${list(v.reasons)}`,
+        `Missing evidence: ${list(v.missing_evidence)}`,
+        `Confidence: proposer ${p.confidence}, challenger ${v.confidence}${p.confidence === v.confidence ? '' : ` — **differs** (effective: ${effectiveConfidence(p, v)})`}`,
+      ].join('\n'),
     ].join('\n\n');
-    return `${i + 1}. **${p.title}** (route: ${routeOf(p)}, confidence: ${p.confidence}, kind: ${p.kind}, audience: ${p.audience})\n\n${indent(body, `${i + 1}. `.length)}`;
+    return `${i + 1}. **${p.title}** (route: ${routeOf(p, v)}, confidence: ${p.confidence}, kind: ${p.kind}, audience: ${p.audience})\n\n${indent(body, `${i + 1}. `.length)}`;
   }), FOOTER].join('\n\n');
 }
 
@@ -223,10 +274,10 @@ export function appendPersonal(root: string, gateId: number, items: { n: number;
   }
 }
 
-/** Pure: the next step for a learn run, derived only from persisted rows. The session is replaced by a cost gate once the item's spend reaches its cap. */
+/** Pure: the next step for a learn run, derived only from persisted rows. A session is replaced by a cost gate once the item's spend reaches its cap. */
 export function nextStep(i: StepInput): Step {
   const s = derive(i);
-  return s.kind === 'propose' ? costGate(i, 'propose') ?? s : s;
+  return s.kind === 'propose' || s.kind === 'challenge' ? costGate(i, s.kind) ?? s : s;
 }
 
 function derive({ run, nodeRuns, gates, retro }: StepInput): Step {
@@ -234,7 +285,7 @@ function derive({ run, nodeRuns, gates, retro }: StepInput): Step {
   const last = latest(gates);
   if (last && isCostGate(last) && last.decision === 'reject') return terminal ? { kind: retro ? 'done' : 'retro' } : { kind: 'failure_reject' };
   const interrupted = nodeRuns.find((n) => n.status === 'failed' && n.output === INTERRUPTED);
-  if (interrupted) return interrupted.node === 'learn_gate' ? { kind: 'revive', row: interrupted } : { kind: 'propose', row: interrupted };
+  if (interrupted) return interrupted.node === 'learn_gate' ? { kind: 'revive', row: interrupted } : { kind: interrupted.node === 'challenge' ? 'challenge' : 'propose', row: interrupted };
   if (terminal) return { kind: retro ? 'done' : 'retro' };
   if (last && last.closed_at === null) return { kind: 'wait' };
   const lg = nodeRuns.findLast((n) => n.node === 'learn_gate');
@@ -245,12 +296,18 @@ function derive({ run, nodeRuns, gates, retro }: StepInput): Step {
   }
   const p = nodeRuns.findLast((n) => n.node === 'propose');
   if (!p) return { kind: 'propose' };
-  if (p.status === 'completed') return { kind: 'open_learn_gate' };
-  throw new Error(`no next step (propose ${p.status})`);
+  if (p.status !== 'completed') throw new Error(`no next step (propose ${p.status})`);
+  const c = nodeRuns.findLast((n) => n.node === 'challenge');
+  if (!c) return { kind: 'challenge' };
+  if (c.status === 'completed') return { kind: 'open_learn_gate' };
+  throw new Error(`no next step (challenge ${c.status})`);
 }
 
 /** The run's completed proposal (with `reverted` if the session touched the worktree). */
 export const learnOf = (rows: NodeRun[]): Learn & { reverted?: boolean } => JSON.parse(rows.findLast((n) => n.node === 'propose' && n.status === 'completed')!.output!);
+
+/** The run's completed challenge (with `reverted` if the session touched the worktree). */
+export const challengeOf = (rows: NodeRun[]): Challenge & { reverted?: boolean } => JSON.parse(rows.findLast((n) => n.node === 'challenge' && n.status === 'completed')!.output!);
 
 /** Whether a run, item or gate id exists in the store. */
 export const knownIn = (store: Store) => (kind: 'run' | 'item' | 'gate', id: number): boolean => {
@@ -297,16 +354,41 @@ export async function runLearn(ctx: ChangeContext): Promise<void> {
         k.end('completed', { output: JSON.stringify(reverted ? { ...l, reverted } : l) });
         return;
       }
+      case 'challenge': {
+        k.resume(); // a cost gate may have left the item blocked and the run paused
+        const i = k.item();
+        const l = learnOf(rows);
+        // D-131: the family of the proposer picks the reviewer, so the challenger is never the proposer's family.
+        const family = config.roles.executor.heavy.split('/')[0];
+        const model = config.roles.reviewer[family];
+        k.begin('challenge', 1, s.row, model); // recorded before the lookup can throw
+        if (!model) throw new Error(`no reviewer mapped for model family '${family}'`);
+        const pre = r.head_sha ?? wt.headSha(w);
+        let reverted = s.row ? k.contain(w, pre) : false;
+        const prompt = buildChallengerPrompt({
+          item_id: i.id, title: i.title, architecture_doc: config.architectureDoc, digest: renderLearnDigest(store, { limit: 30 }),
+          proposals: JSON.stringify(l.proposals.map((p, n) => ({ n: n + 1, ...p })), null, 2),
+        });
+        const o = await k.session(i, 'challenge', prompt, model, w);
+        if (k.contain(w, pre)) reverted = true;
+        if (o.status !== 'completed') throw new Error(`challenger session ${o.status}${o.error ? `: ${o.error}` : ''}`);
+        const c = parseChallenge(o.finalText, l.proposals.length);
+        k.end('completed', { output: JSON.stringify(reverted ? { ...c, reverted } : c) });
+        return;
+      }
       case 'open_learn_gate': {
         const i = k.item();
         const l = learnOf(rows);
+        const c = challengeOf(rows);
         k.cur = s.row ?? k.begin('learn_gate', 1);
         k.atomic(() => {
           k.setItem('active', 'blocked');
           store.openGate({
             run_id: runId, node: 'learn_gate', kind: 'learn',
             question: `Apply learnings for #${i.id} ${i.title} (${l.proposals.length} proposals)?`,
-            ...k.attach(learnMarkdown(l, knownIn(store)) + (l.reverted ? '\n\nNote: the learner modified the worktree; its changes were reverted.' : ''), { markdown: true }),
+            ...k.attach(learnMarkdown(l, c, knownIn(store))
+              + (l.reverted ? '\n\nNote: the learner modified the worktree; its changes were reverted.' : '')
+              + (c.reverted ? '\n\nNote: the challenger modified the worktree; its changes were reverted.' : ''), { markdown: true }),
           });
           k.setRun('running', 'paused');
         });
@@ -314,7 +396,7 @@ export async function runLearn(ctx: ChangeContext): Promise<void> {
         return;
       }
       case 'open_cost_gate':
-        k.openCostGate(s, `no proposals yet — inspect worktree ${w}`);
+        k.openCostGate(s, s.node === 'propose' ? `no proposals yet — inspect worktree ${w}` : `proposals are ready; the challenge has not run — inspect worktree ${w}`);
         return;
       case 'wait':
         k.setItem('active', 'blocked');
@@ -326,10 +408,11 @@ export async function runLearn(ctx: ChangeContext): Promise<void> {
       case 'approve': {
         const i = k.item();
         const l = learnOf(rows);
+        const c = challengeOf(rows);
         const g = latest(gates.filter((x) => x.node === 'learn_gate'))!;
         const lg = rows.findLast((n) => n.node === 'learn_gate');
         if (lg?.status === 'running') k.cur = lg; // an error below fails this node
-        const routes = resolveRoutes(l.proposals, g.note);
+        const routes = resolveRoutes(l.proposals, g.note, c);
         const picked = (route: Resolved) => l.proposals.flatMap((p, n) => (routes[n] === route ? [{ n: n + 1, p }] : []));
         k.halt();
         // Before the outcome: a relaunch after a crash here skips the blocks already written (marker per gate and proposal).
