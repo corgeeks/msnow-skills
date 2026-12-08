@@ -9,7 +9,7 @@ import { createStore } from './store.ts';
 import { runSession, type SessionOptions } from './omp.ts';
 import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
-import { cutDiff, INTERRUPTED, nextStep, RESTART_HINT, REVERTED, runChange, type ChangeContext } from './template-change.ts';
+import { cutDiff, INTERRUPTED, nextStep, RESTART_HINT, REVERTED, REVIEW_FINAL, runChange, type ChangeContext } from './template-change.ts';
 import { costGateSpend, PROFILE_CLOSE, PROFILE_OPEN, type StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { testText } from './retro.ts';
@@ -19,7 +19,8 @@ import type { Activity, Gate, NodeRun, Run } from '../shared/types.ts';
 
 // ── nextStep table ──
 
-const config = { ...structuredClone(DEFAULT_CONFIG), defaultTestCmd: 'true' };
+// Two review rounds, not the default three: the loop tests script exactly two.
+const config = { ...structuredClone(DEFAULT_CONFIG), defaultTestCmd: 'true', loop: { ...DEFAULT_CONFIG.loop, maxReviewRounds: 2 } };
 /** Caps with only the standard (null-tier) item cap overridden. */
 const capOf = (standard: number) => ({ ...config.caps, itemCostUsd: { ...config.caps.itemCostUsd, standard } });
 const baseRun = { id: 1, item_id: 1, status: 'running' } as Run;
@@ -488,6 +489,7 @@ test('an exhausted review budget opens a failure gate that lists the latest revi
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.equal(g.node, 'review');
   assert.equal(g.recommendation, `reject — latest review findings:\n[blocking] fix a\n[advisory] harden x\n\ninspect worktree ${f.wt.path}`);
+  assert.equal(g.question, `#${f.item.id} thing: review failed 2 times. ${REVIEW_FINAL}`); // no retry on offer (D-154)
 });
 
 test('a conflict (item cancelled externally) returns without further writes', async (t) => {

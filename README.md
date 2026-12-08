@@ -179,7 +179,7 @@ Create `.factory/config.json` in the repository root. Every key is optional and 
     "reviewer": { "anthropic": "openai-codex/gpt-6.2-sol", "openai-codex": "anthropic/claude-opus-5-5" }
   },
   "caps": { "sessionMinutes": 30, "sessionCostUsd": 5, "itemCostUsd": { "heavy": 8, "standard": 3, "light": 1 } },
-  "loop": { "maxBuildAttempts": 3, "maxReviewRounds": 2, "maxParallel": 2 },
+  "loop": { "maxBuildAttempts": 3, "maxReviewRounds": 3, "maxParallel": 2 },
   "git": { "stateCommitPrefix": "factory: state", "stateCommitDebounceSec": 60, "commitState": true },
   "defaultTestCmd": "npm ci --no-audit --no-fund && npm test",
   "architectureDoc": "docs/architecture.md",
@@ -271,7 +271,7 @@ factory approve <gate-id> --note "ok"    # squash-merges the PR
 factory reject <gate-id> --note "why"    # closes the run, item back to ready; the note is posted on the PR
 ```
 
-If a node exhausts its attempts, a **failure gate** opens: `approve` grants another full budget, `reject` cancels the item, and `override` skips to the merge gate with the last tested commit. `override` is accepted only on a review or test failure gate (not build, and not a cost gate), and only when the run's latest test passed on exactly the commit the run branch now points at; otherwise the API refuses it. At `caps.itemCostUsd` a **cost gate** opens: `approve` grants one more tier cap of headroom, `reject` cancels the item. Items can wait on others (`add --depends-on 1,2`); `factory undep <id> <depends-on-id>` removes an edge that is blocking one.
+If a node exhausts its attempts, a **failure gate** opens: `approve` grants another full budget, `reject` cancels the item, and `override` skips to the merge gate with the last tested commit. A review failure gate (after `maxReviewRounds` rounds of requested changes, 3 by default) is final and cannot be approved for another round: override it, or reject it. `override` is accepted only on a review or test failure gate (not build, and not a cost gate), and only when the run's latest test passed on exactly the commit the run branch now points at; otherwise the API refuses it. At `caps.itemCostUsd` a **cost gate** opens: `approve` grants one more tier cap of headroom, `reject` cancels the item. Items can wait on others (`add --depends-on 1,2`); `factory undep <id> <depends-on-id>` removes an edge that is blocking one.
 
 **First plan loop.** For a larger goal, let the planner split it:
 
