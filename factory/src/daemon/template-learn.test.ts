@@ -10,7 +10,7 @@ import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
 import { renderLearnDigest } from './learn.ts';
-import { childBody, effectiveConfidence, learnMarkdown, nextStep, parseChallenge, parseLearn, resolveRoutes, routeOf, type Challenge, type ChallengeVerdict, type LearnProposal } from './template-learn.ts';
+import { challengeOf, childBody, effectiveConfidence, learnMarkdown, nextStep, parseChallenge, parseLearn, resolveRoutes, routeOf, type Challenge, type ChallengeVerdict, type LearnProposal } from './template-learn.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
 import { RUNNERS } from './engine.ts';
 import type { Forge } from './forge.ts';
@@ -203,6 +203,11 @@ test('nextStep: propose → gate → decision; cost cap; interrupted rows', () =
   assert.deepEqual(step([done, ch, lg], [gate(3, 'learn_gate', 'learn', 'approve')]), { kind: 'approve' });
   assert.deepEqual(step([done, ch, lg], [gate(3, 'learn_gate', 'learn', 'reject')]), { kind: 'reject' });
   assert.deepEqual(step([done, ch, lg], [gate(3, 'learn_gate', 'learn', 'approve')], 0, { ...run, status: 'completed' }), { kind: 'retro' });
+  // A learn gate opened before the challenge existed keeps its routing; a new one needs the challenge first.
+  assert.deepEqual(step([done, lg], [gate(3, 'learn_gate', 'learn')]), { kind: 'wait' });
+  assert.deepEqual(step([done, lg], [gate(3, 'learn_gate', 'learn', 'approve')]), { kind: 'approve' });
+  assert.deepEqual(step([done, lg], [gate(3, 'learn_gate', 'learn', 'reject')]), { kind: 'reject' });
+  assert.deepEqual(step([done, lg]), { kind: 'challenge' });
   const ip = nr(1, 'propose', 'failed', INTERRUPTED);
   assert.deepEqual(step([ip]), { kind: 'propose', row: ip });
   const ic = nr(2, 'challenge', 'failed', INTERRUPTED);
@@ -274,13 +279,13 @@ function setup(t: TestContext, text = proposals, ignore = true, challenge?: stri
     runSession: (prompt: string, opts: SessionOptions) => {
       models.push(opts.model);
       prompts.push(prompt);
-      const reply = opts.model === config.roles.executor.heavy ? text : challenge ?? chOut(support(parseLearn(text).proposals).verdicts);
+      const reply = prompt.startsWith('# Challenge the learner') ? challenge ?? chOut(support(parseLearn(text).proposals).verdicts) : text;
       return runSession(prompt, { ...opts, command: ['env', 'FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${reply}`, process.execPath, fakeOmp], graceMs: { ready: 2000, exit: 500, abort: 500 } });
     },
   };
   const personal = join(repos.root, '.factory', 'learnings.local.md');
   return {
-    repos, store, item, wt, runId: run.id, prompts, models, personal, run: () => RUNNERS.learn(ctx), stop: (v: boolean) => { stopped = v; },
+    repos, store, item, wt, ctx, runId: run.id, prompts, models, personal, run: () => RUNNERS.learn(ctx), stop: (v: boolean) => { stopped = v; },
     gate: () => store.listGates({ run_id: run.id })[0],
     decide: (decision: 'approve' | 'reject', note?: string) => store.decideGate(store.listGates({ run_id: run.id, open: true })[0].id, decision, note),
   };
@@ -450,5 +455,43 @@ test('an invalid challenge fails the run (D-41) before any gate', async (t) => {
   assert.equal(f.store.getRun(f.runId).status, 'failed');
   assert.equal(f.store.getItem(f.item.id).status, 'ready');
   assert.match(f.store.getRetro(f.runId)!.notes, /^node challenge errored: challenge: missing verdict for proposal 2/);
+  assert.equal(f.store.listGates({ run_id: f.runId }).length, 0);
+});
+
+test('a learn gate opened before the challenge existed routes as before (no challenge row)', () => {
+  const rows = [] as NodeRun[];
+  assert.deepEqual(challengeOf(rows), { verdicts: [] });
+  const ps = [prop(), prop({ confidence: 'low' }), prop({ audience: 'me', targets: [] })] as LearnProposal[];
+  assert.deepEqual(resolveRoutes(ps, 'route 2 skip', challengeOf(rows)), ['committed', 'skip', 'personal']);
+  assert.throws(() => resolveRoutes(ps, null, challengeOf(rows)), (e: Error & { code: string }) => e.code === 'unresolved_route');
+});
+
+/** A completed propose row by `model`, as an earlier daemon would have left it. */
+function seedPropose(f: ReturnType<typeof setup>, model: string) {
+  const row = f.store.createNodeRun({ run_id: f.runId, node: 'propose', iteration: 1, model });
+  f.store.transitionNodeRun(row.id, 'pending', 'running');
+  f.store.updateNodeRun(row.id, { output: JSON.stringify({ ...parseLearn(proposals), digest: 'SEEDED-DIGEST' }) });
+  f.store.transitionNodeRun(row.id, 'running', 'completed');
+}
+
+test('the challenger is chosen from the persisted proposer, not the current heavy executor; it reads the digest the learner saw', async (t) => {
+  const f = setup(t);
+  seedPropose(f, 'anthropic/claude-opus-5-5');
+  f.ctx.config = { ...config, roles: { ...config.roles, executor: { ...config.roles.executor, heavy: 'openai-codex/gpt-6.2-sol' } } };
+  await f.run();
+  assert.deepEqual(f.models, [config.roles.reviewer.anthropic]);
+  assert.match(f.prompts[0], /SEEDED-DIGEST/);
+  assert.doesNotMatch(f.prompts[0], /### run \d+: item #\d+ earlier/); // not re-rendered from the store
+  assert.equal(f.store.listGates({ run_id: f.runId }).length, 1);
+});
+
+test('a same-family challenger is rejected before launch', async (t) => {
+  const f = setup(t);
+  seedPropose(f, 'anthropic/claude-opus-5-5');
+  f.ctx.config = { ...config, roles: { ...config.roles, reviewer: { anthropic: 'anthropic/claude-sonnet-5-5' } } };
+  await f.run();
+  assert.deepEqual(f.models, []);
+  assert.equal(f.store.getRun(f.runId).status, 'failed');
+  assert.match(f.store.getRetro(f.runId)!.notes, /node challenge errored: reviewer anthropic\/claude-sonnet-5-5 is of the proposer's family 'anthropic'/);
   assert.equal(f.store.listGates({ run_id: f.runId }).length, 0);
 });

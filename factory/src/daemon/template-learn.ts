@@ -289,10 +289,11 @@ function derive({ run, nodeRuns, gates, retro }: StepInput): Step {
   if (terminal) return { kind: retro ? 'done' : 'retro' };
   if (last && last.closed_at === null) return { kind: 'wait' };
   const lg = nodeRuns.findLast((n) => n.node === 'learn_gate');
+  // D-131: a learn gate opened before the challenge existed (it has a gate row) keeps its routing; none opens without a completed challenge.
   if (lg) {
     const g = latest(gates.filter((x) => x.node === 'learn_gate'));
-    if (!g) return { kind: 'open_learn_gate', row: lg.status === 'running' ? lg : undefined };
-    return { kind: g.decision === 'approve' ? 'approve' : 'reject' };
+    if (g) return { kind: g.decision === 'approve' ? 'approve' : 'reject' };
+    if (nodeRuns.some((n) => n.node === 'challenge' && n.status === 'completed')) return { kind: 'open_learn_gate', row: lg.status === 'running' ? lg : undefined };
   }
   const p = nodeRuns.findLast((n) => n.node === 'propose');
   if (!p) return { kind: 'propose' };
@@ -303,11 +304,14 @@ function derive({ run, nodeRuns, gates, retro }: StepInput): Step {
   throw new Error(`no next step (challenge ${c.status})`);
 }
 
-/** The run's completed proposal (with `reverted` if the session touched the worktree). */
-export const learnOf = (rows: NodeRun[]): Learn & { reverted?: boolean } => JSON.parse(rows.findLast((n) => n.node === 'propose' && n.status === 'completed')!.output!);
+/** The run's completed proposal (with the `digest` the learner saw, and `reverted` if the session touched the worktree). */
+export const learnOf = (rows: NodeRun[]): Learn & { reverted?: boolean; digest?: string } => JSON.parse(rows.findLast((n) => n.node === 'propose' && n.status === 'completed')!.output!);
 
-/** The run's completed challenge (with `reverted` if the session touched the worktree). */
-export const challengeOf = (rows: NodeRun[]): Challenge & { reverted?: boolean } => JSON.parse(rows.findLast((n) => n.node === 'challenge' && n.status === 'completed')!.output!);
+/** The run's completed challenge (with `reverted` if the session touched the worktree); none for a learn gate opened before the challenge existed. */
+export const challengeOf = (rows: NodeRun[]): Challenge & { reverted?: boolean } => {
+  const c = rows.findLast((n) => n.node === 'challenge' && n.status === 'completed');
+  return c ? JSON.parse(c.output!) : { verdicts: [] };
+};
 
 /** Whether a run, item or gate id exists in the store. */
 export const knownIn = (store: Store) => (kind: 'run' | 'item' | 'gate', id: number): boolean => {
@@ -340,17 +344,18 @@ export async function runLearn(ctx: ChangeContext): Promise<void> {
         k.begin('propose', 1, s.row, model);
         const pre = r.head_sha ?? wt.headSha(w);
         if (r.head_sha === null) store.updateRun(runId, { head_sha: pre });
-        store.updateNodeRun(k.cur!.id, { output: JSON.stringify({ pre_sha: pre }) });
+        store.updateNodeRun(k.cur!.id, { model, output: JSON.stringify({ pre_sha: pre }) }); // a revived row records the model actually used
         let reverted = s.row ? k.contain(w, pre) : false;
+        const digest = renderLearnDigest(store, { limit: 30 });
         const prompt = buildLearnerPrompt({
           item_id: i.id, title: i.title,
           question: i.body.trim() || 'No specific question: review the runs below generally for recurring failures, rework, cost and what the human said at gates.',
-          architecture_doc: config.architectureDoc, digest: renderLearnDigest(store, { limit: 30 }), artifacts_dir: k.stage(),
+          architecture_doc: config.architectureDoc, digest, artifacts_dir: k.stage(),
         });
         const o = await k.session(i, 'propose', prompt, model, w);
         if (k.contain(w, pre)) reverted = true;
         if (o.status !== 'completed') throw new Error(`learner session ${o.status}${o.error ? `: ${o.error}` : ''}`);
-        const l = parseLearn(o.finalText);
+        const l = { ...parseLearn(o.finalText), digest }; // the challenger reads the same evidence window
         k.end('completed', { output: JSON.stringify(reverted ? { ...l, reverted } : l) });
         return;
       }
@@ -358,15 +363,17 @@ export async function runLearn(ctx: ChangeContext): Promise<void> {
         k.resume(); // a cost gate may have left the item blocked and the run paused
         const i = k.item();
         const l = learnOf(rows);
-        // D-131: the family of the proposer picks the reviewer, so the challenger is never the proposer's family.
-        const family = config.roles.executor.heavy.split('/')[0];
+        // D-131: the family of the recorded proposer picks the reviewer (not today's executor.heavy); a same-family reviewer never launches.
+        const family = (rows.findLast((n) => n.node === 'propose' && n.status === 'completed')!.model ?? '').split('/')[0];
         const model = config.roles.reviewer[family];
         k.begin('challenge', 1, s.row, model); // recorded before the lookup can throw
         if (!model) throw new Error(`no reviewer mapped for model family '${family}'`);
+        if (model.split('/')[0] === family) throw new Error(`reviewer ${model} is of the proposer's family '${family}'`);
+        if (s.row) store.updateNodeRun(k.cur!.id, { model });
         const pre = r.head_sha ?? wt.headSha(w);
         let reverted = s.row ? k.contain(w, pre) : false;
         const prompt = buildChallengerPrompt({
-          item_id: i.id, title: i.title, architecture_doc: config.architectureDoc, digest: renderLearnDigest(store, { limit: 30 }),
+          item_id: i.id, title: i.title, architecture_doc: config.architectureDoc, digest: l.digest ?? renderLearnDigest(store, { limit: 30 }),
           proposals: JSON.stringify(l.proposals.map((p, n) => ({ n: n + 1, ...p })), null, 2),
         });
         const o = await k.session(i, 'challenge', prompt, model, w);
