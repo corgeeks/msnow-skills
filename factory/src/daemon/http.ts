@@ -6,6 +6,7 @@ import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
 import { git } from './git.ts';
 import { testedSha } from './template-change.ts';
+import { RouteError, learnOf, resolveRoutes } from './template-learn.ts';
 import { ConflictError, CycleError, NotFoundError, type Store } from './store.ts';
 import type { Bus } from './bus.ts';
 import { ITEM_STATUSES, PROJECT_KEY, TEMPLATES, TIERS, isCostGate, type FactoryEvent, type MainHealth } from '../shared/types.ts';
@@ -108,6 +109,13 @@ function checkOverride(store: Store, root: string, gateId: number): void {
   let tip: string | undefined;
   try { tip = git(root, ['rev-parse', '--verify', `refs/heads/${run.branch}`]); } catch { /* branch missing */ }
   if (tip !== sha) bad(`branch ${run.branch} is at ${tip ?? 'nothing'}, not the tested commit ${sha}`);
+}
+
+/** An approve on an open learn gate must resolve every proposal's route from the note (D-130a). */
+function checkLearn(store: Store, gateId: number, note: string | undefined): void {
+  const gate = store.getGate(gateId);
+  if (gate.kind !== 'learn' || gate.closed_at !== null) return; // a closed gate is decideGate's 409
+  resolveRoutes(learnOf(store.listNodeRuns(gate.run_id)).proposals, note ?? null);
 }
 
 export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; root: string; artifactsDir: string; mainHealth?: () => MainHealth | undefined }): http.Server {
@@ -213,6 +221,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         if (b.decision !== 'approve' && b.decision !== 'reject' && b.decision !== 'override') bad('decision must be approve|reject|override');
         opt(b, 'note', isStr, 'a string');
         if (b.decision === 'override') checkOverride(store, root, Number(m[1])); // before decideGate's closed-gate 409
+        if (b.decision === 'approve') checkLearn(store, Number(m[1]), b.note as string | undefined);
         return store.decideGate(Number(m[1]), b.decision as never, b.note as string | undefined);
       },
     },
@@ -318,6 +327,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     } catch (e) {
       if (res.headersSent) { res.destroy(); return; }
       if (e instanceof BadRequest) return sendErr(res, 400, 'bad_request', e.message);
+      if (e instanceof RouteError) return sendErr(res, 400, e.code, e.message);
       if (e instanceof TooLarge) { res.setHeader('Connection', 'close'); return sendErr(res, 413, 'too_large', e.message); }
       if (e instanceof NotFoundError) return sendErr(res, 404, 'not_found', e.message);
       if (e instanceof ConflictError) return sendErr(res, 409, 'conflict', e.message);

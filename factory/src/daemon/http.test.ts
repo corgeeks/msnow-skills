@@ -180,6 +180,33 @@ test('override is a 400 on a cost gate and on a plan gate', async (t) => {
   assert.equal((await call('GET', '/api/gates?open=1')).json.length, 1);
 });
 
+test('learn gate: an unresolved ask, a bad number, committed without targets and override are 400; approve with route lines is 200', async (t) => {
+  const { call, store } = await setup(t);
+  const item = store.createItem({ title: 'g', template: 'learn' });
+  const run = store.createRun({ item_id: item.id, template: 'learn' });
+  const p = (o: object) => ({ title: 't', kind: 'process', audience: 'team', targets: ['docs/a.md'], change: 'c', evidence: [{ kind: 'run', ref: '1' }], confidence: 'high', unknowns: [], ...o });
+  const node = store.createNodeRun({ run_id: run.id, node: 'propose' });
+  store.updateNodeRun(node.id, { output: JSON.stringify({ summary: 's', proposals: [p({}), p({ confidence: 'low' }), p({ targets: [] })] }) });
+  store.transitionNodeRun(node.id, 'pending', 'running');
+  store.transitionNodeRun(node.id, 'running', 'completed');
+  const gate = store.openGate({ run_id: run.id, node: 'learn_gate', kind: 'learn', question: 'Apply learnings?' });
+  const decide = (body: object) => call('POST', `/api/gates/${gate.id}/decision`, body);
+  const ask = await decide({ decision: 'approve', note: 'route 2 skip' });
+  assert.deepEqual([ask.status, ask.json.error.code], [400, 'unresolved_route']);
+  assert.match(ask.json.error.message, /proposal 3\b/);
+  assert.match((await decide({ decision: 'approve' })).json.error.message, /proposal 2, 3:/);
+  for (const note of ['route 4 skip', 'route 2 skip\nroute 3 committed']) {
+    const r = await decide({ decision: 'approve', note });
+    assert.deepEqual([r.status, r.json.error.code], [400, 'bad_request'], note);
+  }
+  const o = await decide({ decision: 'override' });
+  assert.deepEqual([o.status, o.json.error.code], [400, 'bad_request']);
+  assert.equal(store.getGate(gate.id).decision, null);
+  const ok = await decide({ decision: 'approve', note: 'fine\nROUTE 2 personal\nroute 3 skip' });
+  assert.equal(ok.status, 200);
+  assert.equal(store.getGate(gate.id).decision, 'approve');
+});
+
 test('override is a 400 on a build-budget gate even when the branch is at the tested SHA', async (t) => {
   const { call, store, dir } = await setup(t);
   const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' }).trim();

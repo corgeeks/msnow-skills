@@ -330,7 +330,7 @@ test('watch --report-status sees a watched open gate past the 100 open gates of 
   }
 });
 
-test('watch <id> --report-status keeps a red main while health reports none, and clears on main.green', async () => {
+test('watch <id> --report-status keeps a red main while health reports none, and clears on main.green even then', async () => {
   const parent = await add('--title', 'HMP');
   let main: MainHealth | undefined;
   // a second daemon view over the same store: its health answers main as the test sets it
@@ -351,8 +351,7 @@ test('watch <id> --report-status keeps a red main while health reports none, and
     store.createItem({ title: 'HMC2', parent_id: parent }); // handled after HMC1's refresh, so its line means HMC1 was refreshed
     await until(() => stdout.includes('HMC2'));
     assert.deepEqual(states(), ['idle', 'error']);
-    main = { sha: 'g', status: 'green', checked_at: '' };
-    store.recordEvent('main.green', { sha: 'g' });
+    store.recordEvent('main.green', { sha: 'g' }); // health still answers `main: null`: the persisted transition decides
     await until(() => states().length === 3);
     sigint();
     assert.equal(await p, 0, stderr);

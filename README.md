@@ -141,54 +141,104 @@ roll up on their own, so this hook only covers manual edits.
 
 ## Software factory
 
-A local daemon that runs **build → test → review → PR → merge gate → merge → retro** over omp sessions, each task in its own git worktree. Design and decision log: [docs/factory/architecture.md](docs/factory/architecture.md).
+A local daemon that runs **build → test → review → PR → merge gate → merge → retro** over omp sessions, each task in its own git worktree. This section is a step-by-step guide to running it against an existing repository. Design and decision log: [docs/factory/architecture.md](docs/factory/architecture.md).
 
-**Layout**
+The factory lives in this checkout (`factory/` is the daemon and CLI, `factory/ui` the React UI). It is not installed into the repository it works on: that repository only gains a `.factory/` directory.
 
-- `factory/` — daemon, CLI, shared types, and tests.
-- `factory/ui` — React UI (reads, and decides gates), its own devDependency-only package.
+### 1. Prerequisites
 
-**Requirements:** Node ≥ 24.15, omp, `gh` (authenticated), `git`. `yq` and `jq` are also needed for `factory import`.
+- Node ≥ 24.15 and `git`.
+- `omp` on `PATH`, with credentials for the model families you configure (the default roster uses Anthropic and OpenAI Codex).
+- `gh`, logged in with `gh auth login`. The daemon uses its token for every fetch and push, and for PRs and merges.
+- `yq` and `jq`, only for `factory import`.
 
-**Run it** from the repo root:
+The target repository needs a GitHub `origin` and a `main` branch pushed to it: executors branch from `origin/main` and PRs target `main`.
+
+### 2. Install
+
+From a msnow-skills checkout:
 
 ```bash
-node factory/src/daemon/main.ts          # or: npm run daemon --prefix factory
-npm link --prefix factory                 # puts `factory` on PATH
+npm ci --prefix factory
+npm run build:ui --prefix factory
+(cd factory && npm link)           # puts `factory` on PATH; `npm link --prefix factory` would not
 ```
 
-Without the link, use `node factory/src/cli/main.ts <command>` in place of `factory <command>`.
+Without the link, use `node <checkout>/factory/src/cli/main.ts <command>` in place of `factory <command>`.
 
-**Commands** (`--port n` goes after the command, e.g. `factory status --port 7318`):
+### 3. Set up the target repository
 
-- `daemon [--port n]` — run the daemon in the foreground.
-- `status [--json]` — counts, active items, open gates, waiting items.
-- `show <id> [--json]` — item detail with runs and gates.
-- `brief <id>` — markdown brief of an item (children, runs, gates, latest plan proposal, last retro) to resume planning in a harness session.
-- `add --title T [...]` — create an item (`--type`, `--parent`, `--body`, `--spec`, `--tier`, `--test-cmd`, `--depends-on`, `--ready`).
-- `import <prd-dir> [--dry-run]` — import a PRD directory as a work-item tree.
-- `start <id...> | --all` — queue ready leaves (`ready` → `queued`).
-- `approve <gate-id> [--note N]` — approve an open gate.
-- `undep <id> <depends-on-id>` — remove a dependency edge.
-- `reject <gate-id> [--note N]` — reject an open gate.
-- `watch [id...] [--activity] [--json] [--report-status]` — follow the event stream live, for the given items and their descendants or for everything; one line per event (`--json`: one JSON object per line, `--activity` adds live agent activity). Reconnects after a dropped connection and replays the sequenced events it missed, without gaps or duplicates; `--activity` frames are not persisted, so activity emitted while disconnected is lost. `--report-status` reports the scope's status to herdr (on a terminal only). Ctrl-C exits 0.
-- `wait <id> [--timeout sec]` — block until the item or a descendant needs you or is finished. Exit codes: 0 done, 3 a gate is open (prints it), 4 timeout, 5 cancelled; 1, 2 and 64 as for the other commands.
+Create `.factory/config.json` in the repository root. Every key is optional and unknown keys are rejected; this example sets every key to its default except two target-specific ones: `defaultTestCmd`, which you must replace with your repository's own check (the default runs this repository's tests), and `architectureDoc` (the default is `docs/factory/architecture.md`, this repository's doc; the example's `docs/architecture.md` stands for your own):
 
-**Follow the factory in herdr:** run `factory watch --report-status` in its own herdr tab. It reports the scope's status (`idle`, `working`, `done`, `blocked` when a gate is open, `error` when main is red) to herdr's agent list, once per change. Open it with `herdr-app do tab.new --name factory --argv '["factory","watch","--report-status"]'`, or `node <factory-checkout>/factory/src/cli/main.ts watch --report-status` when `factory` is not on PATH. Add an item id to follow one item's tree. Plain `factory watch` works the same in aoe or tmux; without a terminal, `--report-status` writes nothing.
+```json
+{
+  "port": 7317,
+  "roles": {
+    "planner": "anthropic/claude-opus-5-5",
+    "executor": { "heavy": "anthropic/claude-opus-5-5", "standard": "anthropic/claude-sonnet-5-5", "light": "anthropic/claude-haiku-5-5" },
+    "reviewer": { "anthropic": "openai-codex/gpt-6.2-sol", "openai-codex": "anthropic/claude-opus-5-5" }
+  },
+  "caps": { "sessionMinutes": 30, "sessionCostUsd": 5, "itemCostUsd": { "heavy": 8, "standard": 3, "light": 1 } },
+  "loop": { "maxBuildAttempts": 3, "maxReviewRounds": 2, "maxParallel": 2 },
+  "git": { "stateCommitPrefix": "factory: state", "stateCommitDebounceSec": 60, "commitState": true },
+  "defaultTestCmd": "npm ci --no-audit --no-fund && npm test",
+  "architectureDoc": "docs/architecture.md",
+  "sessions": []
+}
+```
 
-**UI:** build it once with `npm run build:ui --prefix factory`, then open http://127.0.0.1:7317 while the daemon runs. Gate decisions from the UI work only on the daemon-served UI, not the Vite dev server (the daemon refuses its cross-origin requests, D-54).
+- `port` — HTTP/UI port.
+- `roles` — `planner` is parsed but does not select the plan loop's model: the planner session runs at `executor.heavy`, so change that to change the planner. `executor` model per tier (`heavy`, `standard`, `light`); `reviewer` maps an executor's model family to the model that reviews it (an open map). Review always crosses families.
+- `caps` — `sessionMinutes` and `sessionCostUsd` limit one omp session; `itemCostUsd` (per tier, each > 0) limits an item's total spend across runs. At the cap the item stops at a cost gate for you to decide.
+- `loop` — `maxParallel` items at once, `maxBuildAttempts` per run, `maxReviewRounds`.
+- `git` — `stateCommitPrefix` and `stateCommitDebounceSec` for state commits; `commitState` chooses committed or personal DB (below).
+- `defaultTestCmd` — the test step for any item without its own `--test-cmd`. Runs in the item's worktree.
+- `architectureDoc` — repo-relative path of the design doc the planner reads, or `null` for none. The default points at this repository's doc, so set it or `null`.
+- `sessions` — optional list of session profiles (skills, extensions, persona text); see [the architecture doc](docs/factory/architecture.md).
 
-**Configuration:** `.factory/config.json` (defaults in `factory/src/shared/config.ts`; unknown keys are rejected):
+Per-user settings (your own models, port, `git.commitState`) can go in `.factory/config.local.json`, which overlays `config.json` with the same rules. The daemon refuses to start if that file exists and git does not ignore it.
 
-- `port` — HTTP/UI port (default 7317).
-- `roles` — `planner`; `executor` map by tier (`heavy`, `standard`, `light`); `reviewer` map from executor family to a cross-family reviewer model.
-- `caps` — `sessionMinutes`, `sessionCostUsd` per omp session.
-- `loop` — `maxParallel`, `maxBuildAttempts`, `maxReviewRounds`.
-- `git` — `stateCommitPrefix` and `stateCommitDebounceSec`.
+Create `.factory/.gitignore`:
 
-**Where state lives:** `.factory/factory.db` is committed to `main` and is the source of truth. The daemon is its single writer: it snapshots the live DB and pushes debounced `factory: state` commits from its detached worktree `.factory/main`. Factory-made commits are unsigned (`commit.gpgsign=false`), because an interactive signer can't run unattended. `.factory/main/`, `live/`, `worktrees/`, and `sessions/` are gitignored.
+```gitignore
+main/
+live/
+worktrees/
+sessions/
+artifacts/
+*.local.*
+```
 
-**Optional: systemd `--user` unit** (`~/.config/systemd/user/factory.service`):
+`artifacts/` holds gate review material; `*.local.*` keeps the per-user overlay out of commits. In personal mode also add `factory.db`.
+
+**Committed or personal DB.**
+
+- `"commitState": true` (default): the daemon snapshots its DB to `.factory/factory.db` and pushes debounced `factory: state` commits straight to `main`. Clones share the state.
+- `"commitState": false` (personal mode): nothing is committed; `.factory/live/factory.db` is the only copy, so back it up yourself. Add `factory.db` to `.factory/.gitignore`.
+
+> **A committed DB in a public repository is public.** It holds item titles and bodies, run output, and every gate note. Use personal mode, or a private repository, if that matters. Switching later does not remove a snapshot already in git history.
+
+Commit `.factory/config.json` and `.factory/.gitignore` and push them to `origin/main`.
+
+**GitHub access.** The daemon reaches GitHub over HTTPS with the `gh` token, never SSH: `git@github.com:owner/repo` remotes are rewritten to HTTPS for its own git calls only, and your remote URL is untouched (D-45). Use an HTTPS `origin` or that `git@github.com:` shorthand; an `ssh://git@github.com/...` origin is not rewritten and would use SSH. Run `gh auth login`, not an SSH agent setup.
+
+**Branch protection.** The daemon pushes state commits to `main` and merges with `gh pr merge --squash`, and the merge gate is your decision (D-21). Turn off branch protection for `main`: no required reviews, no required status checks, no push restrictions, or merges and state commits fail.
+
+### 4. Run it
+
+From the target repository root:
+
+```bash
+factory daemon        # foreground; Ctrl-C stops it
+```
+
+Open <http://127.0.0.1:7317> (or your `port`) for the UI, where you decide gates. Gate decisions work only on the daemon-served UI, not the Vite dev server (D-54). In another shell, in the same repository:
+
+```bash
+factory status        # counts, active items, open gates, waiting items
+```
+
+`--port n` goes after the command (`factory status --port 7318`) and overrides `port` in config. Client commands read only `config.json`, not `config.local.json`: if you set `port` in the local overlay, pass the same `--port` to every client command (`status`, `add`, `start`, `approve`, ...). To keep the daemon running, use a systemd `--user` unit (`~/.config/systemd/user/factory.service`):
 
 ```ini
 [Unit]
@@ -196,14 +246,92 @@ Description=Software factory daemon
 
 [Service]
 Type=simple
-WorkingDirectory=/path/to/msnow-skills
-ExecStart=/usr/bin/env node factory/src/daemon/main.ts
+WorkingDirectory=/path/to/target-repo
+ExecStart=/usr/bin/env node /path/to/msnow-skills/factory/src/daemon/main.ts
 KillMode=control-group
 TimeoutStopSec=15s
 
 [Install]
 WantedBy=default.target
 ```
+
+**First small loop.** Add a small, well-specified task as `ready`, queue it, and follow it:
+
+```bash
+factory add --title "Add a --version flag" --body "Print the version from package.json. Add a test." --tier light --ready   # prints the item id
+factory start <id>        # ready -> queued; the daemon builds, tests, reviews, opens a PR
+factory watch <id>        # or: factory wait <id>, which exits 3 when a gate needs you
+factory show <id>         # runs, gates, PR link
+```
+
+The run stops at a **merge gate** with the PR link. Decide it:
+
+```bash
+factory approve <gate-id> --note "ok"    # squash-merges the PR
+factory reject <gate-id> --note "why"    # closes the run, item back to ready; the note is posted on the PR
+```
+
+If a node exhausts its attempts, a **failure gate** opens: `approve` grants another full budget, `reject` cancels the item, and `override` skips to the merge gate with the last tested commit. `override` is accepted only on a review or test failure gate (not build, and not a cost gate), and only when the run's latest test passed on exactly the commit the run branch now points at; otherwise the API refuses it. At `caps.itemCostUsd` a **cost gate** opens: `approve` grants one more tier cap of headroom, `reject` cancels the item. Items can wait on others (`add --depends-on 1,2`); `factory undep <id> <depends-on-id>` removes an edge that is blocking one.
+
+**First plan loop.** For a larger goal, let the planner split it:
+
+```bash
+factory add --title "Add CSV export" --body "Users export any table as CSV." --template plan --ready
+factory start <id>
+factory wait <id>         # exits 3 with the plan gate
+factory approve <gate-id> # creates the child items as `ready`
+factory start --all       # queue every ready leaf
+```
+
+`reject` on a plan gate cancels the run and returns the item to `ready`; `start` it again and the planner revises, given your note and the previous proposal. `factory brief <id>` prints the item's state as markdown to resume planning in a harness session.
+
+**Commands** (`factory --help` has the full usage):
+
+- `daemon [--port n]` — run the daemon in the foreground.
+- `status [--json]` — counts, active items, open gates, waiting items.
+- `show <id> [--json]` — item detail with runs and gates.
+- `brief <id>` — markdown brief of an item (children, runs, gates, latest plan proposal, last retro).
+- `add --title T [--type TYPE] [--parent id] [--project KEY] [--body BODY] [--spec path] [--tier heavy|standard|light] [--template change|plan] [--test-cmd c] [--depends-on 1,2] [--ready]` — create an item; prints its id.
+- `project add KEY --name N [--description D]`, `projects` — create and list projects (KEY: A–Z, then up to 9 of A–Z or 0–9).
+- `import <prd-dir> [--dry-run]` — import a PRD directory as a work-item tree (needs `yq`, `jq`).
+- `start <id...> | --all` — queue ready leaves (`ready` → `queued`).
+- `approve|reject <gate-id> [--note N]`; `override <gate-id> [--note N]` (review/test failure gates with a passing latest test at the branch tip only).
+- `undep <id> <depends-on-id>` — remove a dependency edge.
+- `watch [id...] [--activity] [--json]` — follow the event stream live for the given items and their descendants, or for everything. Ctrl-C exits 0.
+- `wait <id> [--timeout sec]` — block until the item or a descendant needs you or is finished. Exit codes: 0 done, 3 a gate is open (prints it), 4 timeout, 5 cancelled; 1 API or import error, 2 daemon unreachable, 64 usage.
+
+Factory-made commits are unsigned (`commit.gpgsign=false`), because an interactive signer can't run unattended.
+
+**Follow the factory in herdr.** Run `factory watch --report-status` in its own herdr tab. It reports the scope's status (`idle`, `working`, `done`, `blocked` when a gate is open, `error` when main is red) to herdr's agent list, once per change. Open it with `herdr-app do tab.new --name factory --argv '["factory","watch","--report-status"]'`, or `node <factory-checkout>/factory/src/cli/main.ts watch --report-status` when `factory` is not on PATH. Add an item id to follow one item's tree. Plain `factory watch` works the same in aoe or tmux; without a terminal, `--report-status` writes nothing.
+
+### 5. Upgrade
+
+The daemon does not restart itself after you update the factory (D-35). In the msnow-skills checkout:
+
+```bash
+git pull
+npm ci --prefix factory
+npm run build:ui --prefix factory
+```
+
+Then stop the running daemon (Ctrl-C, or `systemctl --user restart factory`) and start it again in each target repository. The `npm link` keeps pointing at the checkout. Database migrations run when the daemon opens its DB and are forward-only: there is no downgrade, so after upgrading do not run an older checkout against the same DB.
+
+### 6. CI/CD for the target repository
+
+The factory needs none. If the repository already has CI, its check results are shown on the PR at the merge gate, but the daemon never waits for them and a red check does not block it (D-78). Keep required status checks off (see Branch protection).
+
+### 7. Release management
+
+Consumers run the factory from a msnow-skills checkout, so a release is a marker on `main`, not a package. Cut one from `main` with an annotated tag `factory-vMAJOR.MINOR.PATCH`:
+
+```bash
+git switch main && git pull
+git tag -a factory-v1.2.3 -m "factory v1.2.3"
+git push origin factory-v1.2.3
+gh release create factory-v1.2.3 --generate-notes
+```
+
+Bump MAJOR for a breaking config or schema change (a removed or renamed config key, or a DB migration that older checkouts cannot read); MINOR for new commands, config keys or behaviour; PATCH for fixes. To pin a consumer, `git fetch --tags && git checkout factory-v1.2.3` in its checkout, then skip Upgrade's `git pull` (a tag checkout is a detached HEAD, so it would fail) and run its `npm ci --prefix factory` and `npm run build:ui --prefix factory`, then restart the daemon; to track the latest, stay on `main`.
 
 ## Layout
 

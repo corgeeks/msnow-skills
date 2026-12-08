@@ -18,7 +18,7 @@ commands:
   show <id> [--json]                      item detail with runs and gates
   brief <id>                              markdown brief: item, children, runs, gates, latest plan proposal, last retro
   add --title T [--type task] [--parent id] [--project KEY] [--body B] [--spec path]
-      [--tier heavy|standard|light] [--template change|plan] [--test-cmd c] [--depends-on 1,2] [--ready]
+      [--tier heavy|standard|light] [--template change|plan|learn] [--test-cmd c] [--depends-on 1,2] [--ready]
   project add KEY --name N [--description D]
                                           create a project (KEY: A-Z then 1-9 of A-Z0-9)
   projects                                projects with item counts by status
@@ -372,11 +372,17 @@ async function statusSnapshot(api: Client, signal: AbortSignal): Promise<StatusS
 }
 
 /** Passes every frame through; `onMain` runs first for each main.red/main.green, which carry no item and so no scope. */
-async function* seeMain(source: AsyncGenerator<Frame>, onMain: () => Promise<void>): AsyncGenerator<Frame> {
+async function* seeMain(source: AsyncGenerator<Frame>, onMain: (e: FactoryEvent) => Promise<void>): AsyncGenerator<Frame> {
   for await (const f of source) {
-    if (f.kind === 'event' && f.event.item_id === null && (f.event.type === 'main.red' || f.event.type === 'main.green')) await onMain();
+    if (f.kind === 'event' && mainOf(f.event)) await onMain(f.event);
     yield f;
   }
+}
+
+/** The main health a persisted `main.red`/`main.green` event records; undefined for any other event. */
+function mainOf(e: FactoryEvent): MainHealth | undefined {
+  if (e.item_id !== null || (e.type !== 'main.red' && e.type !== 'main.green')) return undefined;
+  return { sha: String((e.data as Record<string, unknown>).sha ?? ''), status: e.type === 'main.red' ? 'red' : 'green', checked_at: e.at };
 }
 
 /** Set by Ctrl-C in `watch`: its pending stdout write (an idle reader, a full pipe) would otherwise keep the process alive after `watch` returns 0. */
@@ -395,8 +401,11 @@ async function watch(api: Client, ids: number[], activity: boolean, json: boolea
     // herdr status only on a terminal: the OSC bytes would otherwise land in a pipe or file as text. Written only when the state changes.
     const herdr = reportStatus && process.stdout.isTTY === true;
     let reported: ReportedState | undefined;
-    let lastMain: MainHealth | null = null; // last known: a daemon that restarted answers `main: null` until its first check, which must not clear a red
-    const reportState = async () => {
+    // Last known main: a daemon that restarted answers `main: null` until its first check, which must not clear a red. While health is
+    // unknown the persisted main.red/main.green transition decides, so a green replayed after a restart still clears the error.
+    let lastMain: MainHealth | null = null;
+    const reportState = async (e?: FactoryEvent) => {
+      if (e) lastMain = mainOf(e) ?? lastMain;
       const snap = await retryTransient(() => statusSnapshot(api, ac.signal), ac.signal);
       lastMain = snap.main ?? lastMain;
       const state = deriveStatus({ ...snap, main: lastMain }, ids);
@@ -410,7 +419,7 @@ async function watch(api: Client, ids: number[], activity: boolean, json: boolea
       if (f.kind === 'event') {
         const e = f.event;
         await emit(json ? JSON.stringify(e) : oneLine([time, e.item_id === null ? '-' : `#${e.item_id}`, e.run_id === null ? '-' : `run ${e.run_id}`, e.node ?? '-', e.type, describe(e)].join(' ').trimEnd()));
-        if (herdr) await reportState();
+        if (herdr) await reportState(e);
       } else if (activity) {
         const a = f.activity;
         const item = scope?.runs.get(a.run_id);

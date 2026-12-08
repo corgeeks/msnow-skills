@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { main } from '../cli/main.ts';
 import { killAllSessions } from './omp.ts';
@@ -279,6 +279,33 @@ test('e2e', { concurrency: 1 }, async (t) => {
     const base = f.git(['rev-parse', 'origin/main']);
     assert.equal(gitOut(wt2, ['rev-list', '--count', `${base}..HEAD`]), '1');
     assert.equal(gitOut(wt2, ['rev-parse', 'HEAD^']), base);
+  });
+
+  await t.test('learn: approve with routes creates ready children and writes the personal file', async (t) => {
+    const learn = '```json\n' + JSON.stringify({ summary: 'what the runs show', proposals: [
+      { title: 'Document retries', kind: 'convention', audience: 'team', targets: ['docs/retries.md'], change: 'Add a retries section.', evidence: [{ kind: 'source', ref: 'https://example.com/retries' }], confidence: 'high', unknowns: [] },
+      { title: 'Terse gate notes', kind: 'preference', audience: 'me', targets: [], change: 'Keep my gate notes terse.', evidence: [{ kind: 'item', ref: '1' }], confidence: 'medium', unknowns: [] },
+      { title: 'Unsure', kind: 'process', audience: 'team', targets: ['docs/x.md'], change: 'Maybe.', evidence: [{ kind: 'run', ref: '99' }], confidence: 'low', unknowns: ['all of it'] },
+    ] }) + '\n```';
+    const f = await setupFactory(t, { script: (c) => c.role === 'build' && c.n === 1 ? { FAKE_OMP_SCENARIO: 'complete', FAKE_OMP_TEXT: learn } : defaultScript(c) });
+    writeFileSync(join(f.root, '.git', 'info', 'exclude'), '.factory/*.local.*\n');
+    const item = f.store.createItem({ title: 'retro', template: 'learn' });
+    f.store.transitionItem(item.id, 'draft', 'ready');
+    f.store.transitionItem(item.id, 'ready', 'queued');
+    const gate = await openGate(f);
+    assert.equal(gate.kind, 'learn');
+    assert.match(gate.recommendation!, /- run 99 \(not found\)/);
+    assert.match(f.prompts[0].prompt, /No specific question/);
+    const ask = await f.rawDecide(gate.id, 'approve');
+    assert.deepEqual([ask.status, ask.json.error?.code], [400, 'unresolved_route']);
+    await f.decide(gate.id, 'approve', 'route 3 skip');
+    const run = await runOf(f, item.id);
+    await waitFor(() => f.store.getRun(run.id).status === 'completed' && f.store.getRetro(run.id));
+    assert.equal(f.store.getItem(item.id).status, 'ready');
+    assert.deepEqual(f.store.getChildren(item.id).map((c) => [c.title, c.status, c.type]), [['Learn: Document retries', 'ready', 'learning']]);
+    const personal = readFileSync(join(f.root, '.factory', 'learnings.local.md'), 'utf8');
+    assert.match(personal, new RegExp(`^<!-- factory-learning gate=${gate.id} n=2 -->\n## Terse gate notes\n`));
+    assert.doesNotMatch(personal, /Unsure|Document retries/);
   });
 
   await t.test('restart mid-run', async (t) => {
