@@ -82,6 +82,14 @@ test('reviewer render', () => {
   assert.ok(!/\{\{\w/.test(out));
 });
 
+test('reviewer later rounds: a doc-only finding is advisory (D-154); the first round has no such rule', () => {
+  const v = { item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'd', test_output: 'ok', human_notes: '', architecture_doc: 'docs/a.md' };
+  const later = buildReviewerPrompt({ ...v, previous_findings: '1. [blocking] fix a', rework_diff: '+x' });
+  assert.ok(later.includes('- (e) A finding that asks only for a change to documentation'));
+  assert.ok(later.includes('list it again as `advisory` and cite its number'));
+  assert.ok(!buildReviewerPrompt({ ...v, previous_findings: '', rework_diff: '' }).includes('- (e) '));
+});
+
 test('architecture doc: configured path appears in all three prompts; null omits every reference', () => {
   const rev = { item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'd', test_output: 'ok', human_notes: '', previous_findings: '', rework_diff: '' };
   const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/tmp/art' };

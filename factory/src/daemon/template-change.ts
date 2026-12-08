@@ -41,6 +41,8 @@ export type Step =
 
 type Out = { pre_sha?: string; rules?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean };
 const parse = (s: string | null | undefined): Out => { try { return JSON.parse(s ?? '') ?? {}; } catch { return {}; } };
+/** Closing words of a review failure gate's question (D-154). */
+export const REVIEW_FINAL = 'The review budget is final: override to go to the merge gate with the last tested commit, or reject.';
 /** Marks a review that ran with the later-round rules available (D-106); absent on reviews from before them. */
 const REVIEW_RULES = 'D-106';
 const findingsOf = (s: string | null | undefined): Finding[] => (parse(s).findings ?? []).map(asFinding);
@@ -344,7 +346,8 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
           setItem('active', 'blocked');
           store.openGate({
             run_id: runId, node: s.node, kind: 'failure',
-            question: `#${i.id} ${i.title}: ${s.node} failed ${s.count} times. Retry?`,
+            // The review budget is final (D-154): the gate offers no retry, so the question names what it does offer.
+            question: `#${i.id} ${i.title}: ${s.node} failed ${s.count} times. ${s.node === 'review' ? REVIEW_FINAL : 'Retry?'}`,
             ...k.attach(`reject — latest ${s.node} ${s.node === 'review' ? 'findings' : 'output'}:\n${why.join('\n') || '(none recorded)'}\n\ninspect worktree ${w}`),
           });
           setRun('running', 'paused');

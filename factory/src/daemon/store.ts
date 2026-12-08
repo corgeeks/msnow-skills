@@ -142,13 +142,13 @@ export function createStore(db: DatabaseSync, bus: Bus) {
 
   const listNodeRuns = (runId: number) => all<NodeRun>(`SELECT * FROM node_runs WHERE run_id = ? ORDER BY id`, runId);
 
-  /** open=true: open gates only. Otherwise open first, then closed by closed_at desc, max 100. */
+  /** open=true: every open gate, uncapped (the paused runs, a small set; the status reporter needs all of them). Otherwise open first, then closed by closed_at desc, max 100. */
   function listGates(f: { open?: boolean; run_id?: number } = {}): GateWithPr[] {
     const gates = all<Omit<GateWithPr, 'artifacts'>>(
       `SELECT g.*, r.pr_number, r.pr_url FROM gates g JOIN runs r ON r.id = g.run_id
        WHERE (?1 IS NULL OR g.run_id = ?1) AND (?2 = 0 OR g.closed_at IS NULL)
-       ORDER BY g.closed_at IS NOT NULL, g.closed_at DESC, g.id LIMIT 100`,
-      f.run_id ?? null, f.open ? 1 : 0);
+       ORDER BY g.closed_at IS NOT NULL, g.closed_at DESC, g.id LIMIT ?3`,
+      f.run_id ?? null, f.open ? 1 : 0, f.open ? -1 : 100); // SQLite: a negative LIMIT is no limit
     const by = new Map<number, GateArtifact[]>();
     // One query for every listed gate; json_each keeps the id list a single bound parameter.
     for (const a of all<GateArtifact>(`SELECT * FROM gate_artifacts WHERE gate_id IN (SELECT value FROM json_each(?)) ORDER BY id`, JSON.stringify(gates.map((g) => g.id)))) {

@@ -34,6 +34,7 @@ Rules for this round:
 - (b) A new `blocking` finding is allowed only for a defect introduced by the changes since that review (a regression), or for an unmet instruction in the human notes.
 - (c) Report anything else you newly notice as `advisory`, even if it would have been `blocking` in the first round.
 - (d) A previous `advisory` finding stays `advisory`.
+- (e) A finding that asks only for a change to documentation (wording, accuracy or completeness of a doc, with no code change) is `advisory` in this round. This includes a previous `blocking` finding of that kind that is still unresolved: list it again as `advisory` and cite its number. It does not include an unmet instruction in the human notes.
 
 These rules override the severity definitions and rules in the Verdict section below. A defect that was already in the code before the changes since that review, including a false statement in the architecture doc or any problem that would have been `blocking` in the first round, is `advisory` when you first notice it in this round. The one exception is rule (b): an unmet instruction in the human notes is `blocking` even when the gap predates those changes.
 

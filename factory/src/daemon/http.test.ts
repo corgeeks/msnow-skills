@@ -165,6 +165,23 @@ test('GET /api/items/:id/brief is markdown; unknown item → 404 json', async (t
   assert.deepEqual([missing.status, missing.json.error.code], [404, 'not_found']);
 });
 
+test('a review failure gate cannot be approved for another round (D-154); reject still closes it, and other failure gates still approve', async (t) => {
+  const { call, store } = await setup(t);
+  const item = store.createItem({ title: 'g' });
+  const run = store.createRun({ item_id: item.id, template: 'change' });
+  const review = store.openGate({ run_id: run.id, node: 'review', kind: 'failure', question: '#1 g: review failed 3 times.' });
+  const no = await call('POST', `/api/gates/${review.id}/decision`, { decision: 'approve' });
+  assert.deepEqual([no.status, no.json.error.code], [400, 'bad_request']);
+  assert.match(no.json.error.message, /review budget is final/);
+  assert.equal(store.getGate(review.id).decision, null);
+  assert.equal((await call('POST', `/api/gates/${review.id}/decision`, { decision: 'reject', note: 'landed by hand' })).json.decision, 'reject');
+  // A cost gate on the review node and a build failure gate keep their approve.
+  const cost = store.openGate({ run_id: run.id, node: 'review', kind: 'failure', question: `Item #${item.id} has spent $2 (cap $2). Continue?` });
+  assert.equal((await call('POST', `/api/gates/${cost.id}/decision`, { decision: 'approve' })).json.decision, 'approve');
+  const build = store.openGate({ run_id: run.id, node: 'build', kind: 'failure', question: '#1 g: build failed 3 times. Retry?' });
+  assert.equal((await call('POST', `/api/gates/${build.id}/decision`, { decision: 'approve' })).json.decision, 'approve');
+});
+
 test('override is a 400 on a cost gate and on a plan gate', async (t) => {
   const { call, store } = await setup(t);
   const item = store.createItem({ title: 'g' });

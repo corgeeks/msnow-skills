@@ -16,6 +16,8 @@ function DecisionForm({ gate }: { gate: GateWithPr }) {
   const [error, setError] = useState<string>();
   const [confirmReject, setConfirmReject] = useState(false);
   const canOverride = gate.kind === 'failure' && !isCostGate(gate) && (gate.node === 'review' || gate.node === 'test');
+  // D-154: the review budget is final, so a review failure gate offers no retry.
+  const canApprove = !(gate.kind === 'failure' && !isCostGate(gate) && gate.node === 'review');
   const decide = async (decision: 'approve' | 'reject' | 'override') => {
     setPending(true);
     setError(undefined);
@@ -32,7 +34,7 @@ function DecisionForm({ gate }: { gate: GateWithPr }) {
     <div className="space-y-2">
       <Textarea aria-label={`Note for gate #${gate.id}`} placeholder="Note (optional)" value={note} disabled={pending} onChange={(e) => setNote(e.target.value)} />
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" disabled={pending} onClick={() => decide('approve')}>Approve</Button>
+        {canApprove && <Button size="sm" disabled={pending} onClick={() => decide('approve')}>Approve</Button>}
         {confirmReject ? (
           <>
             <Button size="sm" variant="destructive" disabled={pending} onClick={() => decide('reject')}>Confirm reject</Button>
@@ -47,7 +49,7 @@ function DecisionForm({ gate }: { gate: GateWithPr }) {
       <details className="text-muted-foreground">
         <summary className="cursor-pointer">or from the CLI</summary>
         <div className="mt-1 flex flex-col gap-1">
-          <code className="select-all bg-muted rounded px-2 py-1 font-mono">factory approve {gate.id}</code>
+          <code className="select-all bg-muted rounded px-2 py-1 font-mono">factory {canApprove ? 'approve' : 'override'} {gate.id}</code>
           <code className="select-all bg-muted rounded px-2 py-1 font-mono">factory reject {gate.id}</code>
         </div>
       </details>

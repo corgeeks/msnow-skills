@@ -12,6 +12,7 @@ import { createApiServer } from '../daemon/http.ts';
 import { createStore, type Store } from '../daemon/store.ts';
 import { createClient, latestSeq, type Client } from './client.ts';
 import { main } from './main.ts';
+import type { MainHealth } from '../shared/types.ts';
 
 let server: http.Server;
 let store: Store;
@@ -268,6 +269,98 @@ test('watch <id> ignores unrelated items and follows a child created after start
   assert.deepEqual(lines.map((l) => l.split(' ')[1]), [`#${child}`, `#${child}`]);
   assert.match(lines[0], /^\d\d:\d\d:\d\d #\d+ - - item\.created late draft$/);
   assert.match(lines[1], /item\.updated draft -> ready$/);
+});
+
+const states = () => [...stdout.matchAll(/\x1b\]7501;state=(\w+):app=factory\x1b\\/g)].map((m) => m[1]);
+test('watch --report-status writes herdr state on a terminal, once per change', async () => {
+  const parent = await add('--title', 'HP');
+  const child = await add('--title', 'HC', '--parent', String(parent));
+  const tty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+  Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+  try {
+    const base = connects;
+    const p = run('watch', String(parent), '--report-status');
+    await connected(base);
+    const r = store.createRun({ item_id: child, template: 't' });
+    const g = store.openGate({ run_id: r.id, node: 'n', kind: 'plan', question: 'ok?' });
+    await until(() => states().includes('blocked'));
+    store.decideGate(g.id, 'approve');
+    await until(() => states().includes('working'));
+    sigint();
+    assert.equal(await p, 0, stderr);
+    assert.deepEqual(states(), ['idle', 'blocked', 'working']);
+  } finally {
+    Object.defineProperty(process.stdout, 'isTTY', tty ?? { value: undefined, configurable: true });
+  }
+});
+
+test('watch --report-status writes no herdr bytes to a pipe', async () => {
+  const parent = await add('--title', 'HPP');
+  const child = await add('--title', 'HPC', '--parent', String(parent));
+  const base = connects;
+  const p = run('watch', String(parent), '--report-status');
+  await connected(base);
+  const r = store.createRun({ item_id: child, template: 't' });
+  store.openGate({ run_id: r.id, node: 'n', kind: 'plan', question: 'ok?' });
+  await until(() => /gate\.opened/.test(stdout));
+  sigint();
+  assert.equal(await p, 0, stderr);
+  assert.equal(stdout.includes('\x1b]7501'), false);
+});
+
+test('watch --report-status sees a watched open gate past the 100 open gates of other items', async () => {
+  const parent = await add('--title', 'HCP');
+  const child = await add('--title', 'HCC', '--parent', String(parent));
+  const other = await add('--title', 'HCO');
+  const o = store.createRun({ item_id: other, template: 't' });
+  const unrelated = Array.from({ length: 100 }, (_, i) => store.openGate({ run_id: o.id, node: 'n', kind: 'plan', question: `u${i}` }));
+  const r = store.createRun({ item_id: child, template: 't' });
+  const g = store.openGate({ run_id: r.id, node: 'n', kind: 'plan', question: 'ok?' });
+  const tty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+  Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+  try {
+    const p = run('watch', String(parent), '--report-status');
+    await until(() => states().includes('blocked'));
+    sigint();
+    assert.equal(await p, 0, stderr);
+    assert.deepEqual(states(), ['blocked']);
+  } finally {
+    for (const u of [...unrelated, g]) store.decideGate(u.id, 'approve');
+    Object.defineProperty(process.stdout, 'isTTY', tty ?? { value: undefined, configurable: true });
+  }
+});
+
+test('watch <id> --report-status keeps a red main while health reports none, and clears on main.green even then', async () => {
+  const parent = await add('--title', 'HMP');
+  let main: MainHealth | undefined;
+  // a second daemon view over the same store: its health answers main as the test sets it
+  const px = createApiServer({ store, bus, uiDir: os.tmpdir(), root: os.tmpdir(), artifactsDir: os.tmpdir(), mainHealth: () => main });
+  await new Promise<void>((r) => px.listen(0, '127.0.0.1', r));
+  const pp = String((px.address() as AddressInfo).port);
+  const tty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+  Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
+  try {
+    const p = cli(['watch', String(parent), '--report-status', '--port', pp]);
+    await until(() => states().includes('idle'));
+    main = { sha: 'r', status: 'red', checked_at: '' };
+    store.recordEvent('main.red', { sha: 'r' });
+    await until(() => states().includes('error'));
+    main = undefined; // a restarted daemon answers `main: null` until its first check
+    store.createItem({ title: 'HMC1', parent_id: parent });
+    await until(() => stdout.includes('HMC1'));
+    store.createItem({ title: 'HMC2', parent_id: parent }); // handled after HMC1's refresh, so its line means HMC1 was refreshed
+    await until(() => stdout.includes('HMC2'));
+    assert.deepEqual(states(), ['idle', 'error']);
+    store.recordEvent('main.green', { sha: 'g' }); // health still answers `main: null`: the persisted transition decides
+    await until(() => states().length === 3);
+    sigint();
+    assert.equal(await p, 0, stderr);
+    assert.deepEqual(states(), ['idle', 'error', 'idle']);
+  } finally {
+    px.closeAllConnections();
+    px.close();
+    Object.defineProperty(process.stdout, 'isTTY', tty ?? { value: undefined, configurable: true });
+  }
 });
 
 test('watch resumes after a dropped connection without duplicate or missing seqs', async () => {
