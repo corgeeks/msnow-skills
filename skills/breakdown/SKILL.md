@@ -18,7 +18,7 @@ The prd skill ships the data model, scripts, and schema this skill builds on. It
 - State queries: `../prd/scripts/task-status.sh`, `../prd/scripts/get-task.sh`, `../prd/scripts/list-prds.sh`
 - Validation: `../prd/scripts/validate-prd.sh`
 
-If the prd skill is not installed alongside this one, tell the user to install it (`npx skills install corgeeks/msnow-skills` installs both) and otherwise operate directly on the YAML using `yq`/`jq`.
+If the prd skill is not installed alongside this one, tell the user to install it (`npx skills add corgeeks/msnow-skills` installs both) and otherwise operate directly on the YAML using `yq`/`jq`.
 
 See `reference/heuristics.md` in this skill for the detailed sizing signals and the exact `tasks.yaml` transformations.
 
