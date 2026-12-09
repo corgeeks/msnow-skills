@@ -6,7 +6,7 @@ import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
 import { git } from './git.ts';
 import { testedSha } from './template-change.ts';
-import { RouteError, checkProjects, learnOf, resolveRoutes } from './template-learn.ts';
+import { RouteError, challengeOf, checkProjects, learnOf, resolveRoutes } from './template-learn.ts';
 import { ConflictError, CycleError, NotFoundError, type Store } from './store.ts';
 import type { Bus } from './bus.ts';
 import { ITEM_STATUSES, PROJECT_KEY, TEMPLATES, TIERS, isCostGate, type FactoryEvent, type MainHealth } from '../shared/types.ts';
@@ -123,8 +123,9 @@ function checkReviewFinal(store: Store, gateId: number): void {
 function checkLearn(store: Store, gateId: number, note: string | undefined): void {
   const gate = store.getGate(gateId);
   if (gate.kind !== 'learn' || gate.closed_at !== null) return; // a closed gate is decideGate's 409
-  const { proposals } = learnOf(store.listNodeRuns(gate.run_id));
-  checkProjects(store, proposals, resolveRoutes(proposals, note ?? null));
+  const rows = store.listNodeRuns(gate.run_id);
+  const { proposals } = learnOf(rows);
+  checkProjects(store, proposals, resolveRoutes(proposals, note ?? null, challengeOf(rows)));
 }
 
 export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; root: string; artifactsDir: string; mainHealth?: () => MainHealth | undefined }): http.Server {

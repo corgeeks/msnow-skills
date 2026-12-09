@@ -174,6 +174,8 @@ test('validateReviewerMapping rejects an unmapped executor family', () => {
   validateReviewerMapping(config);
   config.roles.executor.light = 'acme/tiny';
   assert.throws(() => validateReviewerMapping(config), /roles\.reviewer has no entry for family "acme" \(executor acme\/tiny\)/);
+  config.roles.reviewer.acme = 'acme/big';
+  assert.throws(() => validateReviewerMapping(config), /roles\.reviewer\["acme"\] is acme\/big, of the same family/);
 });
 
 test('stop() does not wait for runs and silences the engine', async (t) => {

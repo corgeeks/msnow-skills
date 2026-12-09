@@ -22,6 +22,10 @@ export interface PlannerVars {
 export interface LearnerVars {
   item_id: number; title: string; question: string; architecture_doc: string | null; digest: string; artifacts_dir: string;
 }
+/** proposals: the parsed proposals as numbered JSON; digest: the same `renderLearnDigest` window the learner saw. */
+export interface ChallengerVars {
+  item_id: number; title: string; architecture_doc: string | null; digest: string; proposals: string;
+}
 export interface Finding { severity: 'blocking' | 'advisory'; text: string }
 export interface Verdict { verdict: 'approve' | 'changes'; findings: Finding[] }
 export const NO_VERDICT_FINDING: Finding = { severity: 'blocking', text: 'reviewer returned no parseable verdict' };
@@ -33,6 +37,7 @@ const EXECUTOR = load('executor');
 const REVIEWER = load('reviewer');
 const PLANNER = load('planner');
 const LEARNER = load('learner');
+const CHALLENGER = load('challenger');
 
 type Vars = Record<string, string | number | boolean>;
 
@@ -57,6 +62,7 @@ export function render(tpl: string, vars: Vars): string {
 export const buildExecutorPrompt = (v: ExecutorVars): string => render(EXECUTOR, { ...v, architecture_doc: v.architecture_doc ?? '' });
 export const buildPlannerPrompt = (v: PlannerVars): string => render(PLANNER, { ...v, architecture_doc: v.architecture_doc ?? '' });
 export const buildLearnerPrompt = (v: LearnerVars): string => render(LEARNER, { ...v, architecture_doc: v.architecture_doc ?? '' });
+export const buildChallengerPrompt = (v: ChallengerVars): string => render(CHALLENGER, { ...v, architecture_doc: v.architecture_doc ?? '' });
 export const buildReviewerPrompt = (v: ReviewerVars): string => render(REVIEWER, { ...v, architecture_doc: v.architecture_doc ?? '' });
 
 export function parseVerdict(finalText: string): Verdict {

@@ -27,7 +27,9 @@ export type EngineDeps = Omit<ChangeContext, 'runId' | 'stopped'> & {
 export function validateReviewerMapping(config: Config): void {
   for (const model of Object.values(config.roles.executor)) {
     const f = model.split('/')[0];
-    if (!config.roles.reviewer[f]) throw new Error(`config error: roles.reviewer has no entry for family "${f}" (executor ${model})`);
+    const reviewer = config.roles.reviewer[f];
+    if (!reviewer) throw new Error(`config error: roles.reviewer has no entry for family "${f}" (executor ${model})`);
+    if (reviewer.split('/')[0] === f) throw new Error(`config error: roles.reviewer["${f}"] is ${reviewer}, of the same family as executor ${model}`);
   }
 }
 

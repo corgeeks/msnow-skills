@@ -203,9 +203,15 @@ test('learn gate: an unresolved ask, a bad number, committed without targets and
   const run = store.createRun({ item_id: item.id, template: 'learn' });
   const p = (o: object) => ({ title: 't', kind: 'process', audience: 'team', targets: ['docs/a.md'], change: 'c', evidence: [{ kind: 'run', ref: '1' }], confidence: 'high', unknowns: [], ...o });
   const node = store.createNodeRun({ run_id: run.id, node: 'propose' });
-  store.updateNodeRun(node.id, { output: JSON.stringify({ summary: 's', proposals: [p({}), p({ confidence: 'low' }), p({ targets: [] })] }) });
+  store.updateNodeRun(node.id, { output: JSON.stringify({ summary: 's', proposals: [p({}), p({}), p({ targets: [] })] }) });
   store.transitionNodeRun(node.id, 'pending', 'running');
   store.transitionNodeRun(node.id, 'running', 'completed');
+  // proposal 2 is high for the proposer and low for the challenger: the ask below exists only if approval reads the challenge
+  const v = (n: number, o: object = {}) => ({ n, verdict: 'support', reasons: [], missing_evidence: [], confidence: 'high', ...o });
+  const challenge = store.createNodeRun({ run_id: run.id, node: 'challenge' });
+  store.updateNodeRun(challenge.id, { output: JSON.stringify({ verdicts: [v(1), v(2, { confidence: 'low' }), v(3)] }) });
+  store.transitionNodeRun(challenge.id, 'pending', 'running');
+  store.transitionNodeRun(challenge.id, 'running', 'completed');
   const gate = store.openGate({ run_id: run.id, node: 'learn_gate', kind: 'learn', question: 'Apply learnings?' });
   const decide = (body: object) => call('POST', `/api/gates/${gate.id}/decision`, body);
   const ask = await decide({ decision: 'approve', note: 'route 2 skip' });
@@ -221,6 +227,24 @@ test('learn gate: an unresolved ask, a bad number, committed without targets and
   assert.equal(store.getGate(gate.id).decision, null);
   const ok = await decide({ decision: 'approve', note: 'fine\nROUTE 2 personal\nroute 3 skip' });
   assert.equal(ok.status, 200);
+  assert.equal(store.getGate(gate.id).decision, 'approve');
+});
+
+test('learn gate opened before the challenge existed: no challenge row, approve resolves routes from the proposer alone', async (t) => {
+  const { call, store } = await setup(t);
+  const item = store.createItem({ title: 'g', template: 'learn' });
+  const run = store.createRun({ item_id: item.id, template: 'learn' });
+  const p = (o: object) => ({ title: 't', kind: 'process', audience: 'team', targets: ['docs/a.md'], change: 'c', evidence: [{ kind: 'run', ref: '1' }], confidence: 'high', unknowns: [], ...o });
+  const node = store.createNodeRun({ run_id: run.id, node: 'propose' });
+  store.updateNodeRun(node.id, { output: JSON.stringify({ summary: 's', proposals: [p({}), p({ confidence: 'low' })] }) });
+  store.transitionNodeRun(node.id, 'pending', 'running');
+  store.transitionNodeRun(node.id, 'running', 'completed');
+  const gate = store.openGate({ run_id: run.id, node: 'learn_gate', kind: 'learn', question: 'Apply learnings?' });
+  const decide = (body: object) => call('POST', `/api/gates/${gate.id}/decision`, body);
+  const ask = await decide({ decision: 'approve' });
+  assert.deepEqual([ask.status, ask.json.error.code], [400, 'unresolved_route']);
+  assert.match(ask.json.error.message, /proposal 2:/);
+  assert.equal((await decide({ decision: 'approve', note: 'route 2 skip' })).status, 200);
   assert.equal(store.getGate(gate.id).decision, 'approve');
 });
 
