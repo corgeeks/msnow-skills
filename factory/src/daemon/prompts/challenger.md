@@ -32,7 +32,7 @@ Verdict:
 - `weaken`: partly right, overstated, or thinly evidenced; the human should look before approving.
 - `refute`: the evidence or the code contradicts the claim, or the change would do harm. A refuted proposal is skipped by default.
 
-Give at least one reason for every verdict. A `low` confidence puts the proposal to the human.
+Give at least one reason for every verdict. A `refute` skips the proposal by default whatever the confidence; on any other verdict a `low` confidence puts the proposal to the human.
 
 ## Output
 

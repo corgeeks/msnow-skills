@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, posix, win32 } from 'node:path';
 import { symlinked } from './artifacts.ts';
 import { git } from './git.ts';
@@ -8,17 +8,21 @@ import { buildChallengerPrompt, buildLearnerPrompt } from './prompts.ts';
 import { costGate, drive, errorMessage, latest, runKit, type StepInput } from './run-kit.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
 import { NotFoundError, type Store } from './store.ts';
-import { isCostGate, type Gate, type NodeRun, type Run } from '../shared/types.ts';
+import { PROJECT_KEY, isCostGate, type Gate, type NodeRun, type Run } from '../shared/types.ts';
 
-export const KINDS = ['process', 'prompt', 'convention', 'template', 'preference'] as const;
+export const KINDS = ['process', 'prompt', 'convention', 'template', 'preference', 'project'] as const;
 export const AUDIENCES = ['team', 'me'] as const;
 export const CONFIDENCES = ['low', 'medium', 'high'] as const;
 export const EVIDENCE_KINDS = ['run', 'item', 'gate', 'source'] as const;
 
 export interface Evidence { kind: (typeof EVIDENCE_KINDS)[number]; ref: string; quote?: string }
+/** D-132: a suggested project; created, with its unassigned `item_ids` assigned, only when the gate approves. */
+export interface ProjectProposal { key: string; name: string; description?: string; item_ids: number[] }
 export interface LearnProposal {
   title: string; kind: (typeof KINDS)[number]; audience: (typeof AUDIENCES)[number]; targets: string[]; change: string;
   evidence: Evidence[]; confidence: (typeof CONFIDENCES)[number]; unknowns: string[];
+  /** Exactly when `kind` is `project`. */
+  project?: ProjectProposal;
 }
 export interface Learn { summary: string; proposals: LearnProposal[] }
 /** Where a proposal goes by default (`routeOf`), and after the human's note (`resolveRoutes`). */
@@ -80,9 +84,11 @@ export function parseLearn(text: string): Learn {
     if (!nonEmpty(p.title)) bad(`${at}: title must be a non-empty string`);
     if (!nonEmpty(p.change)) bad(`${at}: change must be a non-empty string`);
     if (!oneOf(KINDS, p.kind)) bad(`${at}: unknown kind ${JSON.stringify(p.kind)}`);
-    if (!oneOf(AUDIENCES, p.audience)) bad(`${at}: unknown audience ${JSON.stringify(p.audience)}`);
+    const isProject = p.kind === 'project';
+    if (!isProject && !oneOf(AUDIENCES, p.audience)) bad(`${at}: unknown audience ${JSON.stringify(p.audience)}`);
     if (!oneOf(CONFIDENCES, p.confidence)) bad(`${at}: unknown confidence ${JSON.stringify(p.confidence)}`);
     if (!Array.isArray(p.unknowns) || !p.unknowns.every((u) => typeof u === 'string')) bad(`${at}: unknowns must be an array of strings`);
+    if (isProject && p.targets === undefined) p.targets = [];
     if (!Array.isArray(p.targets) || !p.targets.every((t) => typeof t === 'string')) bad(`${at}: targets must be an array of strings`);
     for (const t of p.targets as string[]) {
       const e = targetError(t);
@@ -99,12 +105,27 @@ export function parseLearn(text: string): Learn {
       if (e.kind === 'source' && !isHttp(ref)) bad(`${ev}: source ref must be an http(s) URL`);
       return { kind: e.kind as Evidence['kind'], ref, ...(e.quote !== undefined && { quote: e.quote as string }) };
     });
+    let project: ProjectProposal | undefined;
+    if (isProject) {
+      const pr = isObj(p.project) ? p.project : bad(`${at}: project must be an object`);
+      if (typeof pr.key !== 'string' || !PROJECT_KEY.test(pr.key)) bad(`${at}: project key must match ${PROJECT_KEY.source}`);
+      if (!nonEmpty(pr.name)) bad(`${at}: project name must be a non-empty string`);
+      if (pr.description !== undefined && typeof pr.description !== 'string') bad(`${at}: project description must be a string`);
+      if (!Array.isArray(pr.item_ids) || pr.item_ids.length === 0 || !pr.item_ids.every((n) => Number.isInteger(n) && n > 0)) bad(`${at}: project item_ids must be a non-empty array of item ids`);
+      project = {
+        key: pr.key as string, name: (pr.name as string).trim(), ...(pr.description !== undefined && { description: pr.description as string }),
+        item_ids: [...new Set(pr.item_ids as number[])],
+      };
+    } // a `project` field on another kind is ignored, as before D-132
     return {
-      title: (p.title as string).trim(), kind: p.kind as LearnProposal['kind'], audience: p.audience as LearnProposal['audience'],
+      title: (p.title as string).trim(), kind: p.kind as LearnProposal['kind'], audience: isProject ? 'team' : p.audience as LearnProposal['audience'],
       targets: [...new Set(p.targets as string[])], change: p.change as string, evidence,
       confidence: p.confidence as LearnProposal['confidence'], unknowns: p.unknowns as string[],
+      ...(project && { project }),
     };
   });
+  const keys = proposals.flatMap((p) => (p.project ? [p.project.key] : []));
+  if (new Set(keys).size < keys.length) bad('two proposals suggest the same project key');
   return { summary: o.summary as string, proposals };
 }
 
@@ -113,10 +134,11 @@ const LEVEL = { low: 0, medium: 1, high: 2 };
 export const effectiveConfidence = (p: LearnProposal, v?: ChallengeVerdict): ChallengeVerdict['confidence'] =>
   v && LEVEL[v.confidence] < LEVEL[p.confidence] ? v.confidence : p.confidence;
 
-/** Pure: the default route (D-130a, D-131): a `refute` skips; a low effective confidence asks; else the audience and targets decide. */
+/** Pure: the default route (D-130a, D-131): a `refute` skips first; otherwise a low effective confidence asks; else the audience and targets decide. */
 export function routeOf(p: LearnProposal, v?: ChallengeVerdict): Route {
   if (v?.verdict === 'refute') return 'skip';
   if (effectiveConfidence(p, v) === 'low') return 'ask';
+  if (p.project) return 'committed'; // D-132
   if (p.audience === 'me') return 'personal';
   return p.targets.length ? 'committed' : 'ask';
 }
@@ -147,7 +169,7 @@ export function parseChallenge(text: string, count: number): Challenge {
 
 /** A note that cannot approve a learn gate; `code` is the API error code. */
 export class RouteError extends Error {
-  readonly code: 'unresolved_route' | 'bad_request';
+  readonly code: 'unresolved_route' | 'project_exists' | 'bad_request';
   constructor(message: string, code: RouteError['code'] = 'bad_request') { super(message); this.code = code; }
 }
 
@@ -164,7 +186,9 @@ export function resolveRoutes(ps: LearnProposal[], note: string | null, ch: Chal
   const nums = (pred: (r: Route | Resolved, i: number) => boolean) => out.flatMap((r, i) => (pred(r, i) ? [i + 1] : []));
   const ask = nums((r) => r === 'ask');
   if (ask.length) throw new RouteError(`unresolved route for proposal ${ask.join(', ')}: add a note line \`route <n> committed|personal|skip\``, 'unresolved_route');
-  const bare = nums((r, i) => r === 'committed' && ps[i].targets.length === 0);
+  const personalProject = nums((r, i) => r === 'personal' && !!ps[i].project);
+  if (personalProject.length) throw new RouteError(`proposal ${personalProject.join(', ')} is a project: route it committed or skip`);
+  const bare = nums((r, i) => r === 'committed' && ps[i].targets.length === 0 && !ps[i].project);
   if (bare.length) throw new RouteError(`proposal ${bare.join(', ')} has no targets and cannot be committed`);
   return out as Resolved[];
 }
@@ -176,19 +200,24 @@ const evidenceLine = (e: Evidence, known: (kind: 'run' | 'item' | 'gate', id: nu
   return `- ${e.kind} ${e.ref}${missing ? ' (not found)' : ''}${e.quote ? `: "${oneLine(e.quote)}"` : ''}`;
 };
 
-const FOOTER = '---\n\nRoutes: `committed` creates a ready `change` child that applies the change to its targets; `personal` appends it to '
-  + `\`${PERSONAL_FILE}\` (gitignored); \`ask\` must be resolved before you approve. A proposal the challenger refuted defaults to \`skip\`; a low confidence on either side defaults to \`ask\`. To set a route, add a note line per proposal: `
+const FOOTER = '---\n\nRoutes: `committed` creates a ready `change` child that applies the change to its targets (a `project` proposal instead creates the project and assigns the listed items that have no project yet); `personal` appends it to '
+  + `\`${PERSONAL_FILE}\` (gitignored); \`ask\` must be resolved before you approve. A proposal the challenger refuted defaults to \`skip\`; any other proposal with a low confidence on either side defaults to \`ask\`. To set a route, add a note line per proposal: `
   + '`route <n> committed|personal|skip` (case-insensitive); other note lines are free text. Reject writes nothing.';
 
-/** Pure: Markdown for the learn gate. `known` says whether a run/item/gate id exists; other refs are marked `(not found)`. `ch` holds one verdict per proposal. */
-export function learnMarkdown(l: Learn, ch: Challenge, known: (kind: 'run' | 'item' | 'gate', id: number) => boolean): string {
+const projectLines = (pr: ProjectProposal, titleOf: (id: number) => string | undefined) => [
+  `Project: \`${pr.key}\` ${oneLine(pr.name)}${pr.description ? `: ${oneLine(pr.description)}` : ''}`,
+  ['Items:', ...pr.item_ids.map((id) => { const t = titleOf(id); return `- #${id} ${t === undefined ? '(not found)' : oneLine(t)}`; })].join('\n'),
+].join('\n\n');
+
+/** Pure: Markdown for the learn gate. `known` says whether a run/item/gate id exists; other refs are marked `(not found)`. `ch` holds one verdict per proposal. `titleOf` gives an item's title (project proposals list their items). */
+export function learnMarkdown(l: Learn, ch: Challenge, known: (kind: 'run' | 'item' | 'gate', id: number) => boolean, titleOf: (id: number) => string | undefined = () => undefined): string {
   const indent = (s: string, w: number) => s.split('\n').map((x) => (x ? `${' '.repeat(w)}${x}` : x)).join('\n');
   return [l.summary, ...l.proposals.map((p, i) => {
     const v = ch.verdicts[i];
     const list = (xs: string[]) => (xs.length ? xs.map(oneLine).join('; ') : 'none');
     const body = [
       `Unknowns: ${p.unknowns.length ? p.unknowns.map(oneLine).join('; ') : 'none stated'}`,
-      `Targets: ${p.targets.length ? p.targets.map((t) => `\`${t}\``).join(', ') : 'none'}`,
+      p.project ? projectLines(p.project, titleOf) : `Targets: ${p.targets.length ? p.targets.map((t) => `\`${t}\``).join(', ') : 'none'}`,
       p.change,
       ['Evidence:', ...p.evidence.map((e) => evidenceLine(e, known))].join('\n'),
       [
@@ -331,6 +360,34 @@ export const knownIn = (store: Store) => (kind: 'run' | 'item' | 'gate', id: num
   }
 };
 
+const itemIn = (store: Store, id: number) => {
+  try { return store.getItem(id); } catch (e) { if (e instanceof NotFoundError) return undefined; throw e; }
+};
+const titleIn = (store: Store) => (id: number): string | undefined => itemIn(store, id)?.title;
+
+/** Before an approve closes the gate: a `committed` project proposal whose key already names a project is 400 `project_exists`. */
+export function checkProjects(store: Store, ps: LearnProposal[], routes: Resolved[]): void {
+  const have = new Set(store.listProjects().map((x) => x.key));
+  const dup = ps.flatMap((p, n) => (routes[n] === 'committed' && p.project && have.has(p.project.key) ? [p.project.key] : []));
+  if (dup.length) throw new RouteError(`project ${dup.join(', ')} already exists`, 'project_exists');
+}
+
+/** Creates the project and assigns each listed item that has no project yet, through `updateItem` (so `project_seq` follows D-63). Returns the retro note line; call inside the outcome transaction. */
+function applyProject(store: Store, pr: ProjectProposal): string {
+  // A key taken after the gate closed (the pre-check cannot see it): skip it, so the run still ends (D-132).
+  if (store.listProjects().some((x) => x.key === pr.key)) return `project ${pr.key}: skipped, the key already exists; nothing assigned`;
+  store.createProject({ key: pr.key, name: pr.name, description: pr.description });
+  const assigned: string[] = [];
+  const skipped: string[] = [];
+  for (const id of pr.item_ids) {
+    const i = itemIn(store, id);
+    if (!i) skipped.push(`#${id} (not found)`);
+    else if (i.project_key !== null) skipped.push(`#${id} (already in ${i.project_key})`);
+    else { store.updateItem(id, { project_key: pr.key }); assigned.push(`#${id}`); }
+  }
+  return `project ${pr.key}: assigned ${assigned.join(', ') || 'none'}${skipped.length ? `; skipped ${skipped.join(', ')}` : ''}`;
+}
+
 /** Drives one `learn` run: learner session → learn gate → personal learnings and `change` children on approve. Re-entrant: state lives in the store. */
 export async function runLearn(ctx: ChangeContext): Promise<void> {
   const { store, config, paths, worktrees: wt, runId } = ctx;
@@ -353,6 +410,10 @@ export async function runLearn(ctx: ChangeContext): Promise<void> {
         if (r.head_sha === null) store.updateRun(runId, { head_sha: pre });
         store.updateNodeRun(k.cur!.id, { model, output: JSON.stringify({ pre_sha: pre }) }); // a revived row records the model actually used
         let reverted = s.row ? k.contain(w, pre) : false;
+        if (!s.row && (s.iteration ?? 1) > 1) { // D-131: a regeneration must not show the superseded attempt's staged artifacts at the gate
+          k.unstage();
+          if (lstatSync(k.stagingDir, { throwIfNoEntry: false })) throw new Error(`could not clear the staging dir of the superseded proposals: ${k.stagingDir}`);
+        }
         const digest = renderLearnDigest(store, { limit: 30 });
         const prompt = buildLearnerPrompt({
           item_id: i.id, title: i.title,
@@ -400,7 +461,7 @@ export async function runLearn(ctx: ChangeContext): Promise<void> {
           store.openGate({
             run_id: runId, node: 'learn_gate', kind: 'learn',
             question: `Apply learnings for #${i.id} ${i.title} (${l.proposals.length} proposals)?`,
-            ...k.attach(learnMarkdown(l, c, knownIn(store))
+            ...k.attach(learnMarkdown(l, c, knownIn(store), titleIn(store))
               + (l.reverted ? '\n\nNote: the learner modified the worktree; its changes were reverted.' : '')
               + (c.reverted ? '\n\nNote: the challenger modified the worktree; its changes were reverted.' : ''), { markdown: true }),
           });
@@ -433,17 +494,19 @@ export async function runLearn(ctx: ChangeContext): Promise<void> {
         appendPersonal(paths.root, g.id, picked('personal'));
         k.halt(); // a stop before the outcome commits leaves the run paused behind its closed gate, so recovery relaunches it
         const committed = picked('committed');
+        const children = committed.filter(({ p }) => !p.project); // D-132: a project proposal creates no child item
         k.atomic(() => {
           if (lg?.status === 'running') k.end('completed');
-          if (committed.length) {
-            store.createItemsBatch(committed.map(({ n, p }) => ({
+          const notes = committed.flatMap(({ p }) => (p.project ? [applyProject(store, p.project)] : []));
+          if (children.length) {
+            store.createItemsBatch(children.map(({ n, p }) => ({
               ref: String(n), type: 'learning', title: `Learn: ${p.title}`, body: childBody(p, config.architectureDoc),
               tier: 'standard', template: 'change', status: 'ready',
             })), i.id);
           }
-          k.setItem('blocked', committed.length ? 'ready' : 'done');
+          k.setItem('blocked', children.length ? 'ready' : 'done');
           k.setRun('paused', 'completed');
-          k.writeRetro(1, []);
+          k.writeRetro(1, [], notes.join('\n'));
         });
         cleanup(r);
         return;

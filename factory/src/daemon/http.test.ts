@@ -203,9 +203,10 @@ test('learn gate: an unresolved ask, a bad number, committed without targets and
   const run = store.createRun({ item_id: item.id, template: 'learn' });
   const p = (o: object) => ({ title: 't', kind: 'process', audience: 'team', targets: ['docs/a.md'], change: 'c', evidence: [{ kind: 'run', ref: '1' }], confidence: 'high', unknowns: [], ...o });
   const node = store.createNodeRun({ run_id: run.id, node: 'propose' });
-  store.updateNodeRun(node.id, { output: JSON.stringify({ summary: 's', proposals: [p({}), p({ confidence: 'low' }), p({ targets: [] })] }) });
+  store.updateNodeRun(node.id, { output: JSON.stringify({ summary: 's', proposals: [p({}), p({}), p({ targets: [] })] }) });
   store.transitionNodeRun(node.id, 'pending', 'running');
   store.transitionNodeRun(node.id, 'running', 'completed');
+  // proposal 2 is high for the proposer and low for the challenger: the ask below exists only if approval reads the challenge
   const v = (n: number, o: object = {}) => ({ n, verdict: 'support', reasons: [], missing_evidence: [], confidence: 'high', ...o });
   const challenge = store.createNodeRun({ run_id: run.id, node: 'challenge' });
   store.updateNodeRun(challenge.id, { output: JSON.stringify({ verdicts: [v(1), v(2, { confidence: 'low' }), v(3)] }) });
@@ -245,6 +246,27 @@ test('learn gate opened before the challenge existed: no challenge row, approve 
   assert.match(ask.json.error.message, /proposal 2:/);
   assert.equal((await decide({ decision: 'approve', note: 'route 2 skip' })).status, 200);
   assert.equal(store.getGate(gate.id).decision, 'approve');
+});
+
+test('learn gate: approving a project whose key exists is 400 project_exists and the gate stays open', async (t) => {
+  const { call, store } = await setup(t);
+  const item = store.createItem({ title: 'g', template: 'learn' });
+  const run = store.createRun({ item_id: item.id, template: 'learn' });
+  const a = store.createItem({ title: 'a' });
+  const proposal = { title: 't', kind: 'project', audience: 'team', targets: [], change: 'c', evidence: [{ kind: 'item', ref: String(a.id) }], confidence: 'high', unknowns: [], project: { key: 'ABC', name: 'Alpha', item_ids: [a.id] } };
+  const node = store.createNodeRun({ run_id: run.id, node: 'propose' });
+  store.updateNodeRun(node.id, { output: JSON.stringify({ summary: 's', proposals: [proposal] }) });
+  store.transitionNodeRun(node.id, 'pending', 'running');
+  store.transitionNodeRun(node.id, 'running', 'completed');
+  store.createProject({ key: 'ABC', name: 'Existing' });
+  const gate = store.openGate({ run_id: run.id, node: 'learn_gate', kind: 'learn', question: 'Apply learnings?' });
+  const decide = (body: object) => call('POST', `/api/gates/${gate.id}/decision`, body);
+  const dup = await decide({ decision: 'approve' });
+  assert.deepEqual([dup.status, dup.json.error.code], [400, 'project_exists']);
+  assert.match(dup.json.error.message, /ABC/);
+  assert.equal(store.getGate(gate.id).decision, null);
+  assert.equal(store.getItem(a.id).project_key, null);
+  assert.equal((await decide({ decision: 'approve', note: 'route 1 skip' })).status, 200); // skipped: the key is not used
 });
 
 test('override is a 400 on a build-budget gate even when the branch is at the tested SHA', async (t) => {

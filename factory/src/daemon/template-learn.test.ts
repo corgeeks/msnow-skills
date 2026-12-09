@@ -72,6 +72,40 @@ test('parseLearn: rejects each rule', () => {
   assert.throws(() => parseLearn('nothing here'), /no parseable JSON/);
 });
 
+test('parseLearn ignores a project field on a non-project kind', () => {
+  const l = parseLearn(out([prop({ project: proj() })]));
+  assert.equal(l.proposals[0].project, undefined);
+});
+
+const proj = (o: object = {}) => ({ key: 'ABC', name: 'Alpha', item_ids: [3, 4, 5], ...o });
+const projectProp = (o: object = {}) => ({
+  title: 'Alpha project', kind: 'project', change: 'these share a scope', evidence: [{ kind: 'item', ref: '3' }], confidence: 'high', unknowns: [],
+  project: proj(), ...o,
+});
+
+test('parseLearn: project proposals', () => {
+  // audience is forced to team, targets default to none, item ids are deduplicated
+  const [p] = parseLearn(out([projectProp({ audience: 'me', project: proj({ name: ' Alpha ', description: 'd', item_ids: [3, 3, 4] }) })])).proposals;
+  assert.deepEqual([p.kind, p.audience, p.targets, p.project], ['project', 'team', [], { key: 'ABC', name: 'Alpha', description: 'd', item_ids: [3, 4] }]);
+  const rejects: [unknown[], RegExp][] = [
+    [[projectProp({ project: undefined })], /project must be an object/],
+    [[projectProp({ project: proj({ key: 'abc' }) })], /project key must match/],
+    [[projectProp({ project: proj({ key: 'A' }) })], /project key must match/],
+    [[projectProp({ project: proj({ key: 'ABCDEFGHIJK' }) })], /project key must match/],
+    [[projectProp({ project: proj({ key: '1AB' }) })], /project key must match/],
+    [[projectProp({ project: proj({ name: ' ' }) })], /project name must be a non-empty string/],
+    [[projectProp({ project: proj({ description: 1 }) })], /project description must be a string/],
+    [[projectProp({ project: proj({ item_ids: [] }) })], /item_ids must be a non-empty array/],
+    [[projectProp({ project: proj({ item_ids: undefined }) })], /item_ids must be a non-empty array/],
+    [[projectProp({ project: proj({ item_ids: ['3'] }) })], /item_ids must be a non-empty array/],
+    [[projectProp({ project: proj({ item_ids: [0] }) })], /item_ids must be a non-empty array/],
+    [[projectProp({ project: proj({ item_ids: [1.5] }) })], /item_ids must be a non-empty array/],
+    [[projectProp({ evidence: [] })], /evidence must be a non-empty array/],
+    [[projectProp(), projectProp({ title: 'again' })], /same project key/],
+  ];
+  for (const [ps, re] of rejects) assert.throws(() => parseLearn(out(ps)), re, JSON.stringify(ps));
+});
+
 // ── routes ──
 
 const P = (o: Partial<LearnProposal> = {}) => prop(o) as LearnProposal;
@@ -86,6 +120,20 @@ test('routeOf: low → ask; me → personal; team with targets → committed; el
     [{ confidence: 'medium', audience: 'team', targets: [] }, 'ask'],
   ];
   for (const [o, route] of rows) assert.equal(routeOf(P(o)), route, JSON.stringify(o));
+  const project = (confidence: string) => parseLearn(out([projectProp({ confidence })])).proposals[0];
+  assert.deepEqual([project('high'), project('medium'), project('low')].map((p) => routeOf(p)), ['committed', 'committed', 'ask']);
+});
+
+test('resolveRoutes: a project proposal commits without targets, may be skipped, never goes personal', () => {
+  const ps = parseLearn(out([projectProp({ confidence: 'low' })])).proposals;
+  assert.deepEqual(resolve(ps, 'route 1 committed'), ['committed']);
+  assert.deepEqual(resolve(ps, 'route 1 skip'), ['skip']);
+  assert.throws(() => resolve(ps, 'route 1 personal'), (e: Error & { code: string }) => e.code === 'bad_request' && /is a project/.test(e.message));
+  assert.throws(() => resolve(ps, null), (e: Error & { code: string }) => e.code === 'unresolved_route');
+  // D-131 before D-132: a refuted project is skipped by default, whatever its confidence
+  const high = parseLearn(out([projectProp({})])).proposals;
+  assert.deepEqual(resolveRoutes(high, null, support(high)), ['committed']);
+  assert.deepEqual(resolveRoutes(high, null, { verdicts: [verdict(1, { verdict: 'refute' })] }), ['skip']);
 });
 
 test('resolveRoutes: note lines override, case-insensitive, last wins, other lines are free text; errors', () => {
@@ -172,6 +220,14 @@ test('learnMarkdown: route, confidence, unknowns, targets, change, evidence, cha
   assert.match(md, /---\n\nRoutes: [\s\S]*`route <n> committed\|personal\|skip`/);
 });
 
+test('learnMarkdown: a project proposal shows its key, name and items with titles', () => {
+  const l = parseLearn(out([projectProp({ project: proj({ description: 'the a thing', item_ids: [3, 9] }) })]));
+  const md = learnMarkdown(l, support(l.proposals), () => true, (id) => (id === 3 ? 'Fix\nlogin' : undefined));
+  assert.match(md, /1\. \*\*Alpha project\*\* \(route: committed, confidence: high, kind: project, audience: team\)/);
+  assert.match(md, / {3}Project: `ABC` Alpha: the a thing\n\n {3}Items:\n {3}- #3 Fix login\n {3}- #9 \(not found\)\n/);
+  assert.doesNotMatch(md, /Targets:/);
+});
+
 test('childBody: without an architecture doc the decision goes to a new ADR', () => {
   assert.match(childBody(P({ title: 'Use Foo: always!' }), null), /record the decision in a new `docs\/adr\/NNNN-use-foo-always\.md` \(NNNN: the next free number\)/);
 });
@@ -252,10 +308,31 @@ test('renderLearnDigest: the last `limit` terminal runs, newest first, with retr
   const b = terminalRun(store, 'newest', 'keep tests small');
   store.createRun({ item_id: b.item.id, template: 'change' }); // pending: not terminal
   const d = renderLearnDigest(store, { limit: 2 });
-  assert.doesNotMatch(d, /oldest/);
+  assert.doesNotMatch(d.split('### Open items')[0], /oldest/);
   assert.ok(d.indexOf('newest') < d.indexOf('middle'));
   assert.match(d, new RegExp(`### run ${b.run.id}: item #${b.item.id} newest\n- template: change, tier: light, attempt: 1, status: failed\n- retro: rework 2, cost \\$1\\.50, duration 61s\n- failure: test #1: exit 1\n- finding: rename x\n- gate ${b.gate.id} \\(merge, node merge_gate\\): reject; note: keep tests small`));
-  assert.match(d, new RegExp(`gate ${a.gate.id} [^\n]*: x{500}… \\[truncated\\]$`));
+  assert.match(d, new RegExp(`gate ${a.gate.id} [^\n]*: x{500}… \\[truncated\\]\n`));
+});
+
+test('renderLearnDigest: lists projects with counts and open items without a project', (t) => {
+  const db = openDb(':memory:');
+  t.after(() => db.close());
+  const store = createStore(db, createBus());
+  assert.equal(renderLearnDigest(store, { limit: 5 }), '(no terminal runs yet)');
+  store.createProject({ key: 'ABC', name: 'Alpha', description: 'the a thing' });
+  store.createProject({ key: 'EMPTY', name: 'Empty' });
+  const epic = store.createItem({ title: 'epic', type: 'epic' });
+  const kid = store.createItem({ title: 'kid', parent_id: epic.id });
+  const inP = store.createItem({ title: 'in project', project_key: 'ABC' });
+  const closed = store.createItem({ title: 'closed' });
+  store.transitionItem(closed.id, 'draft', 'cancelled');
+  const d = renderLearnDigest(store, { limit: 5 });
+  assert.match(d, /### Existing projects\n- ABC: Alpha — the a thing \(1 items: [a-z]+ 1\)\n- EMPTY: Empty \(0 items\)\n\n### Open items without a project\n/);
+  assert.match(d, new RegExp(`- #${epic.id} \\[epic\\] epic\n- #${kid.id} \\[[a-z]+\\] kid \\(parent #${epic.id}\\)$`));
+  assert.doesNotMatch(d, new RegExp(`#${inP.id} |#${closed.id} `));
+  for (let n = 0; n < 205; n++) store.createItem({ title: `bulk ${n}` });
+  const last = store.listItems().at(-1)!;
+  assert.match(renderLearnDigest(store, { limit: 5 }), new RegExp(`- #${last.id} \\[[a-z]+\\] bulk 204$`));
 });
 
 // ── runLearn against a real store, worktree and fake-omp ──
@@ -373,6 +450,66 @@ test('reject writes nothing', async (t) => {
   assert.equal(f.store.getChildren(f.item.id).length, 0);
   assert.equal(existsSync(f.personal), false);
   assert.ok(!existsSync(f.wt.path));
+});
+
+// Ids: 1 earlier run's item, 2 the learn item; items 3-6 are made by `projectFixture`.
+const projectText = out([
+  projectProp({ project: proj({ item_ids: [3, 4, 5, 99] }) }),
+  projectProp({ title: 'Beta project', project: proj({ key: 'BETA', name: 'Beta', item_ids: [6, 3] }), evidence: [{ kind: 'item', ref: '6' }] }),
+]);
+
+function projectFixture(t: TestContext) {
+  const f = setup(t, projectText);
+  f.store.createProject({ key: 'OLD', name: 'Old' });
+  f.store.createItem({ title: 'three' });
+  f.store.createItem({ title: 'four', project_key: 'OLD' });
+  f.store.createItem({ title: 'five' });
+  f.store.createItem({ title: 'six' });
+  return f;
+}
+
+test('approve: a project proposal creates the project and assigns only unassigned items, with per-project seqs; no child item', async (t) => {
+  const f = projectFixture(t);
+  await f.run();
+  assert.match(f.gate().recommendation!, /Project: `ABC` Alpha\n\n {3}Items:\n {3}- #3 three\n {3}- #4 four\n {3}- #5 five\n {3}- #99 \(not found\)\n/);
+  f.decide('approve');
+  await f.run();
+  const at = (id: number) => { const i = f.store.getItem(id); return [i.project_key, i.project_seq]; };
+  assert.deepEqual([3, 4, 5, 6].map(at), [['ABC', 1], ['OLD', 1], ['ABC', 2], ['BETA', 1]]);
+  assert.deepEqual(f.store.listProjects().map((p) => [p.key, p.name, p.last_seq]), [['ABC', 'Alpha', 2], ['BETA', 'Beta', 1], ['OLD', 'Old', 1]]);
+  assert.equal(f.store.getChildren(f.item.id).length, 0);
+  assert.equal(f.store.getItem(f.item.id).status, 'done');
+  assert.equal(f.store.getRun(f.runId).status, 'completed');
+  assert.equal(f.store.getRetro(f.runId)!.notes, 'project ABC: assigned #3, #5; skipped #4 (already in OLD), #99 (not found)\nproject BETA: assigned #6; skipped #3 (already in ABC)');
+});
+
+test('approve: a key taken after the gate closed is skipped; the run still completes', async (t) => {
+  const f = projectFixture(t);
+  await f.run();
+  f.decide('approve', 'route 2 skip');
+  f.store.createProject({ key: 'ABC', name: 'Late' });
+  await f.run();
+  assert.equal(f.store.getRun(f.runId).status, 'completed');
+  assert.equal(f.store.getItem(f.item.id).status, 'done');
+  assert.equal(f.store.getItem(3).project_key, null);
+  assert.match(f.store.getRetro(f.runId)!.notes, /^project ABC: skipped, the key already exists/);
+});
+
+test('approve: a skipped project proposal creates nothing; reject creates nothing', async (t) => {
+  const f = projectFixture(t);
+  await f.run();
+  f.decide('approve', 'route 1 skip\nroute 2 skip');
+  await f.run();
+  assert.deepEqual(f.store.listProjects().map((p) => p.key), ['OLD']);
+  assert.equal(f.store.getItem(3).project_key, null);
+
+  const g = projectFixture(t);
+  await g.run();
+  g.decide('reject');
+  await g.run();
+  assert.deepEqual(g.store.listProjects().map((p) => p.key), ['OLD']);
+  assert.deepEqual([3, 5, 6].map((id) => g.store.getItem(id).project_key), [null, null, null]);
+  assert.equal(g.store.getRun(g.runId).status, 'cancelled');
 });
 
 test('a personal file git does not ignore fails the node; nothing is written', async (t) => {
@@ -542,7 +679,12 @@ test('pre-upgrade proposals with no learn gate are regenerated, then challenged 
   const f = setup(t);
   const lg = seedLegacy(f, 'openai-codex/gpt-6.2-sol'); // a recorded model that is not the current heavy executor
   interrupt(f, lg.id);
+  const staged = join(f.ctx.paths.artifactsDir, 'runs', String(f.runId)); // what the superseded learner left for the gate
+  mkdirSync(staged, { recursive: true });
+  appendFileSync(join(staged, 'old-proposal.md'), '# superseded\n');
   await f.run();
+  assert.deepEqual(f.gate().artifacts, []); // the new gate shows nothing of the superseded attempt
+  assert.equal(existsSync(join(staged, 'old-proposal.md')), false);
   const family = (m: string) => m.split('/')[0];
   assert.deepEqual(f.models, [config.roles.executor.heavy, config.roles.reviewer[family(config.roles.executor.heavy)]]);
   assert.notEqual(family(f.models[0]), family(f.models[1]));

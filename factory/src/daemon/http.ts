@@ -6,7 +6,7 @@ import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
 import { git } from './git.ts';
 import { testedSha } from './template-change.ts';
-import { RouteError, challengeOf, learnOf, resolveRoutes } from './template-learn.ts';
+import { RouteError, challengeOf, checkProjects, learnOf, resolveRoutes } from './template-learn.ts';
 import { ConflictError, CycleError, NotFoundError, type Store } from './store.ts';
 import type { Bus } from './bus.ts';
 import { ITEM_STATUSES, PROJECT_KEY, TEMPLATES, TIERS, isCostGate, type FactoryEvent, type MainHealth } from '../shared/types.ts';
@@ -124,7 +124,8 @@ function checkLearn(store: Store, gateId: number, note: string | undefined): voi
   const gate = store.getGate(gateId);
   if (gate.kind !== 'learn' || gate.closed_at !== null) return; // a closed gate is decideGate's 409
   const rows = store.listNodeRuns(gate.run_id);
-  resolveRoutes(learnOf(rows).proposals, note ?? null, challengeOf(rows));
+  const { proposals } = learnOf(rows);
+  checkProjects(store, proposals, resolveRoutes(proposals, note ?? null, challengeOf(rows)));
 }
 
 export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; root: string; artifactsDir: string; mainHealth?: () => MainHealth | undefined }): http.Server {
