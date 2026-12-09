@@ -180,7 +180,7 @@ Create `.factory/config.json` in the repository root. Every key is optional and 
   },
   "caps": { "sessionMinutes": 30, "sessionCostUsd": 5, "itemCostUsd": { "heavy": 8, "standard": 3, "light": 1 } },
   "loop": { "maxBuildAttempts": 3, "maxReviewRounds": 3, "maxParallel": 2 },
-  "git": { "stateCommitPrefix": "factory: state", "stateCommitDebounceSec": 60, "commitState": true },
+  "git": { "stateCommitPrefix": "factory: state", "stateCommitDebounceSec": 60, "commitState": false },
   "defaultTestCmd": "npm ci --no-audit --no-fund && npm test",
   "architectureDoc": "docs/architecture.md",
   "sessions": []

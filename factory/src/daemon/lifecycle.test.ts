@@ -107,7 +107,7 @@ test('personal mode refuses to start when origin/main tracks a snapshot this sta
 test('personal mode: milestone and shutdown flushes publish nothing and write no snapshot in .factory/main', async () => {
   const { root, origin } = makeRepos();
   mkdirSync(join(root, '.factory/live'), { recursive: true });
-  writeFileSync(join(root, '.factory/config.json'), JSON.stringify({ git: { commitState: false, stateCommitDebounceSec: 0.05 } }));
+  writeFileSync(join(root, '.factory/config.json'), JSON.stringify({ git: { stateCommitDebounceSec: 0.05 } }));
   const db = openDb(join(root, '.factory/live/factory.db'));
   const store = createStore(db, createBus());
   const item = store.createItem({ title: 'p' });
