@@ -175,7 +175,7 @@ export function runKit(ctx: ChangeContext) {
       end('completed');
     },
     /** D-129: runs the profiles matching `i` and `node` into the session: skill instructions, persona files and personal learnings as one block ahead of the prompt, extensions as `-e`. A missing append or extension file throws (fails the node, D-41); `.factory/learnings.local.md` is optional. */
-    async session(i: WorkItem, node: string, prompt: string, model: string, cwd: string) {
+    async session(i: WorkItem, node: string, prompt: string, model: string, cwd: string, o: { resume?: { file: string; costUsd: number } } = {}) {
       const r = resolveProfiles(config, { node, type: i.type, project_key: i.project_key });
       const abs = (p: string) => {
         if (p.trim() === '') throw new Error('session profile path is empty'); // resolve('') is the repo root, which omp would treat as extension discovery
@@ -222,16 +222,27 @@ export function runKit(ctx: ChangeContext) {
       // Recorded on the node row (the activity line below is transient SSE).
       store.updateNodeRun(cur!.id, { profiles: JSON.stringify(names) });
       if (names.length) bus.publishActivity({ run_id: runId, node, text: `profiles: ${names.join(', ')}`, at: now() });
-      const o = await ctx.runSession(text ? `${PROFILE_OPEN}${text}${PROFILE_CLOSE}${prompt}` : prompt, {
-        cwd, model, sessionDir: paths.sessionsDir, extensions,
-        timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
-        onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
-      });
-      // Persisted before any fallible post-session work: reported spend must survive a later throw or stop.
-      store.updateNodeRun(cur!.id, { cost_usd: cur!.cost_usd + o.costUsd, session_file: o.sessionFile });
-      store.updateRun(runId, { cost_usd: store.listNodeRuns(runId).reduce((s, n) => s + n.cost_usd, 0) });
-      halt();
-      return o;
+      const launch = async (resume?: { file: string; costUsd: number }) => {
+        const out = await ctx.runSession(text ? `${PROFILE_OPEN}${text}${PROFILE_CLOSE}${prompt}` : prompt, {
+          cwd, model, sessionDir: paths.sessionsDir, extensions, ...(resume !== undefined && { resume }),
+          timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
+          onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
+        });
+        // Persisted before any fallible post-session work: reported spend must survive a later throw or stop.
+        const spent = { cost_usd: cur!.cost_usd + out.costUsd, session_file: out.sessionFile ?? cur!.session_file };
+        store.updateNodeRun(cur!.id, spent);
+        cur = { ...cur!, ...spent }; // a second launch adds to the first one's spend
+        store.updateRun(runId, { cost_usd: store.listNodeRuns(runId).reduce((s, n) => s + n.cost_usd, 0) });
+        halt();
+        return out;
+      };
+      const first = await launch(o.resume);
+      // D-160: a session that could not be continued (file gone, format changed) must not cost a build attempt: start a fresh one once.
+      if (o.resume !== undefined && (first.status === 'error' || first.status === 'crashed')) {
+        bus.publishActivity({ run_id: runId, node, text: `resume failed (${first.status}); starting a fresh session`, at: now() });
+        return launch();
+      }
+      return first;
     },
     /** Read-only session containment: if the tree is dirty or HEAD moved off `pre`, reset to it and clean. True if it reverted. */
     contain(w: string, pre: string): boolean {

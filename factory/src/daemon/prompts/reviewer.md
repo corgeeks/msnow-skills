@@ -21,6 +21,12 @@ Spec file: `{{spec_path}}`
 ## Previous review round
 
 {{previous_findings}}
+{{#executor_answers}}
+
+## The executor's answers to those findings
+
+{{executor_answers}}
+{{/executor_answers}}
 
 ## Changes since that review
 
@@ -30,11 +36,12 @@ Spec file: `{{spec_path}}`
 
 Rules for this round:
 
-- (a) Check each previous `blocking` finding against the current code and the human notes. If one is unresolved, raise it again as `blocking` and cite its number.
+- (a) Check each previous `blocking` finding against the current code and the human notes. If one is unresolved, raise it again as `blocking`, cite its number and set the finding's `previous` field to that number.
 - (b) A new `blocking` finding is allowed only for a defect introduced by the changes since that review (a regression), or for an unmet instruction in the human notes.
 - (c) Report anything else you newly notice as `advisory`, even if it would have been `blocking` in the first round.
 - (d) A previous `advisory` finding stays `advisory`.
 - (e) A finding that asks only for a change to documentation (wording, accuracy or completeness of a doc, with no code change) is `advisory` in this round. This includes a previous `blocking` finding of that kind that is still unresolved: list it again as `advisory` and cite its number. It does not include an unmet instruction in the human notes.
+- (f) Where the executor declined a previous finding, read its reason first. If the reason holds (the finding asked for work beyond the item's **Do** / **Done when**, is obsolete, or was wrong), drop the finding or list it as `advisory`. Raise it again as `blocking` only if you can rebut the reason from the item's requirements, and put the rebuttal in the finding's text. A declined finding raised again without a rebuttal is not a valid finding. When every remaining `blocking` finding is one the executor declined, the run stops and the human decides between the two positions.
 
 These rules override the severity definitions and rules in the Verdict section below. A defect that was already in the code before the changes since that review, including a false statement in the architecture doc or any problem that would have been `blocking` in the first round, is `advisory` when you first notice it in this round. The one exception is rule (b): an unmet instruction in the human notes is `blocking` even when the gap predates those changes.
 
@@ -68,10 +75,10 @@ Your verdict follows from this check.
 End your reply with exactly one fenced `json` block, and nothing after it:
 
 ```json
-{ "verdict": "approve" | "changes", "findings": [{ "severity": "blocking" | "advisory", "text": "..." }] }
+{ "verdict": "approve" | "changes", "findings": [{ "severity": "blocking" | "advisory", "text": "..."{{#previous_findings}}, "previous": 3{{/previous_findings}} }] }
 ```
 
-`findings` lists concrete, actionable problems and notes. Each has a severity{{#previous_findings}} (in this round, the "Rules for this round" above decide which findings may be `blocking`){{/previous_findings}}:
+`findings` lists concrete, actionable problems and notes.{{#previous_findings}} `previous` is optional: the number of the previous-round finding this one raises again; omit it on a new finding.{{/previous_findings}} Each has a severity{{#previous_findings}} (in this round, the "Rules for this round" above decide which findings may be `blocking`){{/previous_findings}}:
 
 - `blocking` means exactly one of: a Do item is not done; a Done when (or Acceptance Criteria) criterion is unmet; the diff breaks existing behaviour or tests; the diff adds a security or data-loss defect on a path real use reaches. Each blocking finding names the criterion or the broken behaviour.
 - `advisory`: everything else: robustness against inputs or environments the spec does not mention, error-message wording, style, follow-ups. Advisory findings go to the human at the merge gate and never trigger rework.

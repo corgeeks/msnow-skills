@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildExecutorPrompt, buildPlannerPrompt, buildReviewerPrompt, parseVerdict, render, NO_VERDICT_FINDING, type ExecutorVars } from './prompts.ts';
+import { buildExecutorPrompt, buildPlannerPrompt, buildReviewerPrompt, parseAnswers, parseVerdict, render, NO_VERDICT_FINDING, type ExecutorVars } from './prompts.ts';
 
 const exec: ExecutorVars = {
   item_id: 7, title: 'Do thing', body: 'item body', spec: 'SPEC TEXT', spec_path: 'docs/prd/x/specs/a.md',
@@ -61,7 +61,7 @@ test('executor rework: architecture-doc correction is not scope expansion', () =
 });
 
 test('reviewer render', () => {
-  const out = buildReviewerPrompt({ item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: '+added line', test_output: 'ok', human_notes: '', previous_findings: '', rework_diff: '', architecture_doc: 'docs/factory/architecture.md' });
+  const out = buildReviewerPrompt({ item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: '+added line', test_output: 'ok', human_notes: '', previous_findings: '', rework_diff: '', executor_answers: '', architecture_doc: 'docs/factory/architecture.md' });
   assert.ok(out.includes('+added line'));
   assert.ok(out.includes('Do not modify, create, or delete any files, and do not commit. Changes you make will be reverted and reported.'));
   assert.ok(out.includes('{ "verdict": "approve" | "changes", "findings": [{ "severity": "blocking" | "advisory", "text": "..." }] }'));
@@ -77,21 +77,21 @@ test('reviewer render', () => {
   assert.ok(out.includes('The diff itself makes a change that Out of scope forbids: that is `blocking`'));
   assert.ok(out.includes('the fix is to narrow or remove the offending change') && out.includes('A problem the diff did not cause'));
   assert.ok(out.includes('the diff exposes an unchanged helper on a real-use path') && out.includes('it exists with or without this diff'));
-  assert.ok(!buildReviewerPrompt({ item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'd', test_output: 'ok', human_notes: '', previous_findings: '', rework_diff: '', architecture_doc: null }).includes('that this diff makes false'));
+  assert.ok(!buildReviewerPrompt({ item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'd', test_output: 'ok', human_notes: '', previous_findings: '', rework_diff: '', executor_answers: '', architecture_doc: null }).includes('that this diff makes false'));
   assert.ok(out.includes('Flag changes that make docs/factory/architecture.md inaccurate.'));
   assert.ok(!/\{\{\w/.test(out));
 });
 
 test('reviewer later rounds: a doc-only finding is advisory (D-154); the first round has no such rule', () => {
   const v = { item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'd', test_output: 'ok', human_notes: '', architecture_doc: 'docs/a.md' };
-  const later = buildReviewerPrompt({ ...v, previous_findings: '1. [blocking] fix a', rework_diff: '+x' });
+  const later = buildReviewerPrompt({ ...v, previous_findings: '1. [blocking] fix a', rework_diff: '+x' , executor_answers: ''});
   assert.ok(later.includes('- (e) A finding that asks only for a change to documentation'));
   assert.ok(later.includes('list it again as `advisory` and cite its number'));
-  assert.ok(!buildReviewerPrompt({ ...v, previous_findings: '', rework_diff: '' }).includes('- (e) '));
+  assert.ok(!buildReviewerPrompt({ ...v, previous_findings: '', rework_diff: '' , executor_answers: ''}).includes('- (e) '));
 });
 
 test('architecture doc: configured path appears in all three prompts; null omits every reference', () => {
-  const rev = { item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'd', test_output: 'ok', human_notes: '', previous_findings: '', rework_diff: '' };
+  const rev = { item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'd', test_output: 'ok', human_notes: '', previous_findings: '', rework_diff: '' , executor_answers: ''};
   const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/tmp/art' };
   const withDoc = [buildExecutorPrompt({ ...exec, architecture_doc: 'notes/arch.md' }), buildReviewerPrompt({ ...rev, architecture_doc: 'notes/arch.md' }), buildPlannerPrompt({ ...plan, architecture_doc: 'notes/arch.md' })];
   for (const out of withDoc) assert.ok(out.includes('notes/arch.md') && !out.includes('docs/factory/architecture.md') && !/\{\{/.test(out));
@@ -133,4 +133,29 @@ test('parseVerdict severities', () => {
   // unknown severity or missing text is unparseable
   assert.deepEqual(changes([{ severity: 'nit', text: 'a' }]), bad);
   assert.deepEqual(changes([{ severity: 'blocking' }]), bad);
+});
+
+test('parseAnswers (D-160): the last json block; lenient about what it cannot read', () => {
+  const b = (j: string) => '```json\n' + j + '\n```';
+  assert.deepEqual(parseAnswers('done\n' + b('{"answers":[{"n":1,"status":"fixed","reason":" in a.ts "},{"n":2,"status":"declined","reason":"out of scope"}]}')),
+    [{ n: 1, status: 'fixed', reason: 'in a.ts' }, { n: 2, status: 'declined', reason: 'out of scope' }]);
+  // a decline without a reason is no decline; a repeated, non-positive or unknown-status entry is dropped; `fixed` needs no reason
+  assert.deepEqual(parseAnswers(b('{"answers":[{"n":1,"status":"declined"},{"n":2,"status":"declined","reason":" "},{"n":3,"status":"fixed"},{"n":3,"status":"declined","reason":"x"},{"n":0,"status":"fixed"},{"n":4,"status":"maybe"},"x",null]}')),
+    [{ n: 3, status: 'fixed', reason: '' }]);
+  for (const text of ['', 'no block', b('{"answers":"x"}'), b('{'), b('[]')]) assert.deepEqual(parseAnswers(text), []);
+});
+
+test('parseVerdict keeps a positive integer `previous` on a finding and drops anything else there', () => {
+  const b = (j: string) => '```json\n' + j + '\n```';
+  assert.deepEqual(parseVerdict(b('{"verdict":"changes","findings":[{"severity":"blocking","text":"a","previous":2},{"severity":"blocking","text":"b","previous":"2"},{"severity":"advisory","text":"c","previous":0}]}')).findings,
+    [{ severity: 'blocking', text: 'a', previous: 2 }, { severity: 'blocking', text: 'b' }, { severity: 'advisory', text: 'c' }]);
+});
+
+test('executor prompt (D-160): the self-review step is in every build; the answer block only in rework', () => {
+  const base: ExecutorVars = { item_id: 1, title: 't', body: 'b', spec: '', spec_path: '', prd_path: '', test_cmd: 'npm test', iteration: 1, failure_output: '', review_findings: '', human_notes: '', resume: false, architecture_doc: 'docs/a.md', artifacts_dir: '/a' };
+  const first = buildExecutorPrompt(base);
+  assert.match(first, /5\. \*\*Review your own diff\*\*[\s\S]*forbids;\n   - a statement in docs\/a\.md that the diff makes false[\s\S]*\n   For each new behaviour/);
+  assert.ok(!first.includes('"answers"'));
+  assert.match(buildExecutorPrompt({ ...base, architecture_doc: null }), /forbids;\n   For each new behaviour/);
+  assert.match(buildExecutorPrompt({ ...base, iteration: 2, review_findings: '1. fix a' }), /\n1\. fix a\n[\s\S]*\{ "answers": \[/);
 });

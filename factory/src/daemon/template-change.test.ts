@@ -9,7 +9,7 @@ import { createStore } from './store.ts';
 import { runSession, type SessionOptions } from './omp.ts';
 import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
-import { cutDiff, INTERRUPTED, nextStep, RESTART_HINT, REVERTED, REVIEW_FINAL, runChange, type ChangeContext } from './template-change.ts';
+import { cutDiff, disputed, INTERRUPTED, nextStep, RESTART_HINT, REVERTED, REVIEW_FINAL, runChange, type ChangeContext } from './template-change.ts';
 import { costGateSpend, PROFILE_CLOSE, PROFILE_OPEN, type StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { testText } from './retro.ts';
@@ -22,6 +22,8 @@ import type { Activity, Gate, NodeRun, Run } from '../shared/types.ts';
 // Two review rounds, not the default three: the loop tests script exactly two.
 const config = { ...structuredClone(DEFAULT_CONFIG), defaultTestCmd: 'true', loop: { ...DEFAULT_CONFIG.loop, maxReviewRounds: 2 } };
 /** Caps with only the standard (null-tier) item cap overridden. */
+/** The default budget of three review rounds (the shared `config` pins two). */
+const three = { ...config, loop: { ...config.loop, maxReviewRounds: 3 } };
 const capOf = (standard: number) => ({ ...config.caps, itemCostUsd: { ...config.caps.itemCostUsd, standard } });
 const baseRun = { id: 1, item_id: 1, status: 'running' } as Run;
 let seq = 0;
@@ -146,6 +148,24 @@ test('nextStep: an overridden failure gate goes to pr at the latest test\'s SHA'
   assert.throws(() => step([rows[0], noSha], [g]), /did not pass/);
 });
 
+test('nextStep (D-160): when every blocking finding raises again one the executor declined, the human decides; otherwise rework goes on', () => {
+  const build = (answers: object[]) => nr('build', 2, 'completed', JSON.stringify({ head_sha: 'x', answers }));
+  const review = (findings: object[]) => nr('review', 2, 'completed', JSON.stringify({ verdict: 'changes', findings }));
+  const r1 = nr('review', 1, 'completed', JSON.stringify({ verdict: 'changes', findings: [{ severity: 'blocking', text: 'a' }, { severity: 'blocking', text: 'b' }] }));
+  const rows = (b: NodeRun, r: NodeRun) => [...ok(1), r1, b, nr('test', 2, 'completed'), r];
+  const declined = build([{ n: 1, status: 'declined', reason: 'out of scope' }, { n: 2, status: 'fixed', reason: '' }]);
+  const again = { severity: 'blocking', text: 'a, because the Do line says so', previous: 1 };
+  assert.deepEqual(step(rows(declined, review([again, { severity: 'advisory', text: 'n' }])), [], { config: three }), { kind: 'open_failure_gate', node: 'review', count: 2, disputed: 1 });
+  // a blocker the executor did not decline (said fixed, or new, or unnumbered) is ordinary rework
+  for (const other of [{ severity: 'blocking', text: 'b still', previous: 2 }, { severity: 'blocking', text: 'regression' }]) {
+    assert.deepEqual(step(rows(declined, review([again, other])), [], { config: three }), { kind: 'build', iteration: 3 });
+  }
+  assert.deepEqual(step(rows(build([]), review([again])), [], { config: three }), { kind: 'build', iteration: 3 }); // nothing declined
+  assert.deepEqual(disputed(declined, review([again])).map((f) => f.previous), [1]);
+  // the review budget still comes first
+  assert.deepEqual(step(rows(declined, review([again])), [], { config }), { kind: 'open_failure_gate', node: 'review', count: 2 });
+});
+
 // ── runChange against a real store, worktree and fake-omp ──
 
 const fakeOmp = join(import.meta.dirname, '../../test/fakes/fake-omp.ts');
@@ -185,6 +205,7 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null } 
   const counts = { build: 0, review: 0 };
   const f = {
     ...repos, store, bus, item, wt, runId: run.id, calls, flushes, prompts, stop: false,
+    resumes: [] as (SessionOptions['resume'])[], // `--resume` of each build session launch, in order
     ctx: undefined as unknown as ChangeContext,
     rows: () => store.listNodeRuns(run.id),
     row: (node: string, iteration: number) => store.listNodeRuns(run.id).findLast((n) => n.node === node && n.iteration === iteration),
@@ -197,6 +218,7 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null } 
       const role = opts.model === config.roles.executor.standard ? 'build' : 'review';
       const n = ++counts[role];
       prompts.push({ role, n, prompt });
+      if (role === 'build') f.resumes.push(opts.resume);
       const vars = (o.script ?? defaultScript)({ role, n });
       return runSession(prompt, { ...opts, command: ['env', ...vars, process.execPath, fakeOmp], graceMs: { ready: 2000, exit: 500, abort: 500 } });
     },
@@ -984,4 +1006,68 @@ test('a multi-byte persona is cut on a character boundary and the prompt ends wi
   assert.ok(Buffer.byteLength(text) <= 64 * 1024);
   assert.match(text, /\[session profile text truncated at 64 KiB\]\n$/);
   assert.ok(!text.includes('\uFFFD'));
+});
+
+const changesOf = (...findings: object[]) => '```json\n' + JSON.stringify({ verdict: 'changes', findings }) + '\n```';
+
+test('D-160: rework numbers the findings, records the executor answers, shows them to the reviewer, and a still-blocked decline opens a final gate with both positions', async (t) => {
+  const answers = '```json\n{"answers":[{"n":1,"status":"declined","reason":"the item\\nexcludes x"},{"n":9,"status":"fixed","reason":"not asked"}]}\n```';
+  const f = setup(t, { script: (c) => {
+    if (c.role === 'review') return ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${c.n === 1 ? changesOf({ severity: 'advisory', text: 'harden x' }, { severity: 'blocking', text: 'do x' }) : changesOf({ severity: 'blocking', text: 'do x: the Do line asks for it', previous: 2 })}`];
+    return c.n === 2 ? [...defaultScript(c), `FAKE_OMP_TEXT=${answers.replace('"n":1', '"n":2')}`] : defaultScript(c);
+  } });
+  f.ctx.config = three;
+  await runChange(f.ctx);
+  const build2 = f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt;
+  assert.match(build2, /## Rework: reviewer findings[\s\S]*\n2\. do x\n/); // the reviewer's number, advisory 1 not sent
+  assert.match(build2, /"answers": \[\{ "n": 1, "status": "fixed" \| "declined"/);
+  assert.deepEqual(JSON.parse(f.row('build', 2)!.output!).answers, [{ n: 2, status: 'declined', reason: 'the item\nexcludes x' }]); // n 9 was not asked
+  const review2 = f.prompts.find((p) => p.role === 'review' && p.n === 2)!.prompt;
+  assert.ok(review2.includes("## The executor's answers to those findings\n\n2. declined: the item excludes x\n"));
+  assert.match(review2, /- \(f\) Where the executor declined a previous finding/);
+  assert.equal(f.prompts.filter((p) => p.role === 'build').length, 2); // no third build
+  const g = f.store.listGates({ run_id: f.runId })[0];
+  assert.equal(g.question, `#${f.item.id} thing: the executor declined 1 finding and the reviewer still blocks on it. ${REVIEW_FINAL}`);
+  assert.match(g.recommendation!, /\[blocking\] do x: the Do line asks for it\n\nexecutor declined:\n- previous #2: the item excludes x\n/);
+  assert.deepEqual([g.kind, g.node, f.store.getRun(f.runId).status], ['failure', 'review', 'paused']);
+  assert.ok(!f.prompts.find((p) => p.role === 'review' && p.n === 1)!.prompt.includes("executor's answers"));
+});
+
+test('D-160: rework resumes the session of the previous build; a first build, a model change or a lost file starts fresh', async (t) => {
+  let file = '';
+  const f = setup(t, { script: (c) => {
+    if (c.role === 'build') return defaultScript(c);
+    if (c.n === 1) { // build 1 ran in a session whose file still exists (set before build 2 is prepared)
+      file = join(f.dir, 'build1.jsonl');
+      writeFileSync(file, '');
+      f.store.updateNodeRun(f.row('build', 1)!.id, { session_file: file });
+    }
+    return ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${c.n < 3 ? changesOf({ severity: 'blocking', text: 'fix a' }) : approve}`]; // build 2's recorded file (the fake's /fake/session.jsonl) does not exist: build 3 starts fresh
+  } });
+  f.ctx.config = three;
+  await runChange(f.ctx);
+  const spent = f.row('build', 1)!.cost_usd;
+  assert.deepEqual(f.resumes, [undefined, { file, costUsd: JSON.parse(f.row('build', 1)!.output!).session_cost_usd }, undefined]);
+  assert.equal(f.resumes[1]!.costUsd, spent);
+  assert.equal(f.row('build', 2)!.cost_usd, 0); // the fake reports the same session total again: nothing new was spent
+  assert.equal(JSON.parse(f.row('build', 2)!.output!).resumed, true);
+  assert.equal(JSON.parse(f.row('build', 3)!.output!).resumed, undefined);
+});
+
+test('D-160: a resumed session that errors is replaced by one fresh session in the same build attempt', async (t) => {
+  const f = setup(t, { script: (c) => {
+    if (c.role === 'build') return c.n === 2 ? ['FAKE_OMP_SCENARIO=error'] : defaultScript(c); // launch 2 is the resumed one
+    if (c.n === 1) {
+      const file = join(f.dir, 'build1.jsonl');
+      writeFileSync(file, '');
+      f.store.updateNodeRun(f.row('build', 1)!.id, { session_file: file });
+    }
+    return ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${c.n === 1 ? changesOf({ severity: 'blocking', text: 'fix a' }) : approve}`];
+  } });
+  f.ctx.config = three;
+  await runChange(f.ctx);
+  assert.equal(f.resumes.length, 3);
+  assert.deepEqual([f.resumes[1] !== undefined, f.resumes[2]], [true, undefined]);
+  assert.deepEqual(f.rows().filter((n) => n.node === 'build').map((n) => [n.iteration, n.status]), [[1, 'completed'], [2, 'completed']]);
+  assert.equal(f.store.listGates({ run_id: f.runId })[0].kind, 'merge');
 });
