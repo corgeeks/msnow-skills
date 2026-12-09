@@ -16,8 +16,6 @@ export interface PolicyContext {
 export type Decision = { allow: true } | { allow: false; reason: string };
 
 const READ_ONLY = new Set<Role>(['review', 'plan', 'propose', 'challenge']);
-/** Roles whose prompt lets them write review material to the artifacts dir (D-112): the executor, planner and learner. */
-const ARTIFACT_WRITERS = new Set<Role>(['build', 'plan', 'propose']);
 
 class Unparseable extends Error {}
 class Denied extends Error {}
@@ -34,6 +32,8 @@ const R = {
   forge: (tool: string, role: Role) => `Refused: the \`${tool}\` tool. The daemon is the only one that talks to the forge (it pushes, opens and merges the PR); ${next(role)}.`,
   factory: `Refused: the \`factory\` CLI. The daemon tracks the item, the run and its status; finish the work and ${FINAL}.`,
   daemon: (port: number) => `Refused: a call to the factory daemon (port ${port}). The daemon tracks the run; finish the work and ${FINAL}.`,
+  daemonStdin: (name: string, port: number) =>
+    `Refused: \`${name}\` reading its options or URLs from stdin, which the policy cannot check for the factory daemon (port ${port}). Pass the URL as an argument or in a here-document.`,
   push: (role: Role) => `Refused: \`git push\`. The daemon pushes the branch and opens the PR after the session; ${next(role)}.`,
   worktree: 'Refused: `git worktree`. The daemon creates and removes worktrees; work in the current one.',
   pr: (role: Role) => `Refused: \`gh pr\`. The daemon opens, updates and merges the pull request; ${next(role)}.`,
@@ -42,8 +42,7 @@ const R = {
   unknownRead: (what: string) => `Refused: ${what} reads a path known only at run time, so the policy cannot rule out a credential file. Spell the path out literally.`,
   factoryDir: (what: string, p: string, art: string) => `Refused: ${what}: it writes ${p}, in or around .factory/ (the factory's state and config). Put review material in ${art}; the daemon owns the rest.`,
   unknownTarget: (what: string) => `Refused: ${what} writes to a path known only at run time, so the policy cannot check it. Spell the path out literally.`,
-  readOnlyWrite: (role: Role, what: string, art: string) =>
-    `Refused: ${what}. The ${role} session is read-only${ARTIFACT_WRITERS.has(role) ? ` (it may write only review material to ${art})` : ''}; ${FINAL} instead.`,
+  readOnlyWrite: (role: Role, what: string) => `Refused: ${what}. The ${role} session is read-only; ${FINAL} instead.`,
   readOnlyGit: (role: Role, sub: string) => `Refused: \`git ${sub}\`. The ${role} session does not commit or change the repository (changes are reverted); ${FINAL} instead.`,
   readOnlyDebug: (role: Role) => `Refused: the debugger. It runs programs the policy cannot check, and the ${role} session is read-only; read the code and run the tests through bash instead.`,
   unparseable: (why: string) => `Refused: a command the policy cannot parse (${why}). Rewrite it with literal command names and paths, without that construct.`,
@@ -56,9 +55,8 @@ type Cwd = string | null;
 
 const CREDENTIAL_HOME = ['.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker/config.json', '.config/gh', '.config/gcloud',
   '.netrc', '.npmrc', '.pypirc', '.git-credentials', '.omp/agent/agent.db'];
-const KEY = /^id_(rsa|dsa|ecdsa|ed25519)/;
-/** Names a glob is tried against to see whether it can match a credential file. */
-const CREDENTIAL_NAMES = ['.env', '.env.local', '.env.production', '.env.development', '.envrc', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'];
+/** Credential file names start with one of these: `.env*` and SSH keys. */
+const CREDENTIAL_PREFIXES = ['.env', 'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'];
 const GLOB = /[*?[]/;
 
 function within(p: string, dir: string): boolean {
@@ -69,6 +67,11 @@ function within(p: string, dir: string): boolean {
 const resolveIn = (x: string, cwd: Cwd): string | null => (isAbsolute(x) ? resolve(x) : cwd === null ? null : resolve(cwd, x));
 const parts = (p: string) => (p === sep ? [''] : p.split(sep));
 
+const cls = (body: string) => `[${body.replace(/^!/, '^').replace(/\\/g, '\\\\')}]`;
+function regex(src: string): RegExp {
+  try { return new RegExp(src); } catch { throw new Unparseable('a glob the policy cannot read'); }
+}
+
 /** A bash glob segment as a regex: `*`, `?` and `[…]` never match a leading dot. */
 function segRegex(seg: string): RegExp {
   let re = seg[0] === '.' ? '' : '(?!\\.)';
@@ -77,10 +80,23 @@ function segRegex(seg: string): RegExp {
     const e = c === '[' ? seg.indexOf(']', i + 2) : -1;
     if (c === '*') re += '.*';
     else if (c === '?') re += '.';
-    else if (e > 0) { re += `[${seg.slice(i + 1, e).replace(/^!/, '^').replace(/\\/g, '\\\\')}]`; i = e; }
+    else if (e > 0) { re += cls(seg.slice(i + 1, e)); i = e; }
     else re += c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
-  try { return new RegExp(`^${re}$`); } catch { throw new Unparseable('a glob the policy cannot read'); }
+  return regex(`^${re}$`);
+}
+
+/** Whether bash glob segment `seg` can match some name that starts with `prefix`. */
+function globCanStart(seg: string, prefix: string): boolean {
+  let i = 0;
+  for (let j = 0; j < seg.length && i < prefix.length; j++, i++) {
+    const c = seg[j], e = c === '[' ? seg.indexOf(']', j + 2) : -1;
+    if ((c === '*' || c === '?' || e > 0) && i === 0 && prefix[0] === '.') return false; // a wildcard never matches a leading dot
+    if (c === '*') return true; // it takes the rest of the prefix; what follows it matches the rest of the name
+    if (e > 0) { if (!regex(cls(seg.slice(j + 1, e))).test(prefix[i])) return false; j = e; }
+    else if (c !== '?' && c !== prefix[i]) return false;
+  }
+  return i === prefix.length;
 }
 
 const segMatch = (seg: string, name: string, glob: boolean) => (glob && GLOB.test(seg) ? segRegex(seg).test(name) : seg === name);
@@ -93,11 +109,9 @@ function overlaps(p: string, dir: string, glob: boolean, recursive: boolean): bo
 }
 
 function nameIsCredential(b: string, glob: boolean): boolean {
-  if (!glob || !GLOB.test(b)) return b.startsWith('.env') || KEY.test(b);
-  if (b.slice(0, b.search(GLOB)).startsWith('.env')) return true;
-  const re = segRegex(b);
+  if (!glob || !GLOB.test(b)) return CREDENTIAL_PREFIXES.some((n) => b.startsWith(n));
   // ponytail: a glob led by * or ? is not taken for a key name (`cat *`); keys in ~/.ssh are caught by their directory.
-  return CREDENTIAL_NAMES.some((n) => re.test(n) && (n.startsWith('.') || !/^[*?]/.test(b)));
+  return CREDENTIAL_PREFIXES.some((n) => (n.startsWith('.') || !/^[*?]/.test(b)) && globCanStart(b, n));
 }
 
 /** `p` is absolute; a glob when `glob`. */
@@ -136,10 +150,9 @@ interface Env { role: Role; ctx: PolicyContext; daemon: RegExp }
 
 /** Null when the write is allowed. `p` is absolute (a glob when `glob`), or null when only known at run time. */
 function writeRefusal(p: string | null, glob: boolean, recursive: boolean, what: string, { role, ctx }: Env): string | null {
-  const art = p !== null && within(p, ctx.artifactsDir);
-  if (READ_ONLY.has(role)) return art && ARTIFACT_WRITERS.has(role) ? null : R.readOnlyWrite(role, what, ctx.artifactsDir);
+  if (READ_ONLY.has(role)) return R.readOnlyWrite(role, what);
   if (p === null) return R.unknownTarget(what);
-  if (art) return null;
+  if (within(p, ctx.artifactsDir)) return null;
   // The worktree itself usually lives under <repo>/.factory/worktrees/; only its own .factory/ is protected there.
   if (overlaps(p, resolve(ctx.worktree, '.factory'), glob, recursive)
     || (overlaps(p, resolve(ctx.repoRoot, '.factory'), glob, recursive) && !within(p, ctx.worktree))) return R.factoryDir(what, p, ctx.artifactsDir);
@@ -165,10 +178,11 @@ const rest = (w: Word, from: number): Word => ({ ...w, text: w.text.slice(from),
 /** A list of commands and subshells with their operators; command substitutions hang off the words they appear in. */
 function parseShell(src: string, home: string): Item[] {
   let i = 0;
-  const pending: { delim: string; strip: boolean; expand: boolean }[] = [];
+  const pending: { delim: string; strip: boolean; expand: boolean; redirs: Redir[] }[] = [];
 
   const heredocs = () => {
     for (const h of pending.splice(0)) {
+      let body = '';
       for (;;) {
         if (i >= src.length) throw new Unparseable(`an unterminated here-document ${h.delim}`);
         let end = src.indexOf('\n', i);
@@ -177,7 +191,9 @@ function parseShell(src: string, home: string): Item[] {
         i = end + 1;
         if ((h.strip ? line.replace(/^\t+/, '') : line) === h.delim) break;
         if (h.expand && /\$\(|`/.test(line)) throw new Unparseable('a here-document with command substitution');
+        body += `${line}\n`;
       }
+      h.redirs.push({ mode: 'data', target: literal(body) }); // what the command reads on stdin: checked for the daemon's address
     }
   };
 
@@ -267,7 +283,7 @@ function parseShell(src: string, home: string): Item[] {
         const op = r[2];
         const target = word(close);
         if (!target) throw new Unparseable(`a ${op} without a target`);
-        if (op === '<<' || op === '<<-') { pending.push({ delim: target.text, strip: op === '<<-', expand: !target.quoted }); continue; }
+        if (op === '<<' || op === '<<-') { pending.push({ delim: target.text, strip: op === '<<-', expand: !target.quoted, redirs }); continue; }
         if ((op === '>&' || op === '<&') && /^(\d+|-)$/.test(target.text)) continue; // fd duplication
         redirs.push({ mode: op === '<<<' ? 'data' : op === '<' || op === '<&' ? 'read' : 'write', target });
         continue;
@@ -311,7 +327,10 @@ function parseShell(src: string, home: string): Item[] {
       if (c === '(') {
         if (src[i + 1] === '(') throw new Unparseable('arithmetic (( ))');
         if (open) throw new Unparseable('an unexpected (');
-        i++; items.push({ node: { kind: 'group', body: script(')') }, sep: ';' }); open = true; need = null; continue;
+        i++;
+        const body = script(')');
+        if (!body.length) throw new Unparseable('an empty subshell');
+        items.push({ node: { kind: 'group', body }, sep: ';' }); open = true; need = null; continue;
       }
       const n = simple(close);
       if (open && n.words.length) throw new Unparseable('a word after )'); // only redirects may follow a subshell
@@ -502,9 +521,14 @@ function writeTargets(name: string, args: Word[]): { w: Word; recursive: boolean
     const long = args.find((a) => a.text.startsWith('--target-directory='));
     const dest = long ? rest(long, 19) : t >= 0 ? args[t + 1] : ops.at(-1);
     if (!dest) return [];
-    const out = [{ w: dest, recursive: name === 'rsync' && args.some((a) => a.text.startsWith('--del')) }];
+    // A recursive copy brings a tree the policy cannot see: where it lands is checked with everything under it.
+    const tree = (name === 'cp' || name === 'rsync') && args.some((a) => /^-[^-]*[rRa]|^--(?:recursive|archive)$/.test(a.text));
+    const merge = tree && args.some((a) => /^-[^-]*T|^--no-target-directory$/.test(a.text)); // `cp -rT src dest`: src's contents into dest
+    const out = [{ w: dest, recursive: merge || (name === 'rsync' && args.some((a) => a.text.startsWith('--del'))) }];
     for (const s of ops.filter((o) => o !== dest)) {
-      out.push(...into(dest, s).map((w) => ({ w, recursive: false })));
+      // `rsync src/ dest`: the contents of src land in dest itself (as `cp -r src/. dest` does, through `into`)
+      const lands = name === 'rsync' && s.text.endsWith('/') ? [dest] : into(dest, s);
+      out.push(...lands.map((w) => ({ w, recursive: tree })));
       if (name === 'mv') out.push({ w: s, recursive: true }); // moving a directory moves everything under it
     }
     return out;
@@ -539,8 +563,9 @@ function outputTargets(name: string, args: Word[]): Word[] {
   return out.filter((w) => w.text !== '-');
 }
 
-function writeCheck(w: Word, what: string, cwds: Cwd[], env: Env, recursive: boolean): void {
-  if (!w.dynamic && DEVICES.test(w.text)) return;
+/** `stream`: the target is written as an output stream, so a device such as /dev/null is fine. */
+function writeCheck(w: Word, what: string, cwds: Cwd[], env: Env, recursive: boolean, stream: boolean): void {
+  if (stream && !w.dynamic && DEVICES.test(w.text)) return;
   for (const x of w.dynamic ? [null] : texts(w)) {
     for (const cwd of cwds) {
       const r = writeRefusal(x === null ? null : resolveIn(x, cwd), w.glob, recursive, what, env);
@@ -549,23 +574,24 @@ function writeCheck(w: Word, what: string, cwds: Cwd[], env: Env, recursive: boo
   }
 }
 
-/** Refuses `w` when it can name a credential file. `reader` names the command when it reads its operands: then a path known only at run time is refused too. */
+/** Refuses `w` when it can name a credential file. `reader` names the command when it reads its operands: then a path the policy cannot resolve is refused too. */
 function credentialCheck(w: Word, cwds: Cwd[], env: Env, reader: string | null): void {
   if (w.dynamic) {
-    for (const t of w.brace ? braces(w.tail) : [w.tail]) {
-      if (tailIsCredential(t, w.glob)) deny(R.credential(`…${t}`));
-      if (reader && !t.includes('/')) deny(R.unknownRead(reader));
-    }
+    for (const t of w.brace ? braces(w.tail) : [w.tail]) if (tailIsCredential(t, w.glob)) deny(R.credential(`…${t}`));
+    if (reader) deny(R.unknownRead(reader)); // a variable may hold any directory (`$D/hosts.yml`) or a `..`
     return;
   }
+  let unresolved = false;
   for (const x of texts(w)) {
     for (const s of new Set([x, x.slice(x.indexOf('=') + 1)].flatMap((y) => [y, y.replace(/^@/, '')]))) { // --file=PATH, curl's @PATH
       for (const cwd of cwds) {
         const p = resolveIn(s, cwd);
         if (p === null ? tailIsCredential(s, w.glob) : isCredential(p, env.ctx.home, w.glob)) deny(R.credential(s));
+        if (p === null) unresolved = true;
       }
     }
   }
+  if (unresolved && reader) deny(R.unknownRead(reader)); // relative to a directory the policy could not follow
 }
 
 /** Whether `w` names a factory entrypoint (`factory/src/cli/main.ts` or `…/daemon/main.ts`), resolved against the directory it runs in. */
@@ -573,6 +599,16 @@ function runsEntry(w: Word, cwds: Cwd[]): boolean {
   if (w.dynamic) return false;
   const x = w.text.slice(w.text.indexOf('=') + 1); // --import=PATH
   return cwds.some((c) => { const p = resolveIn(x, c); return p === null ? ENTRY_TAIL.test(x) : ENTRY.test(p); });
+}
+
+const NODE_PRELOAD = /^(?:-r|--require|--import|--loader|--experimental-loader)$/;
+
+/** Whether an interpreter runs a factory entrypoint. `node --check FILE` (first) only parses FILE, but its preloads still run. */
+function interpreterRuns(name: string, args: Word[], cwds: Cwd[]): boolean {
+  if ((name === 'node' || name === 'nodejs') && !args[0]?.dynamic && ['-c', '--check'].includes(args[0]?.text)) {
+    return args.some((a, k) => (NODE_PRELOAD.test(a.text.split('=')[0]) || NODE_PRELOAD.test(args[k - 1]?.text ?? '')) && runsEntry(a, cwds));
+  }
+  return args.some((a) => runsEntry(a, cwds));
 }
 
 function judgeGit(args: Word[], cwds: Cwd[], env: Env): void {
@@ -593,13 +629,13 @@ function judgeGit(args: Word[], cwds: Cwd[], env: Env): void {
   const outs = optValues(after, sub.text === 'format-patch' ? 'o' : '', ['--output', '--output-directory']);
   if (sub.text === 'format-patch' && !outs.length && !after.some((a) => a.text === '--stdout')) outs.push(literal('.'));
   if (READ_ONLY.has(role)) {
-    const read = sub.text === 'branch' ? after.every((a) => BRANCH_LIST.has(a.text))
+    const read = !outs.length && (sub.text === 'branch' ? after.every((a) => BRANCH_LIST.has(a.text))
       : sub.text === 'stash' ? ['list', 'show'].includes(after[0]?.text ?? '')
-      : GIT_READS.has(sub.text) && !outs.length;
+      : GIT_READS.has(sub.text));
     if (!read) deny(R.readOnlyGit(role, sub.text));
     return;
   }
-  for (const o of outs) writeCheck(o, `\`git ${sub.text}\` writing ${o.text || '?'}`, cwds, env, false);
+  for (const o of outs) writeCheck(o, `\`git ${sub.text}\` writing ${o.text || '?'}`, cwds, env, false, true);
 }
 
 const GH_API_SHORT: Record<string, string> = { X: '--method', f: '--raw-field', F: '--field', H: '--header', q: '--jq', t: '--template', p: '--preview' };
@@ -616,8 +652,8 @@ function judgeGh(args: Word[], role: Role): void {
   let method: string | null = null, body = false;
   for (let k = 1; k < args.length; k++) {
     const a = args[k], t = a.text;
+    if (a.dynamic && (a.lead || t.startsWith('-'))) throw new Unparseable('a gh api argument that is not a literal'); // `--$X` too
     if (t === '--') break;
-    if (a.dynamic && (a.lead || t.startsWith('-'))) throw new Unparseable('a gh api argument that is not a literal');
     let flag: string, v: Word | undefined;
     if (t.startsWith('--')) {
       const eq = t.indexOf('=');
@@ -640,8 +676,11 @@ function judgeGh(args: Word[], role: Role): void {
   if ((method ?? (body ? 'POST' : 'GET')) !== 'GET') deny(R.ghApi);
 }
 
-/** Judges one simple command run in any of `outer`; returns the directories it leaves the shell in when it succeeds. */
-function judgeArgv(words: Word[], outer: Cwd[], env: Env): Cwd[] {
+/**
+ * Judges one simple command run in any of `outer`; returns the directories it leaves the shell in when it succeeds.
+ * `stdinData`: the command's stdin is a here-document or here-string, whose text was checked with its arguments.
+ */
+function judgeArgv(words: Word[], outer: Cwd[], env: Env, stdinData = false): Cwd[] {
   let w = words, cwds = outer, inShell = true; // inShell: not yet inside a wrapper that runs a separate process
   let name: string;
   for (;;) {
@@ -671,16 +710,19 @@ function judgeArgv(words: Word[], outer: Cwd[], env: Env): Cwd[] {
     if (!to) return [env.ctx.home];
     return to.text === '-' ? [null] : chdir(to, cwds);
   }
-  if (name === 'factory' || runsEntry(w[0], cwds) || (INTERPRETERS.has(name) && args.some((a) => runsEntry(a, cwds)))) deny(R.factory);
+  if (name === 'factory' || runsEntry(w[0], cwds) || (INTERPRETERS.has(name) && interpreterRuns(name, args, cwds))) deny(R.factory);
+  // Options or URLs read from stdin can name the daemon; only a here-document or here-string is checked.
+  const config = name === 'curl' ? optValues(args, 'K', ['--config']) : name === 'wget' ? optValues(args, 'i', ['--input-file']) : [];
+  if (!stdinData && config.some((c) => c.dynamic || ['-', '/dev/stdin', '/dev/fd/0'].includes(c.text))) deny(R.daemonStdin(name, env.ctx.port));
   const reader = READERS.has(name) ? `\`${name}\`` : null;
   for (const a of w) credentialCheck(a, cwds, env, a === w[0] ? null : reader);
   if (name === 'git') { judgeGit(args, cwds, env); return outer; }
   if (name === 'gh') { judgeGh(args, env.role); return outer; }
   const targets = writeTargets(name, args);
-  if (targets && !targets.length && READ_ONLY.has(env.role)) deny(R.readOnlyWrite(env.role, `\`${name}\``, env.ctx.artifactsDir));
-  for (const { w: t, recursive } of [...(targets ?? []), ...outputTargets(name, args).map((t) => ({ w: t, recursive: false }))]) {
-    writeCheck(t, `\`${name}\` on ${t.text || '?'}`, cwds, env, recursive);
-  }
+  if (targets && !targets.length && READ_ONLY.has(env.role)) deny(R.readOnlyWrite(env.role, `\`${name}\``));
+  const stream = name === 'tee' || name === 'dd'; // they write data to their targets; other file utilities change the files themselves
+  for (const { w: t, recursive } of targets ?? []) writeCheck(t, `\`${name}\` on ${t.text || '?'}`, cwds, env, recursive, stream);
+  for (const t of outputTargets(name, args)) writeCheck(t, `\`${name}\` on ${t.text || '?'}`, cwds, env, false, true);
   return outer;
 }
 
@@ -691,9 +733,9 @@ function judgeCmd(n: Extract<Node, { kind: 'cmd' }>, cwds: Cwd[], env: Env): Cwd
   if (env.daemon.test(all.flatMap(texts).join(' '))) deny(R.daemon(env.ctx.port));
   for (const { mode, target: t } of n.redirs) {
     if (mode === 'read') credentialCheck(t, cwds, env, 'a `<` redirect');
-    if (mode === 'write') writeCheck(t, `a redirect to ${t.text || '?'}`, cwds, env, false);
+    if (mode === 'write') writeCheck(t, `a redirect to ${t.text || '?'}`, cwds, env, false, true);
   }
-  return judgeArgv(n.words, cwds, env);
+  return judgeArgv(n.words, cwds, env, n.redirs.some((r) => r.mode === 'data'));
 }
 
 /**
@@ -722,9 +764,20 @@ function judgeList(items: Item[], cwds: Cwd[], env: Env): Cwd[] {
   return cwds;
 }
 
+/** `! cmd` inverts its status, so a `||` after it runs where it succeeded (after a `cd`, in the new directory). */
+function negated(words: Word[]): boolean {
+  let neg = false;
+  for (const w of words) {
+    if (w.dynamic || w.quoted || !KEYWORDS.has(w.text)) break;
+    if (w.text === '!') neg = !neg;
+  }
+  return neg;
+}
+
 function judgeNode(n: Node, cwds: Cwd[], env: Env): { ok: Cwd[]; fail: Cwd[] } {
   if (n.kind === 'group') { judgeList(n.body, cwds, env); return { ok: cwds, fail: cwds }; }
-  return { ok: judgeCmd(n, cwds, env), fail: cwds };
+  const ok = judgeCmd(n, cwds, env);
+  return negated(n.words) ? { ok: cwds, fail: ok } : { ok, fail: cwds };
 }
 
 // ---------- tool calls ----------

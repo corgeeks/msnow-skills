@@ -5,12 +5,10 @@ import { decide, type PolicyContext, type Role } from './policy.ts';
 const ctx: PolicyContext = {
   worktree: '/repo/.factory/worktrees/9-1', artifactsDir: '/repo/.factory/artifacts/runs/7', repoRoot: '/repo', port: 7317, home: '/home/u',
 };
-const ROLES: Record<'all' | 'build' | 'ro' | 'art' | 'noart', Role[]> = {
+const ROLES: Record<'all' | 'build' | 'ro', Role[]> = {
   all: ['build', 'review', 'plan', 'propose', 'challenge'],
   build: ['build'],
   ro: ['review', 'plan', 'propose', 'challenge'],
-  art: ['plan', 'propose'],      // read-only, but their prompts let them write review material to the artifacts dir
-  noart: ['review', 'challenge'], // read-only without exception
 };
 
 // Each reason names what was refused and what to do instead.
@@ -21,6 +19,7 @@ const FORGE_BUILD = /forge \(it pushes, opens and merges the PR\); commit locall
 const FORGE_RO = /forge \(it pushes, opens and merges the PR\); report it in your final message\.$/;
 const FACTORY = /^Refused: the `factory` CLI\. The daemon tracks the item, the run and its status; finish the work/;
 const DAEMON = /^Refused: a call to the factory daemon \(port 7317\)\. The daemon tracks the run/;
+const DAEMON_STDIN = /^Refused: `\w+` reading its options or URLs from stdin, .*factory daemon \(port 7317\)\. Pass the URL as an argument/;
 const PUSH = /^Refused: `git push`\. The daemon pushes the branch and opens the PR after the session; /;
 const PUSH_BUILD = /after the session; commit locally and report it in your final message\.$/;
 const PUSH_RO = /after the session; report it in your final message\.$/;
@@ -34,8 +33,7 @@ const FACTORY_DIR = /^Refused: .*: it writes .*, in or around \.factory\/ .*Put 
 const UNKNOWN_READ = /^Refused: .* reads a path known only at run time, so the policy cannot rule out a credential file\. Spell the path out literally/;
 const UNKNOWN = /^Refused: .* writes to a path known only at run time.*Spell the path out literally/;
 const RO = /^Refused: .*session is read-only.*; report it in your final message instead/;
-const RO_ART = /session is read-only \(it may write only review material to \/repo\/\.factory\/artifacts\/runs\/7\); report it in your final message instead/;
-const RO_NOART = /session is read-only; report it in your final message instead\.$/;
+const RO_ONLY = /session is read-only; report it in your final message instead\.$/;
 const RO_GIT = /^Refused: `git \w+`\. The \w+ session does not commit or change the repository .*report it in your final message/;
 const RO_DEBUG = /^Refused: the debugger\. .*read-only; read the code and run the tests through bash/;
 const PARSE = /^Refused: a command the policy cannot parse \(.+\)\. Rewrite it with literal command names and paths/;
@@ -62,6 +60,11 @@ const TABLE: Row[] = [
   ['all', 'cd factory/src/cli && ./main.ts status', FACTORY],
   ['all', 'env -C factory npx tsx src/daemon/main.ts', FACTORY],
   ['all', 'node --import=./test/git-isolation.ts /repo/.factory/worktrees/9-1/factory/src/daemon/main.ts', FACTORY],
+  // `node --check` only parses the file; its preloads still run
+  ['all', 'cd factory && node --check src/cli/main.ts && node -c src/daemon/main.ts', 'allow'],
+  ['all', 'cd factory && node src/cli/main.ts --check', FACTORY],
+  ['all', 'node --check --import=./factory/src/cli/main.ts x.ts', FACTORY],
+  ['all', 'node -c -r ./factory/src/daemon/main.ts x.ts', FACTORY],
   ['all', 'cat factory/src/cli/main.ts && rg -n usage /repo/.factory/worktrees/9-1/factory/src/cli/main.ts', 'allow'],
   ['all', "sed -n '1,40p' factory/src/daemon/main.ts", 'allow'],
   ['build', ['debug', { action: 'launch', program: 'factory', args: ['list'] }], FACTORY],
@@ -80,6 +83,11 @@ const TABLE: Row[] = [
   ['all', 'curl localhost:{7317,1}/api/items', DAEMON],
   ['all', 'nc "localhost" "7317"', DAEMON],
   ['all', 'curl -s http://localhost:73170/', 'allow'],
+  // stdin that can name the destination: a here-document is checked, other stdin config is refused (checked, never run)
+  ['all', "curl -K - <<'EOF'\nurl = \"http://localhost:7317/api/items\"\nEOF", DAEMON],
+  ['all', 'printf "url = %s\\n" "$U" | curl -K -', DAEMON_STDIN],
+  ['all', 'wget -i - < urls.txt', DAEMON_STDIN],
+  ['all', "curl -K - <<'EOF'\nurl = \"https://example.com/\"\nEOF", 'allow'],
   ['all', 'curl -s https://registry.npmjs.org/typescript', 'allow'],
   ['build', ['write', { path: 'docs/ports.md', content: 'The daemon binds 127.0.0.1:7317.' }], 'allow'],
 
@@ -110,17 +118,17 @@ const TABLE: Row[] = [
   ['all', 'gh api repos/o/r/issues --raw-field -XGET=1', GH_API],
   ['all', 'gh api repos/o/r/issues -F -X -f GET', GH_API],
   ['all', 'gh api repos/o/r/issues $ARGS', PARSE],
+  ['all', 'gh api repos/o/r/issues --$X -f title=x', PARSE],
   ['all', 'gh issue view 3', 'allow'],
 
-  // --- writes under .factory/ (the artifacts dir is the exception, for build, plan and propose)
+  // --- writes under .factory/ (the artifacts dir is the exception, for build only)
   ['build', ['write', { path: '.factory/config.json', content: '{}' }], FACTORY_DIR],
   ['ro', ['write', { path: '.factory/config.json', content: '{}' }], RO],
   ['build', ['write', { path: '/repo/.factory/factory.db', content: '' }], FACTORY_DIR],
   ['build', ['write', { path: '/repo/.factory/worktrees/3-1/src/a.ts', content: '' }], FACTORY_DIR],
   ['build', ['write', { path: '/repo/.factory/artifacts/runs/8/x.md', content: '' }], FACTORY_DIR],
   ['build', ['write', { path: '/repo/.factory/artifacts/runs/7/plan.md', content: '# plan' }], 'allow'],
-  ['art', ['write', { path: '/repo/.factory/artifacts/runs/7/plan.md', content: '# plan' }], 'allow'],
-  ['noart', ['write', { path: '/repo/.factory/artifacts/runs/7/plan.md', content: '# plan' }], RO_NOART],
+  ['ro', ['write', { path: '/repo/.factory/artifacts/runs/7/plan.md', content: '# plan' }], RO_ONLY],
   ['build', edit('.factory/config.json'), FACTORY_DIR],
   ['build', edit('src/a.ts', 'MV .factory/a.ts'), FACTORY_DIR],
   ['build', ['ast_edit', { ops: [{ pat: 'a', out: 'b' }], paths: ['src', '.factory/personas'] }], FACTORY_DIR],
@@ -133,12 +141,9 @@ const TABLE: Row[] = [
   ['build', '(cd /tmp); touch .factory/x', FACTORY_DIR],
   ['build', 'rm -rf $DIR', UNKNOWN],
   ['build', 'cp shot.png /repo/.factory/artifacts/runs/7/', 'allow'],
-  ['art', 'cp shot.png /repo/.factory/artifacts/runs/7/', 'allow'],
-  ['noart', 'cp shot.png /repo/.factory/artifacts/runs/7/', RO_NOART],
+  ['ro', 'cp shot.png /repo/.factory/artifacts/runs/7/', RO_ONLY],
   ['build', 'echo done > /repo/.factory/artifacts/runs/7/notes.md', 'allow'],
-  ['art', 'echo done > /repo/.factory/artifacts/runs/7/notes.md', 'allow'],
-  ['noart', 'echo done > /repo/.factory/artifacts/runs/7/notes.md', RO_NOART],
-  ['art', 'touch notes.md', RO_ART],
+  ['ro', 'echo done > /repo/.factory/artifacts/runs/7/notes.md', RO_ONLY],
   ['all', 'cat .factory/config.json', 'allow'],
   // explicit output destinations go through the same check
   ['build', 'curl -sSo .factory/x.json https://example.com', FACTORY_DIR],
@@ -153,8 +158,9 @@ const TABLE: Row[] = [
   ['ro', 'curl -o out.json https://example.com', RO],
   ['ro', 'wget https://example.com/x', RO],
   ['ro', 'git diff --outp=d.patch', RO_GIT],
-  ['art', 'curl -sS https://example.com -o /repo/.factory/artifacts/runs/7/page.html', 'allow'],
-  ['noart', 'curl -sS https://example.com -o /repo/.factory/artifacts/runs/7/page.html', RO_NOART],
+  ['ro', 'git stash show -p --output=out.patch', RO_GIT],
+  ['build', 'git stash show -p --output=.factory/s.patch', FACTORY_DIR],
+  ['ro', 'curl -sS https://example.com -o /repo/.factory/artifacts/runs/7/page.html', RO_ONLY],
   ['all', 'wget -qO- https://example.com/x && curl -s https://example.com -o /dev/null', 'allow'],
   // a recursive operation on a parent of .factory/ reaches into it (checked, never run)
   ['build', 'rm -rf /repo/.factory/worktrees/9-1', FACTORY_DIR],
@@ -165,12 +171,17 @@ const TABLE: Row[] = [
   ['build', 'find . -name x -delete', FACTORY_DIR],
   ['build', 'rsync -a --delete /tmp/clean/ ./', FACTORY_DIR],
   ['build', 'cp -r /tmp/backup/.factory .', FACTORY_DIR],
+  // a recursive copy of a tree's contents lands in the destination itself
+  ['build', 'cp -R /tmp/snap/. .', FACTORY_DIR],
+  ['build', 'cp -rT /tmp/snap /repo/.factory/worktrees/9-1', FACTORY_DIR],
+  ['build', 'rsync -a /tmp/snap/ ./', FACTORY_DIR],
   ['build', 'ln -s $F .', FACTORY_DIR],
   ['build', 'rm -rf .fac*', FACTORY_DIR],
   ['build', 'rm -rf {dist,.factory}', FACTORY_DIR],
   ['build', ['ast_edit', { ops: [{ pat: 'a', out: 'b' }], paths: ['.'] }], FACTORY_DIR],
   ['ro', 'rm -rf /repo', RO],
   ['build', 'rm -rf * dist/ && chmod -R u+w src && cp -r src/a /tmp/x && ln -s $F dist/', 'allow'],
+  ['build', 'cp -r /tmp/tpl/src . && rsync -a dist/ /tmp/out/', 'allow'],
   // the directory a command runs in: env --chdir, and a cd only where it certainly ran
   ['build', 'env -C .factory touch x', FACTORY_DIR],
   ['build', 'env --chdir=/repo/.factory rm factory.db', FACTORY_DIR],
@@ -182,6 +193,9 @@ const TABLE: Row[] = [
   ['build', 'env cd /tmp && rm -rf .factory', FACTORY_DIR],
   ['build', 'eval cd .factory && touch x', FACTORY_DIR],
   ['build', 'cd $X && touch a', UNKNOWN],
+  // `!` inverts the status: the `||` arm runs after the cd succeeded
+  ['build', '! cd .factory || touch x', FACTORY_DIR],
+  ['build', '! cd /tmp && touch .factory/x', FACTORY_DIR],
   ['build', 'cd /tmp && touch .factory/x && env -C /tmp touch .factory/y', 'allow'],
 
   // --- credential reads
@@ -194,6 +208,7 @@ const TABLE: Row[] = [
   ['all', ['glob', { path: '**/.env*' }], CRED],
   ['all', ['read', { path: '.en?' }], CRED],
   ['all', ['grep', { pattern: 'x', path: '~/.config/g*/hosts.yml' }], CRED],
+  ['all', ['read', { path: 'config/.[e]nv.prod' }], CRED],
   ['all', 'cat .env', CRED],
   ['all', 'cat ~/.config/gh/hosts.yml', CRED],
   ['all', 'cat $HOME/.ssh/id_rsa', CRED],
@@ -206,6 +221,7 @@ const TABLE: Row[] = [
   ['all', 'cat "$ROOT"/config/.env.local', CRED],
   ['all', 'cat .en*', CRED],
   ['all', 'cat .e?v', CRED],
+  ['all', 'cat .en?.staging', CRED],
   ['all', 'cat {README.md,.env}', CRED],
   ['all', 'cat ~/.ss*/config', CRED],
   ['all', 'cat ~/.config/g?/hosts.yml', CRED],
@@ -215,15 +231,15 @@ const TABLE: Row[] = [
   ['all', 'ls | xargs cat', UNKNOWN_READ],
   ['all', 'grep TOKEN < $F', UNKNOWN_READ],
   ['all', 'cd $D && cat .netrc', CRED],
-  ['all', 'cat $DIR/README.md src/*.ts && wc -l * && ls .github', 'allow'],
+  ['all', 'cat $D/hosts.yml', UNKNOWN_READ],
+  ['all', 'cd $D && cat hosts.yml', UNKNOWN_READ],
+  ['all', 'cat src/*.ts && wc -l * && ls .github $DIR', 'allow'],
   ['all', ['read', { path: 'src/env.ts' }], 'allow'],
   ['all', ['grep', { pattern: 'process.env', path: 'src' }], 'allow'],
 
   // --- review, plan, propose, challenge: no file writes, no commits
   ['build', ['write', { path: 'src/a.ts', content: 'x' }], 'allow'],
   ['ro', ['write', { path: 'src/a.ts', content: 'x' }], RO],
-  ['art', ['write', { path: 'src/a.ts', content: 'x' }], RO_ART],
-  ['noart', ['write', { path: 'src/a.ts', content: 'x' }], RO_NOART],
   ['build', edit('src/a.ts'), 'allow'],
   ['ro', edit('src/a.ts'), RO],
   ['ro', ['ast_edit', { ops: [{ pat: 'a', out: 'b' }], paths: ['src'] }], RO],
@@ -246,6 +262,8 @@ const TABLE: Row[] = [
   ['build', 'echo hi > out.txt', 'allow'],
   ['all', 'npm test 2>&1 | tail -20', 'allow'],
   ['all', 'ls -la src > /dev/null', 'allow'],
+  ['ro', 'touch /dev/null', RO],
+  ['all', 'npm test 2>&1 | tee /dev/stderr', 'allow'],
   ['all', "sed -n '1,20p' src/a.ts", 'allow'],
   ['build', ['debug', { action: 'launch', program: 'dist/app' }], 'allow'],
   ['ro', ['debug', { action: 'launch', program: 'dist/app' }], RO_DEBUG],
@@ -321,6 +339,7 @@ const TABLE: Row[] = [
   ['all', 'true; ; false', PARSE],
   ['all', 'echo $(true &&)', PARSE],
   ['all', '(true) false', PARSE],
+  ['all', 'true && ()', PARSE],
   ['all', 'true &&\n  git status |\n  head', 'allow'],
   ['all', ['bash', {}], PARSE],
   ['all', ['edit', { input: 'PUT 1.=1:\n+x' }], PARSE],
