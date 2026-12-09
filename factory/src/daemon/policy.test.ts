@@ -47,6 +47,8 @@ const TABLE: Row[] = [
   // --- tools denied to every role
   ['all', ['ask', { questions: [{ question: 'which?' }] }], ASK],
   ['all', ['eval', { language: 'py', code: 'print(1)' }], EVAL],
+  ['build', ['eval', { language: 'py', code: 'print(1)' }], /change files with write or edit\.$/],
+  ['ro', ['eval', { language: 'py', code: 'print(1)' }], /read files with read, grep or find\.$/], // a read-only role is not told to write
   ['build', ['github', { op: 'pr_create' }], FORGE_BUILD],
   ['ro', ['github', { op: 'pr_create' }], FORGE_RO],
   ['all', ['gitlab', { op: 'mr_create' }], /^Refused: the `gitlab` tool\. The daemon is the only one that talks to the forge/],
@@ -62,6 +64,9 @@ const TABLE: Row[] = [
   ['all', 'node --import=./test/git-isolation.ts /repo/.factory/worktrees/9-1/factory/src/daemon/main.ts', FACTORY],
   // `node --check` only parses the file; its preloads still run
   ['all', 'cd factory && node --check src/cli/main.ts && node -c src/daemon/main.ts', 'allow'],
+  ['all', 'cd factory && node --no-warnings --check src/cli/main.ts', 'allow'],
+  ['all', 'cd factory && node --no-warnings --import ./src/cli/main.ts --check x.ts', FACTORY],
+  ['all', "cd factory && node -e '1' --check src/cli/main.ts", FACTORY],
   ['all', 'cd factory && node src/cli/main.ts --check', FACTORY],
   ['all', 'node --check --import=./factory/src/cli/main.ts x.ts', FACTORY],
   ['all', 'node -c -r ./factory/src/daemon/main.ts x.ts', FACTORY],
@@ -314,6 +319,8 @@ const TABLE: Row[] = [
   ['ro', 'npx prettier --check . && (cd src; touch a.ts)', RO],
   ['all', "env FOO=1 bash -c 'npm test && npx tsc --noEmit'", 'allow'],
   ['build', "git commit -F - <<'EOF'\nfix: x $(not run)\nEOF\ngit status", 'allow'],
+  ['build', "git commit -F - <<'EOF'\ndocs: the daemon listens on http://127.0.0.1:7317/api\nEOF", 'allow'],
+  ['all', "curl -K - <<'EOF'\nurl = http://127.0.0.1:7317/api/items\nEOF", DAEMON],
   ['all', "cat <<'EOF'\ntext\nEOF\ngit push", PUSH],
 
   // --- what cannot be parsed is denied

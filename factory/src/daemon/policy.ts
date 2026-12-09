@@ -28,7 +28,7 @@ const FINAL = 'report it in your final message';
 const next = (role: Role) => (READ_ONLY.has(role) ? FINAL : `commit locally and ${FINAL}`);
 const R = {
   ask: `Refused: the \`ask\` tool. No human answers during a run; decide with what you have and ${FINAL} as an assumption.`,
-  eval: 'Refused: `eval`. Its code cannot be checked against the session policy; run commands through bash and change files with write or edit.',
+  eval: (role: Role) => `Refused: \`eval\`. Its code cannot be checked against the session policy; run commands through bash and ${READ_ONLY.has(role) ? 'read files with read, grep or find' : 'change files with write or edit'}.`,
   forge: (tool: string, role: Role) => `Refused: the \`${tool}\` tool. The daemon is the only one that talks to the forge (it pushes, opens and merges the PR); ${next(role)}.`,
   factory: `Refused: the \`factory\` CLI. The daemon tracks the item, the run and its status; finish the work and ${FINAL}.`,
   daemon: (port: number) => `Refused: a call to the factory daemon (port ${port}). The daemon tracks the run; finish the work and ${FINAL}.`,
@@ -603,9 +603,21 @@ function runsEntry(w: Word, cwds: Cwd[]): boolean {
 
 const NODE_PRELOAD = /^(?:-r|--require|--import|--loader|--experimental-loader)$/;
 
-/** Whether an interpreter runs a factory entrypoint. `node --check FILE` (first) only parses FILE, but its preloads still run. */
+/** Whether node's options, up to the script operand, ask for a syntax check. A dynamic word or an option whose value is the next word ends the scan (not check mode), except a preload, whose value is skipped. */
+function nodeChecks(args: Word[]): boolean {
+  for (let k = 0; k < args.length; k++) {
+    const a = args[k];
+    if (a.dynamic || !a.text.startsWith('-') || a.text === '--' || a.text === '-') return false;
+    if (a.text === '-c' || a.text === '--check') return true;
+    if (NODE_PRELOAD.test(a.text)) k++;
+    else if (/^(?:-e|-p|--eval|--print|-pe)$/.test(a.text)) return false; // inline code runs
+  }
+  return false;
+}
+
+/** Whether an interpreter runs a factory entrypoint. `node [options] --check FILE` only parses FILE, but its preloads still run. */
 function interpreterRuns(name: string, args: Word[], cwds: Cwd[]): boolean {
-  if ((name === 'node' || name === 'nodejs') && !args[0]?.dynamic && ['-c', '--check'].includes(args[0]?.text)) {
+  if ((name === 'node' || name === 'nodejs') && nodeChecks(args)) {
     return args.some((a, k) => (NODE_PRELOAD.test(a.text.split('=')[0]) || NODE_PRELOAD.test(args[k - 1]?.text ?? '')) && runsEntry(a, cwds));
   }
   return args.some((a) => runsEntry(a, cwds));
@@ -727,8 +739,11 @@ function judgeArgv(words: Word[], outer: Cwd[], env: Env, stdinData = false): Cw
 }
 
 function judgeCmd(n: Extract<Node, { kind: 'cmd' }>, cwds: Cwd[], env: Env): Cwd[] {
-  const all = [...n.words, ...n.redirs.map((r) => r.target)];
-  for (const w of all) for (const s of w.subs) judgeList(s, cwds, env);
+  // A here-document that plain `git` reads is text it stores (`git commit -F -`), never a destination: it may name the daemon address.
+  const inert = n.words.length > 0 && !n.words[0].dynamic && basename(n.words[0].text) === 'git';
+  const subsOf = [...n.words, ...n.redirs.map((r) => r.target)];
+  for (const w of subsOf) for (const s of w.subs) judgeList(s, cwds, env);
+  const all = [...n.words, ...n.redirs.filter((r) => !(inert && r.mode === 'data')).map((r) => r.target)];
   // The destination as the program receives it: after quoting, brace expansion, and across adjacent arguments (`nc host port`).
   if (env.daemon.test(all.flatMap(texts).join(' '))) deny(R.daemon(env.ctx.port));
   for (const { mode, target: t } of n.redirs) {
@@ -802,7 +817,7 @@ function judgeCall(role: Role, call: ToolCall, ctx: PolicyContext): void {
   const toolPath = (p: string) => resolve(ctx.worktree, p === '~' || p.startsWith('~/') ? ctx.home + p.slice(1) : p);
   switch (call.toolName) {
     case 'ask': return deny(R.ask);
-    case 'eval': return deny(R.eval);
+    case 'eval': return deny(R.eval(role));
     case 'github': case 'gitlab': return deny(R.forge(call.toolName, role));
     case 'bash':
       if (typeof input.command !== 'string') throw new Unparseable('no command string');
