@@ -180,7 +180,7 @@ Create `.factory/config.json` in the repository root. Every key is optional and 
   },
   "caps": { "sessionMinutes": 30, "sessionCostUsd": 5, "itemCostUsd": { "heavy": 8, "standard": 3, "light": 1 } },
   "loop": { "maxBuildAttempts": 3, "maxReviewRounds": 3, "maxParallel": 2 },
-  "git": { "stateCommitPrefix": "factory: state", "stateCommitDebounceSec": 60, "commitState": true },
+  "git": { "stateCommitPrefix": "factory: state", "stateCommitDebounceSec": 60, "commitState": false },
   "defaultTestCmd": "npm ci --no-audit --no-fund && npm test",
   "architectureDoc": "docs/architecture.md",
   "sessions": []
@@ -211,10 +211,10 @@ artifacts/
 
 `artifacts/` holds gate review material; `*.local.*` keeps the per-user overlay out of commits. In personal mode also add `factory.db`.
 
-**Committed or personal DB.**
+**Personal or shared DB.**
 
-- `"commitState": true` (default): the daemon snapshots its DB to `.factory/factory.db` and pushes debounced `factory: state` commits straight to `main`. Clones share the state.
-- `"commitState": false` (personal mode): nothing is committed; `.factory/live/factory.db` is the only copy, so back it up yourself. Add `factory.db` to `.factory/.gitignore`.
+- `"commitState": false` (default, personal mode): nothing is committed; `.factory/live/factory.db` is the only copy, so back it up yourself. Add `factory.db` to `.factory/.gitignore`.
+- `"commitState": true` (shared mode, opt-in): the daemon snapshots its DB to `.factory/factory.db` and pushes debounced `factory: state` commits straight to `main`. Clones share the state. This repository sets it in `.factory/config.json`.
 
 > **A committed DB in a public repository is public.** It holds item titles and bodies, run output, and every gate note. Use personal mode, or a private repository, if that matters. Switching later does not remove a snapshot already in git history.
 

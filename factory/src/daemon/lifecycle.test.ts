@@ -50,6 +50,8 @@ async function startDaemon(root: string) {
 
 test('smoke: daemon starts, serves health, exits 0 on SIGTERM', async () => {
   const { root, origin } = makeRepos(); // daemon needs an `origin` to prepare `.factory/main`
+  mkdirSync(join(root, '.factory'));
+  writeFileSync(join(root, '.factory/config.json'), JSON.stringify({ git: { commitState: true } })); // shared mode: the shutdown flush commits and pushes
   const { child, base } = await startDaemon(root);
   const health = await (await fetch(`${base}/api/health`)).json();
   assert.equal(health.ok, true);
@@ -105,7 +107,7 @@ test('personal mode refuses to start when origin/main tracks a snapshot this sta
 test('personal mode: milestone and shutdown flushes publish nothing and write no snapshot in .factory/main', async () => {
   const { root, origin } = makeRepos();
   mkdirSync(join(root, '.factory/live'), { recursive: true });
-  writeFileSync(join(root, '.factory/config.json'), JSON.stringify({ git: { commitState: false, stateCommitDebounceSec: 0.05 } }));
+  writeFileSync(join(root, '.factory/config.json'), JSON.stringify({ git: { stateCommitDebounceSec: 0.05 } }));
   const db = openDb(join(root, '.factory/live/factory.db'));
   const store = createStore(db, createBus());
   const item = store.createItem({ title: 'p' });
