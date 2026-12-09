@@ -50,6 +50,8 @@ async function startDaemon(root: string) {
 
 test('smoke: daemon starts, serves health, exits 0 on SIGTERM', async () => {
   const { root, origin } = makeRepos(); // daemon needs an `origin` to prepare `.factory/main`
+  mkdirSync(join(root, '.factory'));
+  writeFileSync(join(root, '.factory/config.json'), JSON.stringify({ git: { commitState: true } })); // shared mode: the shutdown flush commits and pushes
   const { child, base } = await startDaemon(root);
   const health = await (await fetch(`${base}/api/health`)).json();
   assert.equal(health.ok, true);

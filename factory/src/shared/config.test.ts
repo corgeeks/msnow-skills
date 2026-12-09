@@ -39,16 +39,18 @@ test('caps.itemCostUsd is a per-tier map: defaults, partial override, each tier 
   assert.throws(() => parseConfig({ caps: { itemCostUsd: 2 } }), /caps\.itemCostUsd/);
 });
 
-test('git.commitState defaults to true and accepts only a boolean', () => {
-  assert.equal(DEFAULT_CONFIG.git.commitState, true);
-  assert.equal(parseConfig({ git: { commitState: false } }).git.commitState, false);
+test('git.commitState defaults to false (personal mode) and accepts only a boolean', () => {
+  assert.equal(DEFAULT_CONFIG.git.commitState, false);
+  assert.equal(parseConfig({}).git.commitState, false);
+  assert.equal(parseConfig({ git: { stateCommitDebounceSec: 5 } }).git.commitState, false);
+  assert.equal(parseConfig({ git: { commitState: true } }).git.commitState, true);
   assert.equal(parseConfig({ git: { commitState: false } }).git.stateCommitPrefix, DEFAULT_CONFIG.git.stateCommitPrefix);
   for (const v of ['false', 0, null]) assert.throws(() => parseConfig({ git: { commitState: v } }), /git\.commitState/);
 });
 
 test('committed .factory/config.json parses (user settings may differ from defaults)', () => {
   const path = join(import.meta.dirname, '../../../.factory/config.json');
-  loadConfig(path);
+  assert.equal(loadConfig(path).git.commitState, true);
 });
 
 test('architectureDoc: default, non-empty string or null accepted; anything else rejected', () => {
