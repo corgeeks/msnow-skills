@@ -8,8 +8,8 @@ export interface TemplateGraph {
 
 const ids = (...n: string[]) => n.map((id) => ({ id, label: id }));
 
-// Mirrors docs/factory/architecture.md section 5 (change) and 5a (plan); update together. Other templates have no graph.
-export const TEMPLATE_GRAPHS: Record<Exclude<Template, 'learn'>, TemplateGraph> = {
+// Mirrors docs/factory/architecture.md sections 5 (change), 5a (plan) and 5b (learn); update together. Unknown templates have no graph.
+export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
   change: {
     nodes: ids('build', 'test', 'review', 'pr', 'merge_gate', 'merge', 'retro'),
     edges: [
@@ -21,6 +21,10 @@ export const TEMPLATE_GRAPHS: Record<Exclude<Template, 'learn'>, TemplateGraph> 
   plan: {
     nodes: ids('plan', 'plan_gate', 'retro'),
     edges: [{ from: 'plan', to: 'plan_gate' }, { from: 'plan_gate', to: 'retro' }],
+  },
+  learn: {
+    nodes: ids('propose', 'challenge', 'learn_gate', 'retro'),
+    edges: [{ from: 'propose', to: 'challenge' }, { from: 'challenge', to: 'learn_gate' }, { from: 'learn_gate', to: 'retro' }],
   },
 };
 
