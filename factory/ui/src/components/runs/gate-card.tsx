@@ -15,6 +15,7 @@ function DecisionForm({ gate }: { gate: GateWithPr }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const [confirmReject, setConfirmReject] = useState(false);
+  const isLearn = gate.kind === 'learn';
   const canOverride = gate.kind === 'failure' && !isCostGate(gate) && (gate.node === 'review' || gate.node === 'test');
   // D-154: the review budget is final, so a review failure gate offers no retry.
   const canApprove = !(gate.kind === 'failure' && !isCostGate(gate) && gate.node === 'review');
@@ -33,6 +34,11 @@ function DecisionForm({ gate }: { gate: GateWithPr }) {
   return (
     <div className="space-y-2">
       <Textarea aria-label={`Note for gate #${gate.id}`} placeholder="Note (optional)" value={note} disabled={pending} onChange={(e) => setNote(e.target.value)} />
+      {isLearn && (
+        <p className="text-muted-foreground text-xs">
+          Route lines, one per proposal: <code className="font-mono">route &lt;n&gt; committed|personal|skip</code>. Approve needs every <code className="font-mono">ask</code> proposal routed; other lines are free text.
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         {canApprove && <Button size="sm" disabled={pending} onClick={() => decide('approve')}>Approve</Button>}
         {confirmReject ? (
@@ -65,7 +71,7 @@ export function GateCard({ gate, context }: { gate: GateWithPr; context?: ReactN
         <CardTitle className="flex flex-wrap items-center gap-2">
           <span>Gate #{gate.id}</span>
           <Badge variant="outline" className={`border-transparent ${DECISION[label]}`}>{label}</Badge>
-          <span className="text-muted-foreground text-sm font-normal">{gate.kind === 'plan' ? 'Plan' : gate.kind} · {gate.node}</span>
+          <span className="text-muted-foreground text-sm font-normal">{gate.kind === 'plan' ? 'Plan' : gate.kind === 'learn' ? 'Learn' : gate.kind} · {gate.node}</span>
         </CardTitle>
         {context && <div className="text-muted-foreground text-sm">{context}</div>}
       </CardHeader>
@@ -76,10 +82,10 @@ export function GateCard({ gate, context }: { gate: GateWithPr; context?: ReactN
             <a href={gate.pr_url} target="_blank" rel="noreferrer" className="underline">{gate.pr_number === null ? gate.pr_url : `PR #${gate.pr_number}`}</a>
           </p>
         )}
-        {gate.recommendation && (gate.kind === 'plan' ? (
+        {gate.recommendation && (gate.kind === 'plan' || gate.kind === 'learn' ? (
           <div className="space-y-1">
             <p className="font-medium">Recommendation:</p>
-            <div role="region" aria-label="Plan recommendation" tabIndex={0} className="max-h-[60vh] overflow-y-auto rounded border p-3 prose-code:before:content-none prose-code:after:content-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">
+            <div role="region" aria-label={`${gate.kind === 'plan' ? 'Plan' : 'Learn'} recommendation`} tabIndex={0} className="max-h-[60vh] overflow-y-auto rounded border p-3 prose-code:before:content-none prose-code:after:content-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">
               <Markdown text={gate.recommendation} />
             </div>
           </div>

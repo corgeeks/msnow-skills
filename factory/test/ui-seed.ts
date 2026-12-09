@@ -7,6 +7,7 @@ import { openDb } from '../src/daemon/db.ts';
 import { createBus } from '../src/daemon/bus.ts';
 import { createStore } from '../src/daemon/store.ts';
 import { createApiServer } from '../src/daemon/http.ts';
+import { knownIn, learnMarkdown, type Challenge, type Learn } from '../src/daemon/template-learn.ts';
 import { planMarkdown } from '../src/daemon/template-plan.ts';
 import type { BatchItem, BatchResult, NodeStatus, RunStatus, Template } from '../src/shared/types.ts';
 
@@ -33,6 +34,10 @@ const items: BatchItem[] = [
   { ref: 't4', parent_ref: 'grp', type: 'task', title: 'Flaky test', status: 'blocked', depends_on_refs: ['t1'] },
   { ref: 't5', parent_ref: 'grp', type: 'task', title: 'Docs', status: 'active', depends_on_refs: ['t1'] },
   { ref: 'tp', parent_ref: 'prd', type: 'feature', title: 'Offline sync', status: 'blocked', template: 'plan' },
+  { ref: 'tl', type: 'feature', title: 'Review recent runs', status: 'blocked', template: 'learn', body: 'What keeps failing in our runs?' },
+  { ref: 'tl2', type: 'feature', title: 'Review last week', status: 'done', template: 'learn' },
+  { ref: 'tl2a', parent_ref: 'tl2', type: 'learning', title: 'Learn: Pin the clock in time-dependent tests', status: 'ready' },
+  { ref: 'tl2b', parent_ref: 'tl2', type: 'learning', title: 'Learn: Run docs-only changes without the full suite', status: 'ready' },
   { ref: 'b1', type: 'bug', title: 'Sidebar flickers on resize', status: 'draft',
     body: 'Steps:\n\n    1. open the UI\n    2. resize the window\n\nExpected: no flicker.\n\n  Actual: the sidebar redraws twice.' },
 ];
@@ -133,7 +138,50 @@ node(R6, 'build', 'completed');
 node(R6, 'test', 'failed');
 const g6 = store.openGate({ run_id: R6, node: 'review', kind: 'failure', question: 'Review requested changes twice. Override and merge anyway?' }).id;
 
-console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, R6, g1, g3, g4, g5, g6 }));
+// Learn run paused at an open learn gate: committed, personal, ask, refuted and project proposals. Approving needs `route 3 ...` in the note.
+const proposal = (title: string, over: Record<string, unknown>) => ({
+  title, kind: 'convention', audience: 'team', targets: ['docs/factory/architecture.md'], change: `Record the rule: ${title.toLowerCase()}.`,
+  evidence: [{ kind: 'run', ref: String(R3), quote: 'Build failed 3 times on the same flaky test' }], confidence: 'high', unknowns: [], ...over,
+});
+const learnOut = {
+  summary: 'Five proposals from the last runs: flaky wall-clock tests, a personal habit, an unproven guess, a refuted idea and a project for the loose items.',
+  proposals: [
+    proposal('Mock the clock in time-dependent tests', {}),
+    proposal('Prefer small PRs when reviewing', { kind: 'preference', audience: 'me', targets: [], unknowns: ['whether this holds for docs'] }),
+    proposal('Retry flaky builds once', { kind: 'process', targets: [], confidence: 'medium', evidence: [{ kind: 'source', ref: 'https://example.com/flaky-tests' }] }),
+    proposal('Skip the review node for docs', { kind: 'template', targets: ['factory/src/daemon/template-change.ts'], evidence: [{ kind: 'gate', ref: String(g4), quote: 'Approve: docs only.' }] }),
+    proposal('Group the loose runs and docs items', {
+      kind: 'project', targets: [], evidence: [{ kind: 'item', ref: String(ids.t3) }],
+      project: { key: 'LOOSE', name: 'Loose ends', description: 'Unassigned runs and docs items', item_ids: [ids.t3, ids.t4, ids.t5] },
+    }),
+  ],
+};
+const challengeOut = {
+  verdicts: [
+    { n: 1, verdict: 'support', reasons: ['the retro shows three identical failures'], missing_evidence: [], confidence: 'high' },
+    { n: 2, verdict: 'support', reasons: ['matches the gate notes'], missing_evidence: [], confidence: 'high' },
+    { n: 3, verdict: 'weaken', reasons: ['one sample'], missing_evidence: ['a second flaky run'], confidence: 'medium' },
+    { n: 4, verdict: 'refute', reasons: ['review caught a bug in a docs change'], missing_evidence: ['docs-only review stats'], confidence: 'low' },
+    { n: 5, verdict: 'support', reasons: ['all three share the UI scope'], missing_evidence: [], confidence: 'medium' },
+  ],
+};
+const R7 = run(ids.tl, 'paused', {}, 'learn');
+store.updateNodeRun(node(R7, 'propose', 'completed', 1, { model: 'anthropic/claude-opus-5-5', cost_usd: 0.6 }), { output: JSON.stringify(learnOut) });
+store.updateNodeRun(node(R7, 'challenge', 'completed', 1, { model: 'openai/gpt-5', cost_usd: 0.3 }), { output: JSON.stringify(challengeOut) });
+node(R7, 'learn_gate', 'running');
+const g7 = store.openGate({
+  run_id: R7, node: 'learn_gate', kind: 'learn',
+  question: `Apply learnings for #${ids.tl} Review recent runs (5 proposals)?`,
+  recommendation: learnMarkdown(learnOut as Learn, challengeOut as Challenge, knownIn(store), (id) => store.getItem(id).title),
+}).id;
+
+// Completed learn run: its `Learn:` children are the seeded `tl2a`/`tl2b`.
+const R8 = run(ids.tl2, 'completed', {}, 'learn');
+for (const n of ['propose', 'challenge', 'learn_gate', 'retro']) node(R8, n, 'completed');
+const g8 = store.openGate({ run_id: R8, node: 'learn_gate', kind: 'learn', question: `Apply learnings for #${ids.tl2} Review last week (2 proposals)?` }).id;
+store.decideGate(g8, 'approve', 'route 1 committed\nroute 2 committed');
+
+console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, R6, R7, R8, g1, g3, g4, g5, g6, g7, g8 }));
 
 let n = 0;
 const timer = setInterval(() => {
