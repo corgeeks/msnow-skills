@@ -35,9 +35,8 @@ const items: BatchItem[] = [
   { ref: 't5', parent_ref: 'grp', type: 'task', title: 'Docs', status: 'active', depends_on_refs: ['t1'] },
   { ref: 'tp', parent_ref: 'prd', type: 'feature', title: 'Offline sync', status: 'blocked', template: 'plan' },
   { ref: 'tl', type: 'feature', title: 'Review recent runs', status: 'blocked', template: 'learn', body: 'What keeps failing in our runs?' },
-  { ref: 'tl2', type: 'feature', title: 'Review last week', status: 'done', template: 'learn' },
-  { ref: 'tl2a', parent_ref: 'tl2', type: 'learning', title: 'Learn: Pin the clock in time-dependent tests', status: 'ready' },
-  { ref: 'tl2b', parent_ref: 'tl2', type: 'learning', title: 'Learn: Run docs-only changes without the full suite', status: 'ready' },
+  { ref: 'tla', parent_ref: 'tl', type: 'learning', title: 'Learn: Pin the clock in time-dependent tests', status: 'ready' },
+  { ref: 'tlb', parent_ref: 'tl', type: 'learning', title: 'Learn: Run docs-only changes without the full suite', status: 'ready' },
   { ref: 'b1', type: 'bug', title: 'Sidebar flickers on resize', status: 'draft',
     body: 'Steps:\n\n    1. open the UI\n    2. resize the window\n\nExpected: no flicker.\n\n  Actual: the sidebar redraws twice.' },
 ];
@@ -165,6 +164,12 @@ const challengeOut = {
     { n: 5, verdict: 'support', reasons: ['all three share the UI scope'], missing_evidence: [], confidence: 'medium' },
   ],
 };
+// Same learn item, two runs: a completed earlier one whose `Learn:` children are the seeded `tla`/`tlb`, then a paused one at an open gate.
+const R8 = run(ids.tl, 'completed', {}, 'learn');
+for (const n of ['propose', 'challenge', 'learn_gate', 'retro']) node(R8, n, 'completed');
+const g8 = store.openGate({ run_id: R8, node: 'learn_gate', kind: 'learn', question: `Apply learnings for #${ids.tl} Review recent runs (2 proposals)?` }).id;
+store.decideGate(g8, 'approve', 'route 1 committed\nroute 2 committed');
+
 const R7 = run(ids.tl, 'paused', {}, 'learn');
 store.updateNodeRun(node(R7, 'propose', 'completed', 1, { model: 'anthropic/claude-opus-5-5', cost_usd: 0.6 }), { output: JSON.stringify(learnOut) });
 store.updateNodeRun(node(R7, 'challenge', 'completed', 1, { model: 'openai/gpt-5', cost_usd: 0.3 }), { output: JSON.stringify(challengeOut) });
@@ -174,12 +179,6 @@ const g7 = store.openGate({
   question: `Apply learnings for #${ids.tl} Review recent runs (5 proposals)?`,
   recommendation: learnMarkdown(learnOut as Learn, challengeOut as Challenge, knownIn(store), (id) => store.getItem(id).title),
 }).id;
-
-// Completed learn run: its `Learn:` children are the seeded `tl2a`/`tl2b`.
-const R8 = run(ids.tl2, 'completed', {}, 'learn');
-for (const n of ['propose', 'challenge', 'learn_gate', 'retro']) node(R8, n, 'completed');
-const g8 = store.openGate({ run_id: R8, node: 'learn_gate', kind: 'learn', question: `Apply learnings for #${ids.tl2} Review last week (2 proposals)?` }).id;
-store.decideGate(g8, 'approve', 'route 1 committed\nroute 2 committed');
 
 console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, R6, R7, R8, g1, g3, g4, g5, g6, g7, g8 }));
 

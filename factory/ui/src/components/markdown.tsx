@@ -74,13 +74,17 @@ function MermaidBlock({ code }: { code: string }) {
   return <div className="my-4 overflow-x-auto [&_svg]:mx-auto" dangerouslySetInnerHTML={{ __html: out.svg }} />;
 }
 
-/** `acceptance` (item page only): wrap the body from its `Done when` marker on in an acceptance-criteria section. */
-export function Markdown({ text, acceptance = false }: { text: string; acceptance?: boolean }) {
+/**
+ * `acceptance` (item page only): wrap the body from its `Done when` marker on in an acceptance-criteria section.
+ * `inertImages` (learn gates): show an image as its source text, so opening the page loads nothing from a URL in the text.
+ */
+export function Markdown({ text, acceptance = false, inertImages = false }: { text: string; acceptance?: boolean; inertImages?: boolean }) {
   return (
     <div className="prose prose-sm dark:prose-invert max-w-none">
       <ReactMarkdown
         remarkPlugins={acceptance ? [remarkGfm, remarkDoneWhen] : [remarkGfm]}
         components={{
+          ...(inertImages && { img: ({ alt, src }: { alt?: string; src?: string }) => <span>{`![${alt ?? ''}](${src ?? ''})`}</span> }),
           a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
           pre: ({ node, ...props }) => {
             const code = node?.children[0];
