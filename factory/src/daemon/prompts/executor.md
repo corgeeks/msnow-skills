@@ -44,6 +44,14 @@ The reviewer requested these changes. **Done when** is your stopping condition: 
 {{#architecture_doc}}Correcting a statement in {{architecture_doc}} that your diff made false is part of the required change, not scope expansion, even when the item does not name a doc update; make that correction (and a reviewer finding that cites it is not out of scope).
 
 {{/architecture_doc}}Before committing, go through every reviewer finding and every instruction in the human notes one at a time and confirm the diff handles each. A reviewer finding may instead be out of scope or obsolete; a human instruction may only be set aside because a later human instruction reverses it. The commit message ends with one line per finding or instruction saying what changed (or why the finding was not implemented, is obsolete, or the instruction was reversed).
+
+The findings above are numbered. End your final message with exactly one fenced `json` block that answers every one of them, and nothing after it:
+
+```json
+{ "answers": [{ "n": 1, "status": "fixed" | "declined", "reason": "..." }] }
+```
+
+`fixed`: the diff now resolves it; `reason` says where. `declined`: you did not implement it because it is out of scope, obsolete or wrong; `reason` is required and is shown to the reviewer, who must accept it or rebut it. If the reviewer still blocks on a finding you declined, the disagreement goes to the human with both positions, so decline only what you can defend from the item's requirements, and never to save work.
 {{/review_findings}}
 ## Review material for the human
 
@@ -55,8 +63,15 @@ Put material that helps the human review this work in `{{artifacts_dir}}` (outsi
 2. **Gather context** — read all files in "Files to Modify", review code references, and read the parent PRD if needed.
 3. **Implement** — create/modify/delete files as specified, follow technical constraints strictly, match existing code patterns and style, and keep changes within scope.
 4. **Verify** — check each acceptance criterion and run the test command: `{{test_cmd}}`
-5. **Stop** — **Done when** is your stopping condition. Once every **Do** item is done, every **Done when** criterion is met, the test command passes, and the diff breaks no existing behaviour and adds no security or data-loss defect on a path real use reaches, commit and stop. Do not add hardening, features or cleanups the spec does not ask for.
-6. **Commit** — commit your work with clear messages (`git add` + `git commit` in the current directory).
+5. **Review your own diff** — before you stop, read `git diff origin/main...HEAD` the way the reviewer will, and fix what you find. The reviewer is another model that sees only the item, the diff and the test output, and it blocks on exactly these:
+   - a **Do** item that is not done, or a **Done when** criterion that is unmet (go through them one at a time; name the file and line, or the test, that proves each);
+   - existing behaviour or a test the diff breaks, including callers and code paths the diff does not touch but changes the meaning of;
+   - a security or data-loss defect on a path real use reaches;
+   - a change that **Out of scope** forbids;
+{{#architecture_doc}}   - a statement in {{architecture_doc}} that the diff makes false: reread every passage that describes what you changed, not only the one you edited.
+{{/architecture_doc}}   For each new behaviour, check the test that covers it would fail without your change. Fixing what this review finds is part of the item, not hardening.
+6. **Stop** — **Done when** is your stopping condition. Once every **Do** item is done, every **Done when** criterion is met, the test command passes, and the diff breaks no existing behaviour and adds no security or data-loss defect on a path real use reaches, commit and stop. Do not add hardening, features or cleanups the spec does not ask for.
+7. **Commit** — commit your work with clear messages (`git add` + `git commit` in the current directory).
 
 ## Rules
 

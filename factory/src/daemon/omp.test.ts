@@ -40,7 +40,7 @@ test('complete: status, text, cost, session, activity', async () => {
   process.env.FAKE_OMP_SCENARIO = 'complete';
   const lines: string[] = [];
   const r = await runSession('hi', opts({ onActivity: (t) => lines.push(t) }));
-  assert.deepEqual(r, { status: 'completed', error: null, finalText: 'ok', costUsd: 0.01, sessionId: 'fake-session', sessionFile: '/fake/session.jsonl' });
+  assert.deepEqual(r, { status: 'completed', error: null, finalText: 'ok', costUsd: 0.01, sessionCostUsd: 0.01, sessionId: 'fake-session', sessionFile: '/fake/session.jsonl' });
   assert.deepEqual(lines, ['read a.txt', 'bash ls']);
   process.env.FAKE_OMP_TEXT = 'custom text';
   assert.equal((await runSession('hi', opts())).finalText, 'custom text');
@@ -138,6 +138,24 @@ test('argv flags', async () => {
   await runSession('hi', opts({ extensions: ['/x/a.ts', '/x/b.ts'] }));
   argv = JSON.parse(readFileSync(file, 'utf8'));
   assert.deepEqual(argv.flatMap((a, i) => (a === '-e' ? [argv[i + 1]] : [])), ['/x/a.ts', '/x/b.ts']);
+});
+
+test('resume (D-160): --resume <file>, the cost cap raised by what the session had cost, and only the new spend reported', async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'omp-argv-')), 'argv.json');
+  process.env.FAKE_OMP_ARGV_FILE = file;
+  try {
+    const fresh = await runSession('hi', opts());
+    assert.deepEqual([fresh.costUsd, fresh.sessionCostUsd], [0.01, 0.01]);
+    assert.ok(!JSON.parse(readFileSync(file, 'utf8')).includes('--resume'));
+    const r = await runSession('hi', { ...opts(), resume: { file: '/s/one.jsonl', costUsd: 0.004 } });
+    const argv: string[] = JSON.parse(readFileSync(file, 'utf8'));
+    const val = (f: string) => argv[argv.indexOf(f) + 1];
+    assert.equal(val('--resume'), '/s/one.jsonl');
+    assert.equal(val('--max-cost'), '1.504');
+    assert.ok(Math.abs(r.costUsd - 0.006) < 1e-9); // the fake reports 0.01 for the whole session
+    assert.equal(r.sessionCostUsd, 0.01);
+    assert.equal((await runSession('hi', { ...opts(), resume: { file: '/s/one.jsonl', costUsd: 0.5 } })).costUsd, 0); // never negative
+  } finally { delete process.env.FAKE_OMP_ARGV_FILE; }
 });
 
 test('session profiles: one -e per extension, no --append-system-prompt, and the skill line, persona and personal learnings ahead of the prompt', async () => {

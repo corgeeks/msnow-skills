@@ -8,6 +8,7 @@ export interface SessionOptions {
   timeoutMs: number;           // enforced by the runner, NOT --max-time
   appendSystemPrompt?: string; // passed as --append-system-prompt
   extensions?: string[];       // each passed as -e <path>
+  resume?: { file: string; costUsd: number }; // a session to continue (--resume <file>) and what it had already cost: omp reports a resumed session's cost from its start
   command?: string[];          // default ['omp']; tests pass ['node', 'test/fakes/fake-omp.ts']
   onActivity?: (text: string) => void;
   graceMs?: { ready?: number; exit?: number; abort?: number }; // defaults 30000 / 10000 / 15000; tests shrink them
@@ -17,7 +18,8 @@ export interface SessionOutcome {
   status: SessionStatus;
   error: string | null;
   finalText: string;           // text of the last assistant message_end
-  costUsd: number;             // get_session_stats.data.cost (0 if unavailable)
+  costUsd: number;             // spent by this launch: get_session_stats.data.cost, less `resume.costUsd` (0 if unavailable)
+  sessionCostUsd: number;      // the session's cost from its start, as omp reports it
   sessionId: string | null;
   sessionFile: string | null;  // get_state.data.sessionFile
 }
@@ -50,8 +52,9 @@ export function runSession(prompt: string, opts: SessionOptions): Promise<Sessio
   const grace = { ready: opts.graceMs?.ready ?? 30_000, exit: opts.graceMs?.exit ?? 10_000, abort: opts.graceMs?.abort ?? 15_000 };
   const [cmd, ...pre] = opts.command ?? ['omp'];
   const args = [...pre, '--mode', 'rpc', '--no-ui', '--approval-mode', 'yolo', '--model', opts.model, '--cwd', opts.cwd,
-    '--session-dir', opts.sessionDir, '--max-cost', String(opts.maxCostUsd)];
+    '--session-dir', opts.sessionDir, '--max-cost', String(opts.maxCostUsd + (opts.resume?.costUsd ?? 0))]; // the cap is for this launch
   for (const e of opts.extensions ?? []) args.push('-e', e);
+  if (opts.resume !== undefined) args.push('--resume', opts.resume.file);
   if (opts.appendSystemPrompt !== undefined) args.push('--append-system-prompt', opts.appendSystemPrompt);
 
   const { promise, resolve } = Promise.withResolvers<SessionOutcome>();
@@ -197,7 +200,7 @@ export function runSession(prompt: string, opts: SessionOptions): Promise<Sessio
         status = 'crashed';
         error = parts.filter(Boolean).join('; ');
       }
-      resolve({ status: status!, error, finalText, costUsd, sessionId, sessionFile });
+      resolve({ status: status!, error, finalText, costUsd: Math.max(0, costUsd - (opts.resume?.costUsd ?? 0)), sessionCostUsd: costUsd, sessionId, sessionFile });
     });
   }
   return promise;

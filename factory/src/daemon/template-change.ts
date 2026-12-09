@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { git, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
-import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, type Finding, type Verdict } from './prompts.ts';
+import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseAnswers, parseVerdict, type Answer, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
 import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
 import type { Store } from './store.ts';
@@ -34,18 +34,27 @@ export type Step =
   | { kind: 'build'; iteration: number; row?: NodeRun; resume?: boolean }
   | { kind: 'pr'; iteration: number; row?: NodeRun; override?: { sha: string; gate: Gate } } // override: failure gate overridden at this tested SHA
   | { kind: 'test' | 'review' | 'merge' | 'open_merge_gate'; iteration: number; row?: NodeRun }
-  | { kind: 'open_failure_gate'; node: 'build' | 'test' | 'review'; count: number }
+  | { kind: 'open_failure_gate'; node: 'build' | 'test' | 'review'; count: number; disputed?: number } // `disputed`: the reviewer still blocks on that many declined findings (D-160)
   | { kind: 'open_cost_gate'; node: 'build' | 'review'; spent: number; cap: number }
   | { kind: 'revive'; row: NodeRun } // interrupted merge_gate row: back to running, then re-derive
   | { kind: 'wait' | 'finalize' | 'merge_reject' | 'failure_reject' | 'retro' | 'done' };
 
-type Out = { pre_sha?: string; rules?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean };
+type Out = { pre_sha?: string; rules?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; answers?: Answer[]; resumed?: boolean; session_cost_usd?: number };
 const parse = (s: string | null | undefined): Out => { try { return JSON.parse(s ?? '') ?? {}; } catch { return {}; } };
 /** Closing words of a review failure gate's question (D-154). */
 export const REVIEW_FINAL = 'The review budget is final: override to go to the merge gate with the last tested commit, or reject.';
 /** Marks a review that ran with the later-round rules available (D-106); absent on reviews from before them. */
 const REVIEW_RULES = 'D-106';
 const findingsOf = (s: string | null | undefined): Finding[] => (parse(s).findings ?? []).map(asFinding);
+const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
+/** The executor's answers recorded on a build row (D-160); none on a first build or a row from before D-160. */
+const answersOf = (s: string | null | undefined): Answer[] => parse(s).answers ?? [];
+/** D-160: the blocking findings of `review` when every one of them raises again a finding the executor declined in `build`; else none. */
+export function disputed(build: NodeRun, review: NodeRun): Finding[] {
+  const declined = new Set(answersOf(build.output).filter((a) => a.status === 'declined').map((a) => a.n));
+  const blocking = findingsOf(review.output).filter((f) => f.severity === 'blocking');
+  return declined.size > 0 && blocking.length > 0 && blocking.every((f) => f.previous !== undefined && declined.has(f.previous)) ? blocking : [];
+}
 /** SHA a failure gate may be overridden to: set only if the run's latest test node passed and recorded a head_sha. */
 export function testedSha(rows: NodeRun[]): string | undefined {
   const t = lastRow(rows, 'test');
@@ -123,6 +132,9 @@ function derive({ run, nodeRuns, gates, retro, config }: StepInput): Step {
   if (verdict === 'changes') {
     const changes = nodeRuns.filter((n) => n.node === 'review' && n.status === 'completed' && parse(n.output).verdict === 'changes').length;
     if (changes >= config.loop.maxReviewRounds * (1 + approved(['review']))) return { kind: 'open_failure_gate', node: 'review', count: changes };
+    // D-160: the executor declined, the reviewer read the reason and still blocks. Another build would repeat the exchange: the human decides.
+    const d = disputed(build, review!).length;
+    if (d) return { kind: 'open_failure_gate', node: 'review', count: changes, disputed: d };
     return { kind: 'build', iteration: it + 1 };
   }
   throw new Error(`no next step (build #${it} ${build.status}, test ${test?.status ?? 'none'}, review ${review?.status ?? 'none'})`);
@@ -211,22 +223,29 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         const prev = (node: string) => rows.findLast((n) => n.iteration === s.iteration - 1 && n.node === node);
         const failure = [prev('build'), prev('test')].find((n) => n?.status === 'failed');
         const failureOutput = failure?.node === 'test' ? testText(failure.output) : failure?.output ?? '';
-        const findings = findingsOf(prev('review')?.output).filter((f) => f.severity === 'blocking');
+        // Numbered as the reviewer will see them next round (all findings, in order), so answers and `previous` refer to the same number.
+        const findings = findingsOf(prev('review')?.output).map((f, n) => ({ ...f, n: n + 1 })).filter((f) => f.severity === 'blocking');
+        // D-160: rework continues the session that wrote the code, which still knows why it is the way it is. Not after an interruption (the row's own session is the one to inspect), a model change, or a lost file.
+        const before = prev('build');
+        const continued = findings.length > 0 && !s.row && before?.status === 'completed' && before.model === model && before.session_file && existsSync(before.session_file)
+          ? { file: before.session_file, costUsd: parse(before.output).session_cost_usd ?? before.cost_usd } : undefined;
         const prompt = buildExecutorPrompt({
           ...common(i, w),
           prd_path: i.spec_path ? join(dirname(dirname(i.spec_path)), 'PRD.md') : '',
           iteration: s.iteration,
           human_notes: humanNotes(gates),
           failure_output: failureOutput,
-          review_findings: findings.map((f) => `- ${f.text}`).join('\n'),
+          review_findings: findings.map((f) => `${f.n}. ${f.text}`).join('\n'),
           resume: s.resume === true,
           artifacts_dir: k.stage(),
         });
-        const o = await session(i, 'build', prompt, model, w);
+        const o = await session(i, 'build', prompt, model, w, { resume: continued });
         wt.commitAll(w, `factory: #${i.id} ${i.title}`);
         const ok = o.status === 'completed' && wt.commitsAhead(w, 'origin/main') > 0;
         // On success the head is recorded so an interrupted review can recover its pre-review SHA.
-        const output = ok ? JSON.stringify({ head_sha: wt.headSha(w) })
+        const asked = new Set(findings.map((f) => f.n));
+        const answers = parseAnswers(o.finalText).filter((a) => asked.has(a.n)); // an answer to a number that was not asked is dropped
+        const output = ok ? JSON.stringify({ head_sha: wt.headSha(w), session_cost_usd: o.sessionCostUsd, ...(continued && { resumed: true }), ...(answers.length && { answers }) })
           : o.status === 'completed' ? 'no commits ahead of origin/main'
           : o.status === 'error' || o.status === 'crashed' ? `${o.status}: ${o.error}` : o.status;
         end(ok ? 'completed' : 'failed', { output });
@@ -262,6 +281,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
           ...common(i, w), diff: git(w, ['diff', 'origin/main...HEAD'], { maxBuffer: 256 << 20 }) /* node's 1 MiB default fails a large diff */, test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(gates),
           previous_findings: since ? findingsOf(earlier!.output).map((f, n) => `${n + 1}. [${f.severity}] ${f.text}`).join('\n') : '',
           rework_diff: since ? git(w, ['diff', `${since}..HEAD`], { maxBuffer: 256 << 20 }) : '',
+          executor_answers: since ? answersOf(build.output).map((a) => `${a.n}. ${a.status}${a.reason ? `: ${oneLine(a.reason)}` : ''}`).join('\n') : '',
         });
         const o = await session(i, 'review', prompt, model, w);
         const v: Verdict = o.status === 'completed' ? parseVerdict(o.finalText) : { verdict: 'changes', findings: [{ severity: 'blocking', text: `reviewer session ${o.status}` }] };
@@ -342,13 +362,18 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         const why = s.node === 'review' ? reviewFindings([last])
           : s.node === 'test' ? [test[0], ...test.slice(1).slice(-20)]
           : [last.output ?? ''];
+        // D-160: both positions. The executor's reasons for the findings it declined, by the number the reviewer cites.
+        const declined = s.node === 'review' ? answersOf(lastRow(rows, 'build', last.iteration)?.output).filter((a) => a.status === 'declined') : [];
+        const declinedText = declined.length ? `\n\nexecutor declined:\n${declined.map((a) => `- previous #${a.n}: ${oneLine(a.reason)}`).join('\n')}` : '';
         atomic(() => {
           setItem('active', 'blocked');
           store.openGate({
             run_id: runId, node: s.node, kind: 'failure',
             // The review budget is final (D-154): the gate offers no retry, so the question names what it does offer.
-            question: `#${i.id} ${i.title}: ${s.node} failed ${s.count} times. ${s.node === 'review' ? REVIEW_FINAL : 'Retry?'}`,
-            ...k.attach(`reject — latest ${s.node} ${s.node === 'review' ? 'findings' : 'output'}:\n${why.join('\n') || '(none recorded)'}\n\ninspect worktree ${w}`),
+            question: s.disputed
+              ? `#${i.id} ${i.title}: the executor declined ${s.disputed} finding${s.disputed === 1 ? '' : 's'} and the reviewer still blocks on ${s.disputed === 1 ? 'it' : 'them'}. ${REVIEW_FINAL}`
+              : `#${i.id} ${i.title}: ${s.node} failed ${s.count} times. ${s.node === 'review' ? REVIEW_FINAL : 'Retry?'}`,
+            ...k.attach(`reject — latest ${s.node} ${s.node === 'review' ? 'findings' : 'output'}:\n${why.join('\n') || '(none recorded)'}${declinedText}\n\ninspect worktree ${w}`),
           });
           setRun('running', 'paused');
         });
