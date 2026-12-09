@@ -17,13 +17,13 @@ The repo also ships a local software factory that drives work items through buil
 
 ```bash
 # installs both skills (you'll be prompted to choose / confirm)
-npx skills install corgeeks/msnow-skills
+npx skills add corgeeks/msnow-skills
 
 # install to ~/.claude/skills (global) instead of the project's .claude/skills
-npx skills install corgeeks/msnow-skills -g
+npx skills add corgeeks/msnow-skills -g
 
 # install just one
-npx skills install corgeeks/msnow-skills --skill prd
+npx skills add corgeeks/msnow-skills --skill prd
 ```
 
 `npx skills` is [Vercel Labs' open skills tool](https://github.com/vercel-labs/skills).
@@ -32,6 +32,8 @@ It copies each skill (and its `scripts/`, `reference/`, `schemas/`, `hooks/`,
 is what lets `breakdown` reuse `prd` via `../prd/`.
 
 Install both — `breakdown` builds on `prd`'s scripts and schema.
+
+This installs the skills only. The software factory is a Node program installed from a checkout; see [Software factory](#software-factory).
 
 ## Requirements
 
