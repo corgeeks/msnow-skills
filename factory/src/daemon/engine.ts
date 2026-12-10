@@ -11,7 +11,7 @@ import type { Config, FactoryEvent, ItemStatus, MainHealth, Template } from '../
 export type Runner = (ctx: ChangeContext) => Promise<void>;
 
 /** One runner per template; the engine launches `RUNNERS[run.template]`. */
-export const RUNNERS: Record<Template, Runner> = { change: realRunChange, plan: runPlan, learn: runLearn };
+export const RUNNERS: Record<Template, Runner> = { change: realRunChange, plan: runPlan, learn: runLearn, freehand: realRunChange }; // `freehand` is the change runner with the model deciding more (D-162)
 
 export type EngineDeps = Omit<ChangeContext, 'runId' | 'stopped'> & {
   worktrees: ChangeContext['worktrees'] & Pick<typeof Worktrees, 'createWorktree' | 'pruneWorktrees'>;

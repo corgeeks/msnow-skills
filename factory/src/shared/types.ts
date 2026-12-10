@@ -7,7 +7,7 @@ export type NodeStatus = (typeof NODE_STATUSES)[number];
 export const TIERS = ['heavy', 'standard', 'light'] as const;
 export type Tier = (typeof TIERS)[number];
 /** Run templates. Validated in app code, not by a DB CHECK, so adding one needs no migration. */
-export const TEMPLATES = ['change', 'plan', 'learn'] as const;
+export const TEMPLATES = ['change', 'plan', 'learn', 'freehand'] as const;
 export type Template = (typeof TEMPLATES)[number];
 export type GateDecision = 'approve' | 'reject' | 'override';
 export type EventType =

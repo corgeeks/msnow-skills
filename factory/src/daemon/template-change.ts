@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { git, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
-import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseAnswers, parseVerdict, type Answer, type Finding, type Verdict } from './prompts.ts';
+import { asFinding, buildExecutorPrompt, buildFreehandExecutorPrompt, buildFreehandReviewerPrompt, buildReviewerPrompt, parseAnswers, parseVerdict, type Answer, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
 import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
 import type { Store } from './store.ts';
@@ -39,7 +39,7 @@ export type Step =
   | { kind: 'revive'; row: NodeRun } // interrupted merge_gate row: back to running, then re-derive
   | { kind: 'wait' | 'finalize' | 'merge_reject' | 'failure_reject' | 'retro' | 'done' };
 
-type Out = { pre_sha?: string; rules?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; answers?: Answer[]; resumed?: boolean; session_cost_usd?: number };
+type Out = { pre_sha?: string; rules?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; answers?: Answer[]; resumed?: boolean; session_cost_usd?: number; reply?: string };
 const parse = (s: string | null | undefined): Out => { try { return JSON.parse(s ?? '') ?? {}; } catch { return {}; } };
 /** Closing words of a review failure gate's question (D-154). */
 export const REVIEW_FINAL = 'The review budget is final: override to go to the merge gate with the last tested commit, or reject.';
@@ -81,6 +81,8 @@ export function nextStep(i: StepInput): Step {
 }
 
 function derive({ run, nodeRuns, gates, retro, config }: StepInput): Step {
+  // D-162: a `freehand` run asks for one second opinion; the builder answers it once and the human decides. No review budget, no veto.
+  const free = run.template === 'freehand';
   const terminal = run.status === 'completed' || run.status === 'cancelled' || run.status === 'failed';
   // A rejected cost gate ends the run even if recovery left an interrupted node behind: retrying it would only reopen the gate.
   const last = latest(gates);
@@ -117,7 +119,10 @@ function derive({ run, nodeRuns, gates, retro, config }: StepInput): Step {
   const build = lastRow(nodeRuns, 'build', it)!;
   const test = lastRow(nodeRuns, 'test', it);
   if (build.status === 'completed' && !test) return { kind: 'test', iteration: it };
-  if (test?.status === 'completed' && (!review || review.status === 'failed')) return { kind: 'review', iteration: it };
+  if (test?.status === 'completed' && (!review || review.status === 'failed')) {
+    const opined = free && nodeRuns.some((n) => n.node === 'review' && n.status === 'completed' && n.iteration < it);
+    return opined ? { kind: 'pr', iteration: it } : { kind: 'review', iteration: it };
+  }
 
   const approved = (nodes: string[]) =>
     gates.filter((g) => g.kind === 'failure' && g.decision === 'approve' && nodes.includes(g.node) && !isCostGate(g)).length;
@@ -130,6 +135,7 @@ function derive({ run, nodeRuns, gates, retro, config }: StepInput): Step {
     return { kind: 'build', iteration: it + 1 };
   }
   if (verdict === 'changes') {
+    if (free) return { kind: 'build', iteration: it + 1 }; // the builder reads the opinion and answers it
     const changes = nodeRuns.filter((n) => n.node === 'review' && n.status === 'completed' && parse(n.output).verdict === 'changes').length;
     if (changes >= config.loop.maxReviewRounds * (1 + approved(['review']))) return { kind: 'open_failure_gate', node: 'review', count: changes };
     // D-160: the executor declined, the reviewer read the reason and still blocks. Another build would repeat the exchange: the human decides.
@@ -168,6 +174,19 @@ const reviewMarkdown = (model: string | null, v: Out, advisories: Finding[]) => 
   return [`## Review`, '', `Reviewer: ${model}`, `Verdict: **${v.verdict}**`,
     ...(blocking.length ? ['', ...blocking] : []),
     ...(advisory.length ? ['', '### Advisory (not blocking)', '', ...advisory] : [])].join('\n');
+};
+
+/** D-162: the builder's answer to the second opinion: the final message of the latest completed build that was shown one. */
+const replyOf = (rows: NodeRun[]): string => parse(rows.findLast((n) => n.node === 'build' && n.status === 'completed' && parse(n.output).reply !== undefined)?.output).reply ?? '';
+/** D-162: PR and merge-gate section for a `freehand` run: what the other family said, and what the builder answered. */
+const opinionMarkdown = (review: NodeRun, reply: string) => {
+  const fs = findingsOf(review.output);
+  const would = fs.filter((f) => f.severity === 'blocking');
+  const rest = fs.filter((f) => f.severity === 'advisory');
+  return [`## Second opinion`, '', `From: ${review.model}`, would.length ? `Would not merge yet: **${would.length} concern${would.length === 1 ? '' : 's'}**` : 'Would merge.',
+    ...(would.length ? ['', ...would.map((f) => `- ${f.text}`)] : []),
+    ...(rest.length ? ['', '### Also noted', '', ...rest.map((f) => `- ${f.text}`)] : []),
+    ...(reply || would.length ? ['', `## Builder's reply`, '', reply || '(none recorded)'] : [])].join('\n');
 };
 
 /** PR body/comment section for a failure gate overridden by the human: the note, every finding of the latest review, and advisories from earlier rounds. */
@@ -227,9 +246,16 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         const findings = findingsOf(prev('review')?.output).map((f, n) => ({ ...f, n: n + 1 })).filter((f) => f.severity === 'blocking');
         // D-160: rework continues the session that wrote the code, which still knows why it is the way it is. Not after an interruption (the row's own session is the one to inspect), a model change, or a lost file.
         const before = prev('build');
-        const continued = findings.length > 0 && !s.row && before?.status === 'completed' && before.model === model && before.session_file && existsSync(before.session_file)
+        const continued = (findings.length > 0 || (r.template === 'freehand' && findingsOf(prev('review')?.output).length > 0)) && !s.row && before?.status === 'completed' && before.model === model && before.session_file && existsSync(before.session_file)
           ? { file: before.session_file, costUsd: parse(before.output).session_cost_usd ?? before.cost_usd } : undefined;
-        const prompt = buildExecutorPrompt({
+        const free = r.template === 'freehand';
+        // D-162: the whole opinion, both severities, in the reviewer's words; the builder decides what to do with it.
+        const opinion = free ? findingsOf(prev('review')?.output) : [];
+        const prompt = free ? buildFreehandExecutorPrompt({
+          ...common(i, w), human_notes: humanNotes(gates), failure_output: failureOutput, artifacts_dir: k.stage(),
+          opinion: opinion.map((f) => `- ${f.severity === 'blocking' ? 'Would not merge until this is dealt with: ' : ''}${f.text}`).join('\n'),
+          spent: r.cost_usd.toFixed(2), cap: String(config.caps.itemCostUsd[i.tier ?? 'standard']),
+        }) : buildExecutorPrompt({
           ...common(i, w),
           prd_path: i.spec_path ? join(dirname(dirname(i.spec_path)), 'PRD.md') : '',
           iteration: s.iteration,
@@ -245,7 +271,8 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         // On success the head is recorded so an interrupted review can recover its pre-review SHA.
         const asked = new Set(findings.map((f) => f.n));
         const answers = parseAnswers(o.finalText).filter((a) => asked.has(a.n)); // an answer to a number that was not asked is dropped
-        const output = ok ? JSON.stringify({ head_sha: wt.headSha(w), session_cost_usd: o.sessionCostUsd, ...(continued && { resumed: true }), ...(answers.length && { answers }) })
+        const output = ok ? JSON.stringify({ head_sha: wt.headSha(w), session_cost_usd: o.sessionCostUsd, ...(continued && { resumed: true }), ...(answers.length && { answers }),
+          ...(opinion.length && { reply: o.finalText.trim().slice(0, 8000) }) })
           : o.status === 'completed' ? 'no commits ahead of origin/main'
           : o.status === 'error' || o.status === 'crashed' ? `${o.status}: ${o.error}` : o.status;
         end(ok ? 'completed' : 'failed', { output });
@@ -277,7 +304,9 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         // D-42: a run whose first review ran before D-106 finishes under the old rules, so that review's marker decides for the whole run.
         const first = rows.find((n) => n.node === 'review' && n.status === 'completed');
         const since = earlier && parse(first?.output).rules === REVIEW_RULES ? parse(earlier.output).pre_sha : undefined;
-        const prompt = buildReviewerPrompt({
+        const prompt = r.template === 'freehand' ? buildFreehandReviewerPrompt({
+          ...common(i, w), diff: git(w, ['diff', 'origin/main...HEAD'], { maxBuffer: 256 << 20 }), test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(gates),
+        }) : buildReviewerPrompt({
           ...common(i, w), diff: git(w, ['diff', 'origin/main...HEAD'], { maxBuffer: 256 << 20 }) /* node's 1 MiB default fails a large diff */, test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(gates),
           previous_findings: since ? findingsOf(earlier!.output).map((f, n) => `${n + 1}. [${f.severity}] ${f.text}`).join('\n') : '',
           rework_diff: since ? git(w, ['diff', `${since}..HEAD`], { maxBuffer: 256 << 20 }) : '',
@@ -297,9 +326,11 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         begin('pr', s.iteration, s.row);
         const cmd = i.test_cmd ?? config.defaultTestCmd;
         const tail = testText(lastRow(rows, 'test', ov ? undefined : s.iteration)?.output ?? null).split('\n').slice(1).slice(-20).join('\n');
-        const review = lastRow(rows, 'review', ov ? undefined : s.iteration);
+        const free = r.template === 'freehand';
+        const review = lastRow(rows, 'review', ov || free ? undefined : s.iteration);
         const md = ov ? overrideMarkdown(ov.gate, review,
           rows.filter((n) => n.node === 'review' && n.status === 'completed' && n.id !== review?.id).flatMap((n) => findingsOf(n.output)).filter((f) => f.severity === 'advisory'))
+          : free ? opinionMarkdown(review!, replyOf(rows))
           : reviewMarkdown(review!.model, parse(review!.output),
             rows.filter((n) => n.node === 'review' && n.status === 'completed').flatMap((n) => findingsOf(n.output)).filter((f) => f.severity === 'advisory'));
         await forge.pushBranch(w, r.branch!, ov?.sha);
@@ -335,6 +366,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         try { k.writeStaged('changes.diff', diff); } catch (e) { console.error(`factory: run ${runId}: staging changes.diff failed: ${errorMessage(e)}`); }
         const gate = k.attach(gates.some((g) => g.decision === 'override')
           ? 'judge the PR — failure gate overridden by the human; unresolved review findings are listed on it'
+          : r.template === 'freehand' ? `decide — tests pass. The second opinion has no veto; it and the builder's reply follow.\n\n${opinionMarkdown(lastRow(rows, 'review')!, replyOf(rows))}`
           : `approve — tests pass, ${lastRow(rows, 'review')?.model} approved`, { generated: { name: 'changes.diff', data: diff } });
         atomic(() => {
           store.openGate({

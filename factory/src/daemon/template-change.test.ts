@@ -166,6 +166,24 @@ test('nextStep (D-160): when every blocking finding raises again one the executo
   assert.deepEqual(step(rows(declined, review([again])), [], { config }), { kind: 'open_failure_gate', node: 'review', count: 2 });
 });
 
+test('nextStep, freehand (D-162): one second opinion, one answer, then the PR; no review budget', () => {
+  const free = { run: { ...baseRun, template: 'freehand' } as Run };
+  const opinion = (verdict: string) => nr('review', 1, 'completed', JSON.stringify({ verdict, findings: verdict === 'changes' ? [{ severity: 'blocking', text: 'a' }] : [] }));
+  assert.deepEqual(step(ok(1), [], free), { kind: 'review', iteration: 1 });
+  assert.deepEqual(step([...ok(1), opinion('approve')], [], free), { kind: 'pr', iteration: 1 });
+  assert.deepEqual(step([...ok(1), opinion('changes')], [], free), { kind: 'build', iteration: 2 });
+  assert.deepEqual(step([...ok(1), opinion('changes'), ...ok(2)], [], free), { kind: 'pr', iteration: 2 }); // not reviewed again
+  // a failed test after the answer is ordinary rework, and still ends at the PR without another opinion
+  const rows = [...ok(1), opinion('changes'), nr('build', 2, 'completed'), nr('test', 2, 'failed', 'exit 1')];
+  assert.deepEqual(step(rows, [], free), { kind: 'build', iteration: 3 });
+  assert.deepEqual(step([...rows, ...ok(3)], [], free), { kind: 'pr', iteration: 3 });
+  // the same rows under `change` go back to review
+  assert.deepEqual(step([...ok(1), opinion('changes'), ...ok(2)]), { kind: 'review', iteration: 2 });
+  // one `changes` opinion never opens a review failure gate, whatever the budget
+  const one = { ...config, loop: { ...config.loop, maxReviewRounds: 1 } };
+  assert.deepEqual(step([...ok(1), opinion('changes')], [], { ...free, config: one }), { kind: 'build', iteration: 2 });
+});
+
 // ── runChange against a real store, worktree and fake-omp ──
 
 const fakeOmp = join(import.meta.dirname, '../../test/fakes/fake-omp.ts');
@@ -175,15 +193,15 @@ const defaultScript: Script = ({ role, n }) => role === 'build'
   ? ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p factory && echo ${n} > factory/f${n}.txt`]
   : ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`];
 
-function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null } = {}) {
+function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null; template?: 'change' | 'freehand' } = {}) {
   const repos = makeRepos();
   const db = openDb(join(repos.dir, 'f.db'));
   const bus = createBus();
   const store = createStore(db, bus);
   t.after(() => { db.close(); rmSync(repos.dir, { recursive: true, force: true }); });
-  const item = store.createItem({ title: 'thing', body: 'do the thing', status: 'active', test_cmd: o.test_cmd ?? null });
+  const item = store.createItem({ title: 'thing', body: 'do the thing', status: 'active', test_cmd: o.test_cmd ?? null, template: o.template ?? 'change' });
   const wt = worktrees.createWorktree(repos.root, { itemId: item.id, attempt: 1, base: 'origin/main' });
-  const run = store.createRun({ item_id: item.id, template: 'change', attempt: 1 });
+  const run = store.createRun({ item_id: item.id, template: o.template ?? 'change', attempt: 1 });
   store.updateRun(run.id, { branch: wt.branch, worktree: wt.path });
   store.transitionRun(run.id, 'pending', 'running');
 
@@ -1070,4 +1088,39 @@ test('D-160: a resumed session that errors is replaced by one fresh session in t
   assert.deepEqual([f.resumes[1] !== undefined, f.resumes[2]], [true, undefined]);
   assert.deepEqual(f.rows().filter((n) => n.node === 'build').map((n) => [n.iteration, n.status]), [[1, 'completed'], [2, 'completed']]);
   assert.equal(f.store.listGates({ run_id: f.runId })[0].kind, 'merge');
+});
+
+test('freehand (D-162): short descriptive prompts, one opinion the builder answers, and a merge gate that shows both', async (t) => {
+  const f = setup(t, { template: 'freehand', script: (c) => {
+    if (c.role === 'review') return ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${changesOf({ severity: 'blocking', text: 'x is wrong' }, { severity: 'advisory', text: 'y is odd' })}`];
+    return c.n === 2 ? [...defaultScript(c), 'FAKE_OMP_TEXT=Fixed x. Left y: the item does not ask for it.'] : defaultScript(c);
+  } });
+  await runChange(f.ctx);
+  const [b1, b2] = f.prompts.filter((p) => p.role === 'build').map((p) => p.prompt);
+  const reviews = f.prompts.filter((p) => p.role === 'review');
+  assert.equal(reviews.length, 1); // the answer is not reviewed again
+  assert.equal(f.prompts.filter((p) => p.role === 'build').length, 2);
+  // descriptive, not procedural: no process list, no rules, and short
+  for (const p of [b1, reviews[0].prompt]) assert.doesNotMatch(p, /## Process|## Rules|\*\*Do not:\*\*|Rules for this round/);
+  assert.ok(b1.split(/\s+/).length < 320, `first build prompt is ${b1.split(/\s+/).length} words`);
+  assert.match(b1, /do the thing[\s\S]*## Where you are[\s\S]*This item has cost \$0\.00 so far; the human is asked before it passes \$/);
+  assert.ok(!b1.includes('A second opinion'));
+  assert.match(b2, /## A second opinion on your work[\s\S]*It has no veto[\s\S]*- Would not merge until this is dealt with: x is wrong\n- y is odd\n/);
+  assert.match(reviews[0].prompt, /You have no veto[\s\S]*factory\/f1\.txt/);
+  assert.equal(JSON.parse(f.row('build', 2)!.output!).reply, 'Fixed x. Left y: the item does not ask for it.');
+  assert.deepEqual(f.rows().map((n) => `${n.node}${n.iteration}`), ['build1', 'test1', 'review1', 'build2', 'test2', 'pr2', 'merge_gate2']);
+  const g = f.store.listGates({ run_id: f.runId })[0];
+  assert.equal(g.kind, 'merge');
+  assert.match(g.recommendation!, /^decide — tests pass\. The second opinion has no veto[\s\S]*Would not merge yet: \*\*1 concern\*\*\n\n- x is wrong\n\n### Also noted\n\n- y is odd\n\n## Builder's reply\n\nFixed x\. Left y: the item does not ask for it\./);
+  const pr = f.calls.find((c) => c[0] === 'openPr')![1] as { body: string };
+  assert.match(pr.body, /## Second opinion[\s\S]*## Builder's reply\n\nFixed x\./);
+});
+
+test('freehand (D-162): an opinion with no concerns goes straight to the PR', async (t) => {
+  const f = setup(t, { template: 'freehand' });
+  await runChange(f.ctx);
+  assert.deepEqual(f.rows().map((n) => `${n.node}${n.iteration}`), ['build1', 'test1', 'review1', 'pr1', 'merge_gate1']);
+  const g = f.store.listGates({ run_id: f.runId })[0];
+  assert.match(g.recommendation!, /Would merge\./);
+  assert.doesNotMatch(g.recommendation!, /Builder's reply/);
 });

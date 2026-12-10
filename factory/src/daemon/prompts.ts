@@ -10,6 +10,15 @@ export interface ReviewerVars {
   test_cmd: string; diff: string; test_output: string; human_notes: string; architecture_doc: string | null;
   previous_findings: string; rework_diff: string; executor_answers: string;
 }
+/** D-162: the `freehand` builder. opinion: the second opinion's findings, '' before there is one; spent/cap: the item's cost meter in dollars. */
+export interface FreehandExecutorVars {
+  item_id: number; title: string; body: string; spec: string; spec_path: string; test_cmd: string;
+  human_notes: string; failure_output: string; opinion: string; architecture_doc: string | null; artifacts_dir: string; spent: string; cap: string;
+}
+export interface FreehandReviewerVars {
+  item_id: number; title: string; body: string; spec: string; spec_path: string; test_cmd: string;
+  diff: string; test_output: string; human_notes: string; architecture_doc: string | null;
+}
 /**
  * ancestors: rendered ancestor titles/bodies, root first; human_notes: closed gates' notes across all of the item's runs;
  * previous_*: the latest earlier proposal (markdown, its attempt, its gate decision and note); '' on a first plan.
@@ -39,6 +48,8 @@ const load = (name: string) => readFileSync(new URL(`./prompts/${name}.md`, impo
 const EXECUTOR = load('executor');
 const REVIEWER = load('reviewer');
 const PLANNER = load('planner');
+const EXECUTOR_FREEHAND = load('executor-freehand');
+const REVIEWER_FREEHAND = load('reviewer-freehand');
 const LEARNER = load('learner');
 const CHALLENGER = load('challenger');
 
@@ -62,6 +73,8 @@ export function render(tpl: string, vars: Vars): string {
   return out.replace(/\{\{(\w+)\}\}/g, (_, k: string) => String(val(k)));
 }
 
+export const buildFreehandExecutorPrompt = (v: FreehandExecutorVars): string => render(EXECUTOR_FREEHAND, { ...v, architecture_doc: v.architecture_doc ?? '' });
+export const buildFreehandReviewerPrompt = (v: FreehandReviewerVars): string => render(REVIEWER_FREEHAND, { ...v, architecture_doc: v.architecture_doc ?? '' });
 export const buildExecutorPrompt = (v: ExecutorVars): string => render(EXECUTOR, { ...v, architecture_doc: v.architecture_doc ?? '' });
 export const buildPlannerPrompt = (v: PlannerVars): string => render(PLANNER, { ...v, architecture_doc: v.architecture_doc ?? '' });
 export const buildLearnerPrompt = (v: LearnerVars): string => render(LEARNER, { ...v, architecture_doc: v.architecture_doc ?? '' });
