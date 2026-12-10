@@ -16,6 +16,8 @@ export interface PolicyContext {
 export type Decision = { allow: true } | { allow: false; reason: string };
 
 const READ_ONLY = new Set<Role>(['review', 'plan', 'propose', 'challenge']);
+/** Read-only roles whose prompt hands them `artifacts_dir` (D-112): they may write there and nowhere else. */
+const STAGES = new Set<Role>(['plan', 'propose']);
 
 class Unparseable extends Error {}
 class Denied extends Error {}
@@ -150,7 +152,7 @@ interface Env { role: Role; ctx: PolicyContext; daemon: RegExp }
 
 /** Null when the write is allowed. `p` is absolute (a glob when `glob`), or null when only known at run time. */
 function writeRefusal(p: string | null, glob: boolean, recursive: boolean, what: string, { role, ctx }: Env): string | null {
-  if (READ_ONLY.has(role)) return R.readOnlyWrite(role, what);
+  if (READ_ONLY.has(role) && !(STAGES.has(role) && p !== null && within(p, ctx.artifactsDir))) return R.readOnlyWrite(role, what);
   if (p === null) return R.unknownTarget(what);
   if (within(p, ctx.artifactsDir)) return null;
   // The worktree itself usually lives under <repo>/.factory/worktrees/; only its own .factory/ is protected there.

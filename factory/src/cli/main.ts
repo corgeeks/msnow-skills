@@ -358,6 +358,7 @@ function describe(e: FactoryEvent): string {
   if (typeof d.status === 'string') parts.push(typeof d.from === 'string' ? `${d.from} -> ${d.status}` : d.status);
   if (e.type === 'gate.opened') parts.push(`gate #${d.id} ${d.kind}: ${d.question}`);
   if (e.type === 'gate.closed') parts.push(`gate #${d.id} ${d.decision}`);
+  if (e.type === 'session.denied') parts.push(`${e.node} session refused ${d.tool}: ${d.reason}`);
   if (typeof d.pr_url === 'string') parts.push(d.pr_url);
   if (e.type === 'main.red' || e.type === 'main.green') parts.push(String(d.sha ?? ''));
   return parts.join(' ');
