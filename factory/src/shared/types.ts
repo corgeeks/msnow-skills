@@ -89,7 +89,7 @@ export interface Config {
     reviewer: Record<string, string>; // author model family -> reviewer model
   };
   caps: { sessionMinutes: number; sessionCostUsd: number; itemCostUsd: Record<Tier, number> };
-  loop: { maxBuildAttempts: number; maxReviewRounds: number; maxParallel: number };
+  loop: { maxBuildAttempts: number; maxParallel: number };
   git: { stateCommitPrefix: string; stateCommitDebounceSec: number; commitState: boolean };
   defaultTestCmd: string;
   /** Repo-relative path of the architecture doc the prompts point agents at; null omits those references. */

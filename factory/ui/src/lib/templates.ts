@@ -10,6 +10,7 @@ const ids = (...n: string[]) => n.map((id) => ({ id, label: id }));
 
 // Mirrors docs/factory/architecture.md sections 5 (change), 5a (plan) and 5b (learn); update together. Unknown templates have no graph.
 export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
+  // D-162: `review` is one second opinion that the builder answers once; it does not loop.
   change: {
     nodes: ids('build', 'test', 'review', 'pr', 'merge_gate', 'merge', 'retro'),
     edges: [
