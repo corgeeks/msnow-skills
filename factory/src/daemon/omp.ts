@@ -17,9 +17,10 @@ export interface SessionOptions {
   resume?: { file: string; costUsd: number }; // a session to continue (--resume <file>) and what it had already cost: omp reports a resumed session's cost from its start
   command?: string[];          // default ['omp']; tests pass ['node', 'test/fakes/fake-omp.ts']
   onActivity?: (text: string) => void;
+  onDenial?: (d: Denial) => void; // D-156: as each refusal is seen, so it is not lost if the daemon stops before the session ends
   graceMs?: { ready?: number; exit?: number; abort?: number }; // defaults 30000 / 10000 / 15000; tests shrink them
 }
-export interface Denial { tool: string; input: string; reason: string }
+export interface Denial { tool: string; reason: string }
 export type SessionStatus = 'completed' | 'aborted' | 'error' | 'timeout' | 'cost_cap' | 'crashed';
 export interface SessionOutcome {
   status: SessionStatus;
@@ -50,13 +51,16 @@ function activityLine(toolName: string, args: Record<string, unknown> | undefine
 }
 // Loose view of omp RPC frames; every field is optional and read defensively.
 type Frame = {
-  type?: string; id?: string; toolName?: string; args?: Record<string, unknown>; status?: string; success?: boolean;
+  type?: string; id?: string; toolName?: string; args?: Record<string, unknown>; status?: string; success?: boolean; isError?: boolean;
   message?: { role?: string; content?: { type?: string; text?: string }[] };
   error?: { code?: string; message?: string };
   data?: { sessionFile?: string; sessionId?: string; cost?: unknown };
 };
 
 const SAFETY_EXTENSION = fileURLToPath(new URL('./safety-extension.ts', import.meta.url));
+
+/** Refusals in the extension's report file. */
+const denialsIn = (file: string): Denial[] => readLog(file).flatMap((l) => (l.type === 'denied' ? [{ tool: String(l.tool), reason: String(l.reason) }] : []));
 
 /** The safety extension's report file: one JSON object per line; a torn or missing line is skipped. */
 function readLog(file: string): Record<string, unknown>[] {
@@ -92,6 +96,7 @@ export function runSession(prompt: string, opts: SessionOptions): Promise<Sessio
     let sessionFile: string | null = null;
     let stderr = Buffer.alloc(0);
     let badLines = 0;
+    let reported = 0;
     let buf = '';
     let spawnError: string | null = null;
 
@@ -155,6 +160,9 @@ export function runSession(prompt: string, opts: SessionOptions): Promise<Sessio
             send({ type: 'abort' });
             abortT = later(grace.abort, kill);
           });
+          return;
+        case 'tool_execution_end': // a blocked call ends as an error; the extension wrote its line before blocking
+          if (f.isError) { const all = denialsIn(logFile); for (const d of all.slice(reported)) opts.onDenial?.(d); reported = all.length; }
           return;
         case 'tool_execution_start':
           opts.onActivity?.(activityLine(String(f.toolName), f.args));
@@ -222,7 +230,7 @@ export function runSession(prompt: string, opts: SessionOptions): Promise<Sessio
         status = 'crashed';
         error = parts.filter(Boolean).join('; ');
       }
-      const denials = readLog(logFile).flatMap((l) => (l.type === 'denied' ? [{ tool: String(l.tool), input: String(l.input), reason: String(l.reason) }] : []));
+      const denials = denialsIn(logFile);
       rmSync(logDir, { recursive: true, force: true });
       resolve({ status: status!, error, finalText, costUsd: Math.max(0, costUsd - (opts.resume?.costUsd ?? 0)), sessionCostUsd: costUsd, sessionId, sessionFile, denials });
     });

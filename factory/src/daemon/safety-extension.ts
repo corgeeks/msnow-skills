@@ -15,13 +15,14 @@ interface Api { on(event: 'tool_call', handler: (e: ToolCallEvent) => { block: t
 export default function safety(pi: Api): void {
   const { role, ctx, log } = JSON.parse(process.env.FACTORY_SAFETY ?? '') as SafetyConfig; // a throw here stops the extension loading, which the daemon sees
   const full: PolicyContext = { ...ctx, home: homedir() };
-  appendFileSync(log, JSON.stringify({ type: 'loaded' }) + '\n');
   pi.on('tool_call', (e) => {
     const call = { toolName: e.toolName, input: e.input ?? {} };
     let d: Decision;
     try { d = decide(role, call, full); } catch (err) { d = { allow: false, reason: `Refused: the session policy failed on this call (${err instanceof Error ? err.message : String(err)}).` }; }
     if (d.allow) return undefined;
-    appendFileSync(log, JSON.stringify({ type: 'denied', tool: e.toolName, input: JSON.stringify(call.input).slice(0, 300), reason: d.reason }) + '\n');
+    // The tool and the policy's reason only: raw arguments can hold a token or file contents, and the record is committed with the DB in shared mode.
+    appendFileSync(log, JSON.stringify({ type: 'denied', tool: e.toolName, reason: d.reason.slice(0, 300) }) + '\n');
     return { block: true, reason: d.reason };
   });
+  appendFileSync(log, JSON.stringify({ type: 'loaded' }) + '\n'); // after the hook is registered: the daemon prompts only a session that has it
 }

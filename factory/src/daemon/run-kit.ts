@@ -224,14 +224,21 @@ export function runKit(ctx: ChangeContext) {
       store.updateNodeRun(cur!.id, { profiles: JSON.stringify(names) });
       if (names.length) bus.publishActivity({ run_id: runId, node, text: `profiles: ${names.join(', ')}`, at: now() });
       const launch = async (resume?: { file: string; costUsd: number }) => {
+        // Recorded as they happen; whatever the session's end still finds is recorded after it.
+        let recorded = 0;
+        const record = (d: { tool: string; reason: string }) => {
+          store.recordRunEvent('session.denied', { item_id: run().item_id, run_id: runId, node }, { tool: d.tool, reason: d.reason });
+          recorded++;
+        };
         const out = await ctx.runSession(text ? `${PROFILE_OPEN}${text}${PROFILE_CLOSE}${prompt}` : prompt, {
           cwd, model, sessionDir: paths.sessionsDir, extensions, ...(resume !== undefined && { resume }),
           safety: { role: node, ctx: { worktree: cwd, artifactsDir: stagingDir, repoRoot: paths.root, port: config.port } },
           timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
           onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
+          onDenial: (d) => { try { record(d); } catch { /* the store is closing; the end of the session records it */ } },
         });
         // D-156: a refused call is part of the run's record; the session carried on.
-        for (const d of out.denials) store.recordRunEvent('session.denied', { item_id: run().item_id, run_id: runId, node }, { tool: d.tool, input: d.input, reason: d.reason });
+        for (const d of out.denials.slice(recorded)) record(d);
         if (out.denials.length) bus.publishActivity({ run_id: runId, node, text: `safety policy refused ${out.denials.length} tool call(s)`, at: now() });
         // Persisted before any fallible post-session work: reported spend must survive a later throw or stop.
         const spent = { cost_usd: cur!.cost_usd + out.costUsd, session_file: out.sessionFile ?? cur!.session_file };

@@ -86,7 +86,7 @@ const committer = createStateCommitter({
 onShutdown(async () => { committer.stop(); await committer.flush('shutdown'); });
 onShutdown(() => killAllSessions());
 installSignalHandlers({ server, db });
-engine = createEngine({ store, bus, config: { ...config, port }, paths, runSession, worktrees, forge, committer });
+engine = createEngine({ store, bus, config: { ...config, port: (server.address() as AddressInfo).port }, paths, runSession, worktrees, forge, committer });
 onShutdown(() => engine!.stop());
 console.log(`factory daemon listening on http://127.0.0.1:${(server.address() as AddressInfo).port} (root ${paths.root})`);
 await engine.start();

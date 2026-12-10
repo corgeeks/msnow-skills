@@ -215,10 +215,13 @@ test('safety (D-156): a build session\'s git push is refused and the session sti
     { toolName: 'bash', args: { command: 'git status' } },
   ]);
   const lines: string[] = [];
-  const r = await runSession('hi', opts({ onActivity: (t) => lines.push(t) }));
+  const live: string[] = [];
+  const r = await runSession('hi', opts({ onActivity: (t) => lines.push(t), onDenial: (d) => live.push(d.tool) }));
   assert.equal(r.status, 'completed');
+  assert.deepEqual(live, ['bash']); // reported while the session ran, not only at its end
   assert.deepEqual(lines, ['bash git push origin HEAD', 'bash git status']); // omp reports a blocked call as started; it ends as an error
   assert.equal(r.denials.length, 1);
+  assert.deepEqual(Object.keys(r.denials[0]), ['tool', 'reason']);
   assert.equal(r.denials[0].tool, 'bash');
   assert.match(r.denials[0].reason, /^Refused: `git push`\. The daemon pushes the branch/);
 });
@@ -236,7 +239,7 @@ test('safety (D-156): a review session\'s file write is refused; a planner may w
   assert.equal(rev.denials.length, 2);
   assert.match(rev.denials[0].reason, /session is read-only/);
   const plan = await run('plan');
-  assert.deepEqual(plan.denials.map((d) => d.input.includes('x.ts')), [true]);
+  assert.deepEqual(plan.denials.map((d) => d.reason.includes('x.ts')), [true]); // the reason names the path; the raw arguments (file content) are not kept
 });
 
 test('safety (D-156): a session whose safety extension did not load is not prompted', async () => {
