@@ -216,7 +216,7 @@ artifacts/
 **Personal or shared DB.**
 
 - `"commitState": false` (default, personal mode): nothing is committed; `.factory/live/factory.db` is the only copy, so back it up yourself. Add `factory.db` to `.factory/.gitignore`.
-- `"commitState": true` (shared mode, opt-in): the daemon snapshots its DB to `.factory/factory.db` and pushes debounced `factory: state` commits to the `factory/state` branch, never to `main` (D-159). Clones share the state: a fresh clone with no local DB starts from that branch. This repository sets it in `.factory/config.json`. Upgrading from a version that committed the snapshot to `main`: the running daemon keeps its local DB and creates `factory/state` at its next milestone; after that, the old `.factory/factory.db` on `main` is stale and you may `git rm --cached` it.
+- `"commitState": true` (shared mode, opt-in): the daemon snapshots its DB to `.factory/factory.db` and pushes debounced `factory: state` commits to the `factory/state` branch, never to `main` (D-159). Clones share the state: a fresh clone with no local DB starts from that branch. This repository sets it in `.factory/config.json`. Upgrading from a version that committed the snapshot to `main`: a daemon keeps its local DB (one without starts from the snapshot on `origin/main`) and creates `factory/state` at its next milestone; after that, the old `.factory/factory.db` on `main` is stale and you may `git rm --cached` it.
 
 > **A committed DB in a public repository is public.** It holds item titles and bodies, run output, and every gate note. Use personal mode, or a private repository, if that matters. Switching later does not remove a snapshot already in git history.
 

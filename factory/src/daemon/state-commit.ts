@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -23,14 +23,29 @@ function fetchStateBranch(cwd: string): string | null {
   return git(cwd, ['rev-parse', STATE_REF]);
 }
 
-/** Writes the snapshot on `origin`'s state branch to `dest` (tmp + rename); false when the branch does not exist. Throws when `origin` cannot be read. */
-export function seedFromStateBranch(cwd: string, dest: string): boolean {
+/** The shared snapshot as `<commit>:<path>`: the state branch tip, or before the first state commit (migration, D-159) the snapshot tracked on `origin/main`, never a checkout that may be behind it. Null when origin has neither. Throws when `origin` cannot be read. */
+function sharedSnapshot(cwd: string): string | null {
   const tip = fetchStateBranch(cwd);
-  if (!tip) return false;
-  const data = execFileSync('git', ['cat-file', 'blob', `${tip}:${STATE_PATH}`], { cwd, maxBuffer: Infinity, stdio: ['ignore', 'pipe', 'pipe'] });
-  writeFileSync(dest + '.tmp', data);
-  renameSync(dest + '.tmp', dest);
-  return true;
+  if (tip) return `${tip}:${STATE_PATH}`;
+  git(cwd, ['fetch', 'origin', 'main']);
+  const main = git(cwd, ['rev-parse', 'FETCH_HEAD']);
+  return git(cwd, ['ls-tree', '--name-only', main, '--', STATE_PATH]) ? `${main}:${STATE_PATH}` : null;
+}
+
+/**
+ * Creates the missing live DB `dest`: in shared mode from the shared snapshot on `origin`, else (or when origin has none) from the checkout's `checkoutDb` if present.
+ * Installed by hard link from a per-process temp file, so it never replaces a DB another starting daemon already installed and opened (that one wins).
+ */
+export function seedLiveDb(o: { root: string; dest: string; checkoutDb: string; shared: boolean }): void {
+  const src = o.shared ? sharedSnapshot(o.root) : null;
+  const data = src ? execFileSync('git', ['cat-file', 'blob', src], { cwd: o.root, maxBuffer: Infinity, stdio: ['ignore', 'pipe', 'pipe'] })
+    : existsSync(o.checkoutDb) ? readFileSync(o.checkoutDb) : null;
+  if (!data) return;
+  const tmp = `${o.dest}.${process.pid}.tmp`;
+  writeFileSync(tmp, data);
+  try { linkSync(tmp, o.dest); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+  } finally { rmSync(tmp, { force: true }); }
 }
 
 const DONE = ['completed', 'failed', 'cancelled'];

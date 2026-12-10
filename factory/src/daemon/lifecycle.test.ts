@@ -63,6 +63,33 @@ test('smoke: daemon starts, serves health, exits 0 on SIGTERM', async () => {
   assert.equal(git(origin, ['log', '-1', '--format=%s', 'main']), 'init'); // state never goes to main
 });
 
+test('shared mode migration: a checkout behind origin/main seeds from the snapshot tracked there, and the first state commit carries it', async () => {
+  const { dir, origin, root } = makeRepos();
+  // Another clone pushes the pre-D-159 snapshot to main; `root` never pulls it.
+  const other = join(dir, 'other');
+  git(dir, ['clone', origin, other]);
+  mkdirSync(join(other, '.factory'));
+  const db = openDb(join(other, '.factory/factory.db'));
+  createStore(db, createBus()).createItem({ title: 'tracked' });
+  db.close();
+  git(other, ['add', '-f', '.factory/factory.db']);
+  git(other, ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-m', 'snapshot']);
+  git(other, ['push', 'origin', 'main']);
+  const mainBefore = git(origin, ['rev-parse', 'main']);
+  mkdirSync(join(root, '.factory'));
+  writeFileSync(join(root, '.factory/config.json'), JSON.stringify({ git: { commitState: true } }));
+  const { child, base } = await startDaemon(root);
+  try {
+    const items = await (await fetch(`${base}/api/items`)).json();
+    assert.deepEqual(items.map((i: { title: string }) => i.title), ['tracked']);
+  } finally {
+    child.kill('SIGTERM'); // shutdown flush creates factory/state
+    await once(child, 'exit');
+  }
+  assert.equal(git(origin, ['log', '-1', '--format=%s', 'factory/state']), 'factory: state (shutdown)');
+  assert.equal(git(origin, ['rev-parse', 'main']), mainBefore);
+});
+
 test('shared mode: a fresh clone seeds its live DB from factory/state, not from a snapshot tracked on main', async () => {
   const { dir, origin, root } = makeRepos();
   const shared = JSON.stringify({ git: { commitState: true } });

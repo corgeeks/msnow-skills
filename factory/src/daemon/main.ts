@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { parseArgs } from 'node:util';
 import { loadConfig } from '../shared/config.ts';
@@ -11,7 +11,7 @@ import { createApiServer } from './http.ts';
 import { acquireInstanceLock, installSignalHandlers, onShutdown } from './lifecycle.ts';
 import { killAllSessions, runSession } from './omp.ts';
 import { resolvePaths, unignoredLocalConfig } from './paths.ts';
-import { createStateCommitter, seedFromStateBranch, STATE_BRANCH } from './state-commit.ts';
+import { createStateCommitter, seedLiveDb } from './state-commit.ts';
 import { createStore } from './store.ts';
 import * as worktrees from './worktrees.ts';
 
@@ -44,17 +44,12 @@ if (!config.git.commitState && !existsSync(paths.liveDb) && !existsSync(paths.co
 
 mkdirSync(paths.liveDir, { recursive: true });
 if (!existsSync(paths.liveDb)) {
-  // Shared mode seeds from the state branch (D-159); a snapshot tracked on main predates it and is only the fallback.
-  let seeded = false;
-  if (config.git.commitState) {
-    try {
-      seeded = seedFromStateBranch(paths.root, paths.liveDb);
-    } catch (e) {
-      console.error(`factory: cannot read ${STATE_BRANCH} from origin: ${(e as Error).message}`);
-      process.exit(1);
-    }
+  try {
+    seedLiveDb({ root: paths.root, dest: paths.liveDb, checkoutDb: paths.committedDb, shared: config.git.commitState });
+  } catch (e) {
+    console.error(`factory: cannot seed ${paths.liveDb}: ${(e as Error).message}`);
+    process.exit(1);
   }
-  if (!seeded && existsSync(paths.committedDb)) copyFileSync(paths.committedDb, paths.liveDb);
 }
 
 const db = openDb(paths.liveDb);
