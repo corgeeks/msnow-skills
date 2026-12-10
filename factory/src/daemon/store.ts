@@ -445,6 +445,8 @@ export function createStore(db: DatabaseSync, bus: Bus) {
     // ── events ──
     /** Persists and publishes an event that belongs to no item or run (`main.red`, `main.green`). */
     recordEvent(type: EventType, data: Record<string, unknown>): void { mutate(() => emit(type, {}, data)); },
+    /** Persists and publishes an event that belongs to an item, run or node (`session.denied`, D-156). */
+    recordRunEvent(type: EventType, scope: Scope, data: Record<string, unknown>): void { mutate(() => emit(type, scope, data)); },
     listEvents(f: { after?: number; limit?: number } = {}): FactoryEvent[] {
       return all<FactoryEvent & { data: string }>(`SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?`,
         f.after ?? 0, f.limit ?? 100).map((e) => ({ ...e, data: JSON.parse(e.data) }));

@@ -5,10 +5,12 @@ import { decide, type PolicyContext, type Role } from './policy.ts';
 const ctx: PolicyContext = {
   worktree: '/repo/.factory/worktrees/9-1', artifactsDir: '/repo/.factory/artifacts/runs/7', repoRoot: '/repo', port: 7317, home: '/home/u',
 };
-const ROLES: Record<'all' | 'build' | 'ro', Role[]> = {
+const ROLES: Record<'all' | 'build' | 'ro' | 'stage' | 'nostage', Role[]> = {
   all: ['build', 'review', 'plan', 'propose', 'challenge'],
   build: ['build'],
   ro: ['review', 'plan', 'propose', 'challenge'],
+  stage: ['plan', 'propose'], // read-only, but given an artifacts dir to write review material to (D-156)
+  nostage: ['review', 'challenge'],
 };
 
 // Each reason names what was refused and what to do instead.
@@ -133,7 +135,10 @@ const TABLE: Row[] = [
   ['build', ['write', { path: '/repo/.factory/worktrees/3-1/src/a.ts', content: '' }], FACTORY_DIR],
   ['build', ['write', { path: '/repo/.factory/artifacts/runs/8/x.md', content: '' }], FACTORY_DIR],
   ['build', ['write', { path: '/repo/.factory/artifacts/runs/7/plan.md', content: '# plan' }], 'allow'],
-  ['ro', ['write', { path: '/repo/.factory/artifacts/runs/7/plan.md', content: '# plan' }], RO_ONLY],
+  ['stage', ['write', { path: '/repo/.factory/artifacts/runs/7/plan.md', content: '# plan' }], 'allow'],
+  ['nostage', ['write', { path: '/repo/.factory/artifacts/runs/7/plan.md', content: '# plan' }], RO_ONLY],
+  ['stage', ['write', { path: '/repo/.factory/artifacts/runs/8/plan.md', content: '# plan' }], RO_ONLY],
+  ['stage', ['write', { path: 'src/a.ts', content: '' }], RO_ONLY],
   ['build', edit('.factory/config.json'), FACTORY_DIR],
   ['build', edit('src/a.ts', 'MV .factory/a.ts'), FACTORY_DIR],
   ['build', ['ast_edit', { ops: [{ pat: 'a', out: 'b' }], paths: ['src', '.factory/personas'] }], FACTORY_DIR],
@@ -146,9 +151,12 @@ const TABLE: Row[] = [
   ['build', '(cd /tmp); touch .factory/x', FACTORY_DIR],
   ['build', 'rm -rf $DIR', UNKNOWN],
   ['build', 'cp shot.png /repo/.factory/artifacts/runs/7/', 'allow'],
-  ['ro', 'cp shot.png /repo/.factory/artifacts/runs/7/', RO_ONLY],
+  ['stage', 'cp shot.png /repo/.factory/artifacts/runs/7/', 'allow'],
+  ['nostage', 'cp shot.png /repo/.factory/artifacts/runs/7/', RO_ONLY],
   ['build', 'echo done > /repo/.factory/artifacts/runs/7/notes.md', 'allow'],
-  ['ro', 'echo done > /repo/.factory/artifacts/runs/7/notes.md', RO_ONLY],
+  ['stage', 'echo done > /repo/.factory/artifacts/runs/7/notes.md', 'allow'],
+  ['nostage', 'echo done > /repo/.factory/artifacts/runs/7/notes.md', RO_ONLY],
+  ['stage', 'echo done > /repo/.factory/artifacts/runs/7/../../../factory.db', RO_ONLY],
   ['all', 'cat .factory/config.json', 'allow'],
   // explicit output destinations go through the same check
   ['build', 'curl -sSo .factory/x.json https://example.com', FACTORY_DIR],
@@ -165,7 +173,8 @@ const TABLE: Row[] = [
   ['ro', 'git diff --outp=d.patch', RO_GIT],
   ['ro', 'git stash show -p --output=out.patch', RO_GIT],
   ['build', 'git stash show -p --output=.factory/s.patch', FACTORY_DIR],
-  ['ro', 'curl -sS https://example.com -o /repo/.factory/artifacts/runs/7/page.html', RO_ONLY],
+  ['stage', 'curl -sS https://example.com -o /repo/.factory/artifacts/runs/7/page.html', 'allow'],
+  ['nostage', 'curl -sS https://example.com -o /repo/.factory/artifacts/runs/7/page.html', RO_ONLY],
   ['all', 'wget -qO- https://example.com/x && curl -s https://example.com -o /dev/null', 'allow'],
   // a recursive operation on a parent of .factory/ reaches into it (checked, never run)
   ['build', 'rm -rf /repo/.factory/worktrees/9-1', FACTORY_DIR],

@@ -8,6 +8,7 @@ import { git } from './git.ts';
 import { resolveProfiles } from './profiles.ts';
 import { computeRetro } from './retro.ts';
 import { ConflictError, type NodeRunPatch, type Store } from './store.ts';
+import type { Role } from './policy.ts';
 import type { ChangeContext } from './template-change.ts';
 import { costGatePrefix, isCostGate, type Config, type Gate, type ItemStatus, type NodeRun, type Run, type RunStatus, type Tier, type WorkItem } from '../shared/types.ts';
 
@@ -175,7 +176,7 @@ export function runKit(ctx: ChangeContext) {
       end('completed');
     },
     /** D-129: runs the profiles matching `i` and `node` into the session: skill instructions, persona files and personal learnings as one block ahead of the prompt, extensions as `-e`. A missing append or extension file throws (fails the node, D-41); `.factory/learnings.local.md` is optional. */
-    async session(i: WorkItem, node: string, prompt: string, model: string, cwd: string, o: { resume?: { file: string; costUsd: number } } = {}) {
+    async session(i: WorkItem, node: Role, prompt: string, model: string, cwd: string, o: { resume?: { file: string; costUsd: number } } = {}) {
       const r = resolveProfiles(config, { node, type: i.type, project_key: i.project_key });
       const abs = (p: string) => {
         if (p.trim() === '') throw new Error('session profile path is empty'); // resolve('') is the repo root, which omp would treat as extension discovery
@@ -225,9 +226,13 @@ export function runKit(ctx: ChangeContext) {
       const launch = async (resume?: { file: string; costUsd: number }) => {
         const out = await ctx.runSession(text ? `${PROFILE_OPEN}${text}${PROFILE_CLOSE}${prompt}` : prompt, {
           cwd, model, sessionDir: paths.sessionsDir, extensions, ...(resume !== undefined && { resume }),
+          safety: { role: node, ctx: { worktree: cwd, artifactsDir: stagingDir, repoRoot: paths.root, port: config.port } },
           timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
           onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
         });
+        // D-156: a refused call is part of the run's record; the session carried on.
+        for (const d of out.denials) store.recordRunEvent('session.denied', { item_id: run().item_id, run_id: runId, node }, { tool: d.tool, input: d.input, reason: d.reason });
+        if (out.denials.length) bus.publishActivity({ run_id: runId, node, text: `safety policy refused ${out.denials.length} tool call(s)`, at: now() });
         // Persisted before any fallible post-session work: reported spend must survive a later throw or stop.
         const spent = { cost_usd: cur!.cost_usd + out.costUsd, session_file: out.sessionFile ?? cur!.session_file };
         store.updateNodeRun(cur!.id, spent);

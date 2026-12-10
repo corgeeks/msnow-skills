@@ -818,11 +818,11 @@ test('profiles reach the session: -e once per extension, one prompt block with s
   f.bus.subscribeActivity((a) => acts.push(a));
   await runChange(f.ctx);
   const a = f.argv('build');
-  assert.deepEqual(a.flatMap((x, i) => (x === '-e' ? [a[i + 1]] : [])), [join(f.root, 'ext.ts')]);
+  assert.deepEqual(a.flatMap((x, i) => (x === '-e' && !a[i + 1].endsWith('safety-extension.ts') ? [a[i + 1]] : [])), [join(f.root, 'ext.ts')]);
   assert.ok(!a.includes('--append-system-prompt'));
   assert.equal(f.appended('build'), 'Read skill://impeccable before you start; follow it.\n\n## ui\n\nBe a picky UI reviewer.\n\n## Personal learnings\n\nPrefer small diffs.\n');
   assert.equal(f.appended('review'), '## Personal learnings\n\nPrefer small diffs.\n'); // profile 'ui' is build-only
-  assert.deepEqual(f.argv('review').filter((x) => x === '-e').length, 1); // 'mine' matches every node
+  assert.deepEqual(f.argv('review').filter((x) => x === '-e').length, 2); // 'mine' matches every node, plus the safety extension (D-156)
   assert.deepEqual(acts.filter((x) => x.node === 'build').map((x) => x.text).slice(0, 1), ['profiles: ui, mine']);
   assert.deepEqual(JSON.parse(f.row('build', 1)!.profiles!), ['ui', 'mine']); // survives for late subscribers
 });
@@ -880,7 +880,7 @@ test('an extension named twice (relative and a non-normalized absolute alias) is
   f.ctx.config = { ...f.ctx.config, sessions: [...f.ctx.config.sessions, { name: 'abs', match: {}, extensions: [`${f.root}/./ext.ts`] }] };
   await runChange(f.ctx);
   const a = f.argv('build');
-  assert.deepEqual(a.flatMap((x, i) => (x === '-e' ? [a[i + 1]] : [])), [join(f.root, 'ext.ts')]);
+  assert.deepEqual(a.flatMap((x, i) => (x === '-e' && !a[i + 1].endsWith('safety-extension.ts') ? [a[i + 1]] : [])), [join(f.root, 'ext.ts')]);
   assert.ok(f.appended('build').includes('## ui\n\n    indented();\n'));
   assert.ok(f.appended('build').endsWith('## Personal learnings\n\n\tfirst\n'));
 });

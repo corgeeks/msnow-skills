@@ -1,4 +1,9 @@
 import { spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { SafetyConfig } from './safety-extension.ts';
 
 export interface SessionOptions {
   cwd: string;                 // worktree path
@@ -8,11 +13,13 @@ export interface SessionOptions {
   timeoutMs: number;           // enforced by the runner, NOT --max-time
   appendSystemPrompt?: string; // passed as --append-system-prompt
   extensions?: string[];       // each passed as -e <path>
+  safety: Pick<SafetyConfig, 'role' | 'ctx'>; // D-156: the session's role and where it works; the safety policy is always loaded, there is no way to omit it
   resume?: { file: string; costUsd: number }; // a session to continue (--resume <file>) and what it had already cost: omp reports a resumed session's cost from its start
   command?: string[];          // default ['omp']; tests pass ['node', 'test/fakes/fake-omp.ts']
   onActivity?: (text: string) => void;
   graceMs?: { ready?: number; exit?: number; abort?: number }; // defaults 30000 / 10000 / 15000; tests shrink them
 }
+export interface Denial { tool: string; input: string; reason: string }
 export type SessionStatus = 'completed' | 'aborted' | 'error' | 'timeout' | 'cost_cap' | 'crashed';
 export interface SessionOutcome {
   status: SessionStatus;
@@ -22,6 +29,7 @@ export interface SessionOutcome {
   sessionCostUsd: number;      // the session's cost from its start, as omp reports it
   sessionId: string | null;
   sessionFile: string | null;  // get_state.data.sessionFile
+  denials: Denial[];           // tool calls the safety policy refused (D-156)
 }
 
 const live = new Set<number>();
@@ -48,18 +56,30 @@ type Frame = {
   data?: { sessionFile?: string; sessionId?: string; cost?: unknown };
 };
 
+const SAFETY_EXTENSION = fileURLToPath(new URL('./safety-extension.ts', import.meta.url));
+
+/** The safety extension's report file: one JSON object per line; a torn or missing line is skipped. */
+function readLog(file: string): Record<string, unknown>[] {
+  let text: string;
+  try { text = readFileSync(file, 'utf8'); } catch { return []; }
+  return text.split('\n').flatMap((l) => { try { return l ? [JSON.parse(l) as Record<string, unknown>] : []; } catch { return []; } });
+}
+
 export function runSession(prompt: string, opts: SessionOptions): Promise<SessionOutcome> {
   const grace = { ready: opts.graceMs?.ready ?? 30_000, exit: opts.graceMs?.exit ?? 10_000, abort: opts.graceMs?.abort ?? 15_000 };
   const [cmd, ...pre] = opts.command ?? ['omp'];
   const args = [...pre, '--mode', 'rpc', '--no-ui', '--approval-mode', 'yolo', '--model', opts.model, '--cwd', opts.cwd,
     '--session-dir', opts.sessionDir, '--max-cost', String(opts.maxCostUsd + (opts.resume?.costUsd ?? 0))]; // the cap is for this launch
   for (const e of opts.extensions ?? []) args.push('-e', e);
+  args.push('-e', SAFETY_EXTENSION); // last: it judges a call as the other extensions left it
+  const logDir = mkdtempSync(join(tmpdir(), 'factory-safety-'));
+  const logFile = join(logDir, 'log.jsonl');
   if (opts.resume !== undefined) args.push('--resume', opts.resume.file);
   if (opts.appendSystemPrompt !== undefined) args.push('--append-system-prompt', opts.appendSystemPrompt);
 
   const { promise, resolve } = Promise.withResolvers<SessionOutcome>();
   {
-    const child = spawn(cmd, args, { detached: true, stdio: ['pipe', 'pipe', 'pipe'], cwd: opts.cwd });
+    const child = spawn(cmd, args, { detached: true, stdio: ['pipe', 'pipe', 'pipe'], cwd: opts.cwd, env: { ...process.env, FACTORY_SAFETY: JSON.stringify({ ...opts.safety, log: logFile } satisfies SafetyConfig) } });
     const pid = child.pid;
     if (pid !== undefined) live.add(pid);
 
@@ -126,6 +146,8 @@ export function runSession(prompt: string, opts: SessionOptions): Promise<Sessio
           if (!readyT) return;
           cancel(readyT);
           readyT = undefined;
+          // omp swallows an extension that fails to load: without the policy in place the session must not get its prompt.
+          if (!readLog(logFile).some((l) => l.type === 'loaded')) { error = 'the safety extension did not load'; kill(); return; }
           send({ id: 'p1', type: 'prompt', message: prompt });
           timeoutT = later(opts.timeoutMs, () => {
             status = 'timeout';
@@ -200,7 +222,9 @@ export function runSession(prompt: string, opts: SessionOptions): Promise<Sessio
         status = 'crashed';
         error = parts.filter(Boolean).join('; ');
       }
-      resolve({ status: status!, error, finalText, costUsd: Math.max(0, costUsd - (opts.resume?.costUsd ?? 0)), sessionCostUsd: costUsd, sessionId, sessionFile });
+      const denials = readLog(logFile).flatMap((l) => (l.type === 'denied' ? [{ tool: String(l.tool), input: String(l.input), reason: String(l.reason) }] : []));
+      rmSync(logDir, { recursive: true, force: true });
+      resolve({ status: status!, error, finalText, costUsd: Math.max(0, costUsd - (opts.resume?.costUsd ?? 0)), sessionCostUsd: costUsd, sessionId, sessionFile, denials });
     });
   }
   return promise;

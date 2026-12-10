@@ -14,6 +14,7 @@ import type { ChangeContext } from './template-change.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
 
 const fake = fileURLToPath(new URL('../../test/fakes/fake-omp.ts', import.meta.url));
+const SAFETY = fileURLToPath(new URL('./safety-extension.ts', import.meta.url));
 
 beforeEach(() => {
   for (const k of Object.keys(process.env)) if (k.startsWith('FAKE_OMP_')) delete process.env[k];
@@ -21,7 +22,8 @@ beforeEach(() => {
 
 function opts(extra: Partial<SessionOptions> = {}): SessionOptions {
   const dir = mkdtempSync(join(tmpdir(), 'omp-test-'));
-  return { cwd: dir, model: 'm/x', sessionDir: dir, maxCostUsd: 1.5, timeoutMs: 10_000, command: ['node', fake], ...extra };
+  const safety = { role: 'build' as const, ctx: { worktree: dir, artifactsDir: join(dir, 'staging'), repoRoot: dir, port: 7317 } };
+  return { cwd: dir, model: 'm/x', sessionDir: dir, maxCostUsd: 1.5, timeoutMs: 10_000, command: ['node', fake], safety, ...extra };
 }
 
 function gone(pid: number): boolean {
@@ -40,7 +42,7 @@ test('complete: status, text, cost, session, activity', async () => {
   process.env.FAKE_OMP_SCENARIO = 'complete';
   const lines: string[] = [];
   const r = await runSession('hi', opts({ onActivity: (t) => lines.push(t) }));
-  assert.deepEqual(r, { status: 'completed', error: null, finalText: 'ok', costUsd: 0.01, sessionCostUsd: 0.01, sessionId: 'fake-session', sessionFile: '/fake/session.jsonl' });
+  assert.deepEqual(r, { status: 'completed', error: null, finalText: 'ok', costUsd: 0.01, sessionCostUsd: 0.01, sessionId: 'fake-session', sessionFile: '/fake/session.jsonl', denials: [] });
   assert.deepEqual(lines, ['read a.txt', 'bash ls']);
   process.env.FAKE_OMP_TEXT = 'custom text';
   assert.equal((await runSession('hi', opts())).finalText, 'custom text');
@@ -134,10 +136,11 @@ test('argv flags', async () => {
   await runSession('hi', opts({ appendSystemPrompt: 'be brief' }));
   argv = JSON.parse(readFileSync(file, 'utf8'));
   assert.equal(val('--append-system-prompt'), 'be brief');
-  assert.ok(!argv.includes('-e'));
+  const exts = () => argv.flatMap((a, i) => (a === '-e' ? [argv[i + 1]] : []));
+  assert.deepEqual(exts(), [SAFETY]); // always loaded
   await runSession('hi', opts({ extensions: ['/x/a.ts', '/x/b.ts'] }));
   argv = JSON.parse(readFileSync(file, 'utf8'));
-  assert.deepEqual(argv.flatMap((a, i) => (a === '-e' ? [argv[i + 1]] : [])), ['/x/a.ts', '/x/b.ts']);
+  assert.deepEqual(exts(), ['/x/a.ts', '/x/b.ts', SAFETY]); // last, so it judges a call as the others left it
 });
 
 test('resume (D-160): --resume <file>, the cost cap raised by what the session had cost, and only the new spend reported', async () => {
@@ -186,7 +189,7 @@ test('session profiles: one -e per extension, no --append-system-prompt, and the
     k.begin('build', 1);
     await k.session(item, 'build', 'hi', 'm/x', root);
     const argv: string[] = JSON.parse(readFileSync(file, 'utf8'));
-    assert.deepEqual(argv.flatMap((a, i) => (a === '-e' ? [argv[i + 1]] : [])), [join(root, 'a.ts'), join(root, 'b.ts')]);
+    assert.deepEqual(argv.flatMap((a, i) => (a === '-e' ? [argv[i + 1]] : [])), [join(root, 'a.ts'), join(root, 'b.ts'), SAFETY]);
     assert.ok(!argv.includes('--append-system-prompt'));
     assert.equal(sent, `${PROFILE_OPEN}Read skill://impeccable before you start; follow it.\n\n## ui\n\nBe a picky UI reviewer.\n\n## Personal learnings\n\nPrefer small diffs.\n${PROFILE_CLOSE}hi`);
   } finally { db.close(); }
@@ -204,3 +207,64 @@ test('killAllSessions: pending session resolves crashed', async () => {
   killAllSessions();
 });
 
+
+// D-156: sessions run the way the daemon runs them (RPC child, safety extension loaded), with the real policy deciding.
+test('safety (D-156): a build session\'s git push is refused and the session still finishes; the refusal is reported', async () => {
+  process.env.FAKE_OMP_TOOLS = JSON.stringify([
+    { toolName: 'bash', args: { command: 'git push origin HEAD' } },
+    { toolName: 'bash', args: { command: 'git status' } },
+  ]);
+  const lines: string[] = [];
+  const r = await runSession('hi', opts({ onActivity: (t) => lines.push(t) }));
+  assert.equal(r.status, 'completed');
+  assert.deepEqual(lines, ['bash git push origin HEAD', 'bash git status']); // omp reports a blocked call as started; it ends as an error
+  assert.equal(r.denials.length, 1);
+  assert.equal(r.denials[0].tool, 'bash');
+  assert.match(r.denials[0].reason, /^Refused: `git push`\. The daemon pushes the branch/);
+});
+
+test('safety (D-156): a review session\'s file write is refused; a planner may write to its artifacts dir only', async () => {
+  const o = opts();
+  const art = o.safety.ctx.artifactsDir;
+  process.env.FAKE_OMP_TOOLS = JSON.stringify([
+    { toolName: 'write', args: { path: join(o.cwd, 'x.ts'), content: '' } },
+    { toolName: 'write', args: { path: join(art, 'plan.md'), content: '' } },
+  ]);
+  const run = (role: 'review' | 'plan') => runSession('hi', { ...o, safety: { ...o.safety, role } });
+  const rev = await run('review');
+  assert.equal(rev.status, 'completed');
+  assert.equal(rev.denials.length, 2);
+  assert.match(rev.denials[0].reason, /session is read-only/);
+  const plan = await run('plan');
+  assert.deepEqual(plan.denials.map((d) => d.input.includes('x.ts')), [true]);
+});
+
+test('safety (D-156): a session whose safety extension did not load is not prompted', async () => {
+  process.env.FAKE_OMP_SCENARIO = 'no_extension';
+  const r = await runSession('hi', opts());
+  assert.equal(r.status, 'crashed');
+  assert.match(r.error ?? '', /safety extension did not load/);
+  assert.equal(r.finalText, '');
+});
+
+test('safety (D-156): a refused call is recorded as a session.denied event on the run and node', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'omp-denied-'));
+  process.env.FAKE_OMP_TOOLS = JSON.stringify([{ toolName: 'bash', args: { command: 'git push' } }]);
+  const db = openDb(join(root, 'f.db'));
+  try {
+    const store = createStore(db, createBus());
+    const item = store.createItem({ title: 't', body: '', status: 'active' });
+    const run = store.createRun({ item_id: item.id, template: 'change', attempt: 1 });
+    const ctx = {
+      runId: run.id, stopped: () => false, store, bus: createBus(), config: structuredClone(DEFAULT_CONFIG),
+      paths: { root, packageDir: root, sessionsDir: root, artifactsDir: root },
+      runSession: (prompt: string, o: SessionOptions) => runSession(prompt, { ...o, command: ['node', fake] }),
+    } as unknown as ChangeContext;
+    const k = runKit(ctx);
+    k.begin('build', 1);
+    assert.equal((await k.session(item, 'build', 'hi', 'm/x', root)).status, 'completed');
+    const [e] = store.listEvents().filter((x) => x.type === 'session.denied');
+    assert.deepEqual([e.item_id, e.run_id, e.node, e.data.tool], [item.id, run.id, 'build', 'bash']);
+    assert.match(String(e.data.reason), /^Refused: `git push`/);
+  } finally { db.close(); }
+});
