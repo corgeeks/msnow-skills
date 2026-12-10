@@ -72,7 +72,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     assert.deepEqual(retro.failures, ['test #1: exit 1']);
   });
 
-  await t.test('review changes then rework', async (t) => {
+  await t.test('a second opinion with a concern: the builder answers once, and the PR follows without another review', async (t) => {
     const script: Script = (c) => c.role === 'review' && c.n === 1
       ? { FAKE_OMP_SCENARIO: 'complete', FAKE_OMP_TEXT: '```json\n{"verdict":"changes","findings":[{"severity":"blocking","text":"rename x"}]}\n```' }
       : defaultScript(c);
@@ -82,7 +82,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     const review = (it: number) => out(rows.find((n) => n.node === 'review' && n.iteration === it)!.output);
     assert.equal(review(1).verdict, 'changes');
     assert.ok(rows.some((n) => n.node === 'build' && n.iteration === 2));
-    assert.equal(review(2).verdict, 'approve');
+    assert.equal(rows.filter((n) => n.node === 'review').length, 1);
     assert.deepEqual(Object.keys(f.gh().prs), ['1']);
     await f.decide(gate.id, 'approve');
     await waitFor(() => f.store.getItem(item.id).status === 'done' && f.store.getRetro(run.id));
@@ -135,31 +135,6 @@ test('e2e', { concurrency: 1 }, async (t) => {
   };
   const testedHead = (f: F, runId: number) => out(f.nodes(runId).findLast((n) => n.node === 'test')!.output).head_sha;
 
-  await t.test('override of a review-exhausted gate opens the PR and merge gate for the tested SHA', async (t) => {
-    const f = await setupFactory(t, { script: changes('rename x') });
-    const { item, gate, run } = await reviewGate(f);
-    const sha = testedHead(f, run.id);
-    assert.equal(f.git(['rev-parse', `refs/heads/factory/${item.id}-1`]), sha);
-    assert.equal((await f.rawDecide(gate.id, 'override', 'good enough')).status, 200);
-    const mg = await waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === 'merge'));
-    assert.equal(mg.run_id, run.id);
-    const r = f.store.getRun(run.id);
-    assert.equal(r.head_sha, sha);
-    assert.equal(f.store.getItem(item.id).status, 'active');
-    assert.equal(f.git(['ls-remote', 'origin', `factory/${item.id}-1`]).split(/\s/)[0], sha);
-    const pr = f.gh().prs['1'];
-    for (const text of [pr.body, pr.comments[0]]) {
-      assert.match(text, /Overridden by the human/);
-      assert.match(text, /Note: good enough/);
-      assert.match(text, /- \[blocking\] rename x/);
-      assert.match(text, /- \[advisory\] style r2/);
-      assert.match(text, /- \[advisory, earlier round\] style r1/);
-    }
-    assert.ok(!f.nodes(run.id).some((n) => n.node === 'build' && n.iteration === 3));
-    await f.decide(mg.id, 'approve');
-    await waitFor(() => f.store.getItem(item.id).status === 'done' && f.store.getRetro(run.id));
-  });
-
   await t.test('override is a 400 when the latest test failed, even if an older test passed at the tip', async (t) => {
     const f = await setupFactory(t);
     writeFileSync(join(f.T, 'fail'), '');
@@ -182,58 +157,12 @@ test('e2e', { concurrency: 1 }, async (t) => {
     assert.equal(f.store.getItem(item.id).status, 'blocked');
   });
 
-  await t.test('override is a 400 when the branch moved', async (t) => {
-    const f = await setupFactory(t, { script: changes('rename x') });
-    const { gate, run } = await reviewGate(f);
-    gitOut(f.store.getRun(run.id).worktree!, ['commit', '--allow-empty', '-qm', 'moved']);
-    assert.equal((await f.rawDecide(gate.id, 'override')).status, 400);
-    assert.equal(f.store.listGates({ open: true })[0].id, gate.id);
-  });
-
   await t.test('override is a 400 on a merge gate, open or closed', async (t) => {
     const f = await setupFactory(t);
     const { gate } = await toMergeGate(f);
     assert.equal((await f.rawDecide(gate.id, 'override')).status, 400);
     await f.decide(gate.id, 'reject');
     assert.equal((await f.rawDecide(gate.id, 'override')).status, 400);
-  });
-
-  await t.test('a PR head that is not the tested SHA fails the pr node', async (t) => {
-    const f = await setupFactory(t, { script: changes('rename x') });
-    const { item, gate, run } = await reviewGate(f);
-    const real = f.forge.prState;
-    f.forge.prState = async (n) => ({ ...(await real(n)), headRefOid: 'deadbeef' });
-    await f.decide(gate.id, 'override');
-    await waitFor(() => f.store.getRun(run.id).status === 'failed' && f.store.getRetro(run.id));
-    const pr = f.nodes(run.id).find((n) => n.node === 'pr')!;
-    assert.equal(pr.status, 'failed');
-    assert.match(out(pr.output).error, /not the tested SHA/);
-    assert.match(f.store.getRetro(run.id)!.notes, /^node pr errored: /);
-    assert.equal(f.store.getItem(item.id).status, 'ready');
-    assert.ok(!f.store.listGates({ open: true }).some((g) => g.kind === 'merge'));
-  });
-
-  await t.test('a restart after the PR opened keeps the override: a mismatched head still fails the pr node', async (t) => {
-    const f = await setupFactory(t, { script: changes('rename x') });
-    const { gate, run } = await reviewGate(f);
-    const realOpen = f.forge.openPr;
-    let stopping: Promise<void> | undefined;
-    f.forge.openPr = async (a) => { const pr = await realOpen(a); stopping = f.engine.stop(); return pr; };
-    await f.decide(gate.id, 'override', 'good enough');
-    await waitFor(() => stopping);
-    await stopping;
-    assert.equal(f.nodes(run.id).find((n) => n.node === 'pr')!.status, 'running');
-    f.forge.openPr = realOpen;
-    const real = f.forge.prState;
-    f.forge.prState = async (n) => ({ ...(await real(n)), headRefOid: 'deadbeef' });
-    f.engine = f.newEngine();
-    await f.engine.start();
-    await waitFor(() => f.store.getRun(run.id).status === 'failed' && f.store.getRetro(run.id));
-    const prs = f.nodes(run.id).filter((n) => n.node === 'pr');
-    assert.deepEqual(prs.map((n) => n.status), ['failed']);
-    assert.match(out(prs[0].output).error, /not the tested SHA/);
-    assert.equal(Object.keys(f.gh().prs).length, 1);
-    assert.ok(!f.store.listGates({ open: true }).some((g) => g.kind === 'merge'));
   });
 
   await t.test('merge-gate reject', async (t) => {
@@ -334,7 +263,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     assert.equal(updates[1].output, INTERRUPTED);
     const builds = f.nodes(run.id).filter((n) => n.node === 'build');
     assert.deepEqual(builds.map((n) => [n.id, n.iteration, n.status]), [[build.id, 1, 'completed']]);
-    assert.match(f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt, /## Resume/);
+    assert.match(f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt, /An earlier session on it was cut off/);
     await f.decide(gate.id, 'approve');
     await waitFor(() => f.store.getItem(item.id).status === 'done');
   });

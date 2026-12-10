@@ -181,7 +181,7 @@ Create `.factory/config.json` in the repository root. Every key is optional and 
     "reviewer": { "anthropic": "openai-codex/gpt-6.2-sol", "openai-codex": "anthropic/claude-opus-5-5" }
   },
   "caps": { "sessionMinutes": 30, "sessionCostUsd": 5, "itemCostUsd": { "heavy": 8, "standard": 3, "light": 1 } },
-  "loop": { "maxBuildAttempts": 3, "maxReviewRounds": 3, "maxParallel": 2 },
+  "loop": { "maxBuildAttempts": 3, "maxParallel": 2 },
   "git": { "stateCommitPrefix": "factory: state", "stateCommitDebounceSec": 60, "commitState": false },
   "defaultTestCmd": "npm ci --no-audit --no-fund && npm test",
   "architectureDoc": "docs/architecture.md",
@@ -192,7 +192,7 @@ Create `.factory/config.json` in the repository root. Every key is optional and 
 - `port` — HTTP/UI port.
 - `roles` — `planner` is parsed but does not select the plan loop's model: the planner session runs at `executor.heavy`, so change that to change the planner. `executor` model per tier (`heavy`, `standard`, `light`); `reviewer` maps an executor's model family to the model that reviews it (an open map). Review always crosses families.
 - `caps` — `sessionMinutes` and `sessionCostUsd` limit one omp session; `itemCostUsd` (per tier, each > 0) limits an item's total spend across runs. At the cap the item stops at a cost gate for you to decide.
-- `loop` — `maxParallel` items at once, `maxBuildAttempts` per run, `maxReviewRounds`.
+- `loop` — `maxParallel` items at once, `maxBuildAttempts` per run.
 - `git` — `stateCommitPrefix` and `stateCommitDebounceSec` for state commits; `commitState` chooses committed or personal DB (below).
 - `defaultTestCmd` — the test step for any item without its own `--test-cmd`. Runs in the item's worktree.
 - `architectureDoc` — repo-relative path of the design doc the planner reads, or `null` for none. The default points at this repository's doc, so set it or `null`.
@@ -273,7 +273,7 @@ factory approve <gate-id> --note "ok"    # squash-merges the PR
 factory reject <gate-id> --note "why"    # closes the run, item back to ready; the note is posted on the PR
 ```
 
-If a node exhausts its attempts, a **failure gate** opens: `approve` grants another full budget, `reject` cancels the item, and `override` skips to the merge gate with the last tested commit. A review failure gate (after `maxReviewRounds` rounds of requested changes, 3 by default) is final and cannot be approved for another round: override it, or reject it. `override` is accepted only on a review or test failure gate (not build, and not a cost gate), and only when the run's latest test passed on exactly the commit the run branch now points at; otherwise the API refuses it. At `caps.itemCostUsd` a **cost gate** opens: `approve` grants one more tier cap of headroom, `reject` cancels the item. Items can wait on others (`add --depends-on 1,2`); `factory undep <id> <depends-on-id>` removes an edge that is blocking one.
+If build or test exhausts its attempts, a **failure gate** opens: `approve` grants another full budget and `reject` cancels the item. Review never opens one: the other model family gives one opinion, the builder answers it once, and your merge gate shows both (D-162). At `caps.itemCostUsd` a **cost gate** opens: `approve` grants one more tier cap of headroom, `reject` cancels the item. Items can wait on others (`add --depends-on 1,2`); `factory undep <id> <depends-on-id>` removes an edge that is blocking one.
 
 **First plan loop.** For a larger goal, let the planner split it:
 
@@ -293,7 +293,7 @@ factory start --all       # queue every ready leaf
 - `status [--json]` — counts, active items, open gates, waiting items.
 - `show <id> [--json]` — item detail with runs and gates.
 - `brief <id>` — markdown brief of an item (children, runs, gates, latest plan proposal, last retro).
-- `add --title T [--type TYPE] [--parent id] [--project KEY] [--body BODY] [--spec path] [--tier heavy|standard|light] [--template change|plan|learn|freehand] [--test-cmd c] [--depends-on 1,2] [--ready]` — create an item; prints its id. `--template freehand` runs a code item with the method left to the model: a short prompt that describes the outcome and the environment, one second opinion from the other model family that cannot block, the builder's answer, and your merge gate showing both (D-162).
+- `add --title T [--type TYPE] [--parent id] [--project KEY] [--body BODY] [--spec path] [--tier heavy|standard|light] [--template change|plan|learn] [--test-cmd c] [--depends-on 1,2] [--ready]` — create an item; prints its id.
 - `project add KEY --name N [--description D]`, `projects` — create and list projects (KEY: A–Z, then up to 9 of A–Z or 0–9).
 - `import <prd-dir> [--dry-run]` — import a PRD directory as a work-item tree (needs `yq`, `jq`).
 - `start <id...> | --all` — queue ready leaves (`ready` → `queued`).

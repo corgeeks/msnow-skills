@@ -10,16 +10,8 @@ const ids = (...n: string[]) => n.map((id) => ({ id, label: id }));
 
 // Mirrors docs/factory/architecture.md sections 5 (change), 5a (plan) and 5b (learn); update together. Unknown templates have no graph.
 export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
+  // D-162: `review` is one second opinion that the builder answers once; it does not loop.
   change: {
-    nodes: ids('build', 'test', 'review', 'pr', 'merge_gate', 'merge', 'retro'),
-    edges: [
-      { from: 'build', to: 'test' }, { from: 'test', to: 'review' }, { from: 'review', to: 'pr' },
-      { from: 'pr', to: 'merge_gate' }, { from: 'merge_gate', to: 'merge' }, { from: 'merge', to: 'retro' },
-      { from: 'test', to: 'build', back: true }, { from: 'review', to: 'build', back: true },
-    ],
-  },
-  // D-162: one second opinion (`review`) that the builder answers once; it never loops and never blocks the PR.
-  freehand: {
     nodes: ids('build', 'test', 'review', 'pr', 'merge_gate', 'merge', 'retro'),
     edges: [
       { from: 'build', to: 'test' }, { from: 'test', to: 'review' }, { from: 'review', to: 'pr' },
