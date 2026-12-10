@@ -48,7 +48,8 @@ test('e2e', { concurrency: 1 }, async (t) => {
     assert.equal(retro.rework_count, 0);
     assert.deepEqual(retro.failures, []);
     assert.equal(retro.notes, RESTART_HINT);
-    await waitFor(() => /^factory: state/m.test(f.git(['log', '--format=%s', 'origin/main'])) || (f.git(['fetch', '-q', 'origin']), false));
+    await waitFor(() => /^factory: state/.test(f.git(['for-each-ref', '--format=%(subject)', 'refs/remotes/origin/factory/state'])) || (f.git(['fetch', '-q', 'origin']), false));
+    assert.doesNotMatch(f.git(['log', '--format=%s', 'origin/main']), /^factory: state/m);
     assert.equal(f.gh().prs['1'].state, 'MERGED');
   });
 

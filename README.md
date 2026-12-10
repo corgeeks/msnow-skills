@@ -211,12 +211,12 @@ artifacts/
 *.local.*
 ```
 
-`artifacts/` holds gate review material; `*.local.*` keeps the per-user overlay out of commits. In personal mode also add `factory.db`.
+`artifacts/` holds gate review material; `*.local.*` keeps the per-user overlay out of commits. Also add `factory.db`: neither mode commits it to `main`.
 
 **Personal or shared DB.**
 
 - `"commitState": false` (default, personal mode): nothing is committed; `.factory/live/factory.db` is the only copy, so back it up yourself. Add `factory.db` to `.factory/.gitignore`.
-- `"commitState": true` (shared mode, opt-in): the daemon snapshots its DB to `.factory/factory.db` and pushes debounced `factory: state` commits straight to `main`. Clones share the state. This repository sets it in `.factory/config.json`.
+- `"commitState": true` (shared mode, opt-in): the daemon snapshots its DB to `.factory/factory.db` and pushes debounced `factory: state` commits to the `factory/state` branch, never to `main` (D-159). Clones share the state: a fresh clone with no local DB starts from that branch. This repository sets it in `.factory/config.json`. Upgrading from a version that committed the snapshot to `main`: the running daemon keeps its local DB and creates `factory/state` at its next milestone; after that, the old `.factory/factory.db` on `main` is stale and you may `git rm --cached` it.
 
 > **A committed DB in a public repository is public.** It holds item titles and bodies, run output, and every gate note. Use personal mode, or a private repository, if that matters. Switching later does not remove a snapshot already in git history.
 
@@ -224,7 +224,7 @@ Commit `.factory/config.json` and `.factory/.gitignore` and push them to `origin
 
 **GitHub access.** The daemon reaches GitHub over HTTPS with the `gh` token, never SSH: `git@github.com:owner/repo` remotes are rewritten to HTTPS for its own git calls only, and your remote URL is untouched (D-45). Use an HTTPS `origin` or that `git@github.com:` shorthand; an `ssh://git@github.com/...` origin is not rewritten and would use SSH. Run `gh auth login`, not an SSH agent setup.
 
-**Branch protection.** The daemon pushes state commits to `main` and merges with `gh pr merge --squash`, and the merge gate is your decision (D-21). Turn off branch protection for `main`: no required reviews, no required status checks, no push restrictions, or merges and state commits fail.
+**Branch protection.** The daemon changes `main` only by merging with `gh pr merge --squash`, after your merge gate decision (D-21); it never pushes to `main`. So `main` can require pull requests and block force pushes and deletion, but must not require approving reviews or status checks, or the daemon's merge fails (it does not wait for checks). In shared mode the daemon pushes unsigned commits straight to `factory/state`: leave that branch unprotected, or at least allow your own pushes to it without a pull request or signed commits.
 
 ### 4. Run it
 

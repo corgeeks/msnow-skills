@@ -59,7 +59,42 @@ test('smoke: daemon starts, serves health, exits 0 on SIGTERM', async () => {
   const [code] = await once(child, 'exit');
   assert.equal(code, 0);
   assert.ok(existsSync(join(root, '.factory/live/factory.db')));
-  assert.equal(git(origin, ['log', '-1', '--format=%s', 'main']), 'factory: state (shutdown)');
+  assert.equal(git(origin, ['log', '-1', '--format=%s', 'factory/state']), 'factory: state (shutdown)');
+  assert.equal(git(origin, ['log', '-1', '--format=%s', 'main']), 'init'); // state never goes to main
+});
+
+test('shared mode: a fresh clone seeds its live DB from factory/state, not from a snapshot tracked on main', async () => {
+  const { dir, origin, root } = makeRepos();
+  const shared = JSON.stringify({ git: { commitState: true } });
+  // A pre-D-159 snapshot tracked on main: stale once the state branch exists.
+  mkdirSync(join(root, '.factory/live'), { recursive: true });
+  let db = openDb(join(root, '.factory/factory.db'));
+  createStore(db, createBus()).createItem({ title: 'stale' });
+  db.close();
+  git(root, ['add', '-f', '.factory/factory.db']);
+  git(root, ['commit', '-m', 'old snapshot']);
+  git(root, ['push', 'origin', 'main']);
+  writeFileSync(join(root, '.factory/config.json'), shared);
+  db = openDb(join(root, '.factory/live/factory.db'));
+  createStore(db, createBus()).createItem({ title: 'current' });
+  db.close();
+  const mainBefore = git(origin, ['rev-parse', 'main']);
+  const a = await startDaemon(root);
+  a.child.kill('SIGTERM'); // shutdown flush pushes the state branch
+  await once(a.child, 'exit');
+  assert.equal(git(origin, ['rev-parse', 'main']), mainBefore);
+
+  const fresh = join(dir, 'fresh');
+  git(dir, ['clone', origin, fresh]);
+  writeFileSync(join(fresh, '.factory/config.json'), shared);
+  const b = await startDaemon(fresh);
+  try {
+    const items = await (await fetch(`${b.base}/api/items`)).json();
+    assert.deepEqual(items.map((i: { title: string }) => i.title), ['current']);
+  } finally {
+    b.child.kill('SIGTERM');
+    await once(b.child, 'exit');
+  }
 });
 
 test('seeds live DB from committed DB', async () => {

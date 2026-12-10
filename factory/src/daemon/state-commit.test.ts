@@ -21,16 +21,18 @@ function setup(enabled = true) {
   const store = createStore(db, bus);
   const queue = createQueue();
   const committer = createStateCommitter({ db, bus, queue, mainWorktree: r.mainWorktree, prefix: 'factory: state', debounceSec: 0.05, enabled });
-  const subjects = () => git(r.origin, ['log', '--format=%s', 'main']).split('\n');
+  // Subjects on origin's state branch, newest first; [] before it exists.
+  const subjects = () => git(r.origin, ['for-each-ref', '--count=1', 'refs/heads/factory/state']) ? git(r.origin, ['log', '--format=%s', 'factory/state']).split('\n') : [];
+  const mainTip = () => git(r.origin, ['rev-parse', 'main']);
   // Timer fires at 50 ms; the queued job is synchronous, so draining the queue afterwards waits for it.
   const settle = async () => { await sleep(200); await queue.run(() => {}); };
   return {
-    ...r, db, bus, store, committer, subjects, settle,
+    ...r, db, bus, store, committer, subjects, mainTip, settle,
     [Symbol.dispose]: () => { committer.stop(); db.close(); rmSync(r.dir, { recursive: true, force: true }); },
   };
 }
 
-// pre-push hook (shared by the linked worktree) that races a foreign commit onto origin main.
+// pre-push hook (shared by the linked worktree) that races a foreign commit onto origin's state branch.
 function racingHook(s: ReturnType<typeof setup>, everyTime: boolean) {
   const marker = join(s.dir, 'hook-ran');
   const hook = join(s.root, '.git', 'hooks', 'pre-push');
@@ -39,8 +41,9 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
 ${everyTime ? '' : `[ -e '${marker}' ] && exit 0\n`}touch '${marker}'
 d=$(mktemp -d)
 git clone -q '${s.origin}' "$d/c" && cd "$d/c" &&
+  { git checkout -q factory/state 2>/dev/null || git checkout -q --orphan factory/state; } &&
   git -c user.name=x -c user.email=x@localhost -c commit.gpgsign=false commit -q --allow-empty -m "foreign $$" &&
-  git push -q origin HEAD:main
+  git push -q origin HEAD:factory/state
 rm -rf "$d"
 exit 0
 `);
@@ -51,8 +54,9 @@ exit 0
 const ev = (type: FactoryEvent['type'], data: Record<string, unknown> = {}): FactoryEvent =>
   ({ seq: 0, item_id: 1, run_id: 1, node: 'n', type, data, at: '' });
 
-test('debounces milestones into one commit with a verified snapshot', async () => {
+test('debounces milestones into one commit on factory/state with a verified snapshot; main gets nothing', async () => {
   using s = setup();
+  const main = s.mainTip();
   const before = s.subjects().length;
   s.store.createItem({ title: 'x' });
   s.store.createRun({ item_id: 1, template: 't' });
@@ -61,8 +65,10 @@ test('debounces milestones into one commit with a verified snapshot', async () =
   const subj = s.subjects();
   assert.equal(subj.length, before + 1);
   assert.equal(subj[0], 'factory: state (#1 run 1 started, #1 gate opened (merge))');
+  assert.equal(s.mainTip(), main);
+  assert.equal(git(s.origin, ['ls-tree', '-r', '--name-only', 'factory/state']), '.factory/factory.db');
   const copy = join(s.dir, 'copy.db');
-  writeFileSync(copy, execFileSync('git', ['show', 'main:.factory/factory.db'], { cwd: s.origin }));
+  writeFileSync(copy, execFileSync('git', ['show', 'factory/state:.factory/factory.db'], { cwd: s.origin }));
   const c = new DatabaseSync(copy, { readOnly: true });
   for (const t of ['work_items', 'runs', 'gates', 'events']) {
     const q = `SELECT count(*) AS n FROM ${t}`;
@@ -87,15 +93,17 @@ test('maps run.updated milestones and ignores other events', async () => {
   assert.equal(s.subjects()[0], 'factory: state (#1 run 1 failed, #1 PR #7 opened, #? gate closed (approve), #1 retro)');
 });
 
-test('flush(reason) commits immediately; nothing staged makes no commit', async () => {
+test('flush(reason) commits immediately; an unchanged snapshot makes no commit', async () => {
   using s = setup();
-  const before = s.subjects().length;
   s.store.createItem({ title: 'x' });
   await s.committer.flush('merged #1');
   assert.equal(s.subjects()[0], 'factory: state (merged #1)');
   await s.committer.flush();
   await s.committer.flush('again');
-  assert.equal(s.subjects().length, before + 1);
+  assert.equal(s.subjects().length, 1);
+  s.store.createItem({ title: 'y' });
+  await s.committer.flush('merged #2');
+  assert.deepEqual(s.subjects(), ['factory: state (merged #2)', 'factory: state (merged #1)']); // builds on the branch tip
 });
 
 test('retries once after a non-fast-forward rejection', async () => {
@@ -145,12 +153,13 @@ test('stop() ignores later milestones', async () => {
 
 test('commitState false: milestones and flushes commit and push nothing, and write no DB in .factory/main', async () => {
   using s = setup(false);
-  const before = s.subjects();
+  const main = s.mainTip();
   s.store.createItem({ title: 'x' });
   s.store.createRun({ item_id: 1, template: 't' }); // milestone
   await s.settle();
   await s.committer.flush('merged #1'); // merge flush
   await s.committer.flush('shutdown');
-  assert.deepEqual(s.subjects(), before);
+  assert.deepEqual(s.subjects(), []);
+  assert.equal(s.mainTip(), main);
   assert.equal(existsSync(join(s.mainWorktree, '.factory', 'factory.db')), false);
 });
