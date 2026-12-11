@@ -53,6 +53,13 @@ const items: BatchItem[] = [
   { ref: 'rs', title: 'Icon options', status: 'done', template: 'research', body: 'Compare icon directions for the app.' },
   { ref: 'b1', type: 'bug', title: 'Sidebar flickers on resize', status: 'draft',
     body: 'Steps:\n\n    1. open the UI\n    2. resize the window\n\nExpected: no flicker.\n\n  Actual: the sidebar redraws twice.' },
+  // Sections view (D-165): a next-bucket section in DEMO and a backlog section with children and no project.
+  { ref: 'nx', type: 'feature', title: 'Keyboard shortcuts', status: 'ready', project_key: 'DEMO' },
+  { ref: 'nxa', parent_ref: 'nx', type: 'task', title: 'Shortcut map', status: 'ready' },
+  { ref: 'nxb', parent_ref: 'nx', type: 'task', title: 'Help overlay', status: 'draft' },
+  { ref: 'bl', type: 'feature', title: 'Dark mode', status: 'draft' },
+  { ref: 'bla', parent_ref: 'bl', type: 'task', title: 'Theme tokens', status: 'draft' },
+  { ref: 'blb', parent_ref: 'bl', type: 'task', title: 'Header toggle', status: 'draft' },
 ];
 const res = await fetch(`${base}/api/items/batch`, {
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ items }),
