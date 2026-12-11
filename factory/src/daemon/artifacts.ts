@@ -264,14 +264,22 @@ export const DESIGN: ArtifactProfile = {
   ],
   options: {
     brief: 'design-options',
-    check: (_changed, readFile, dir) => {
+    check: (changed, readFile, dir) => {
       const found = readmeOf(readFile, dir);
       if (!found) return [MISSING(dir)];
       const heads = [...found].flatMap((l) => /^### Option (\d+): \S/.exec(l)?.[1] ?? []);
-      const wireframe = (n: string) => EXTS.some((x) => readFile(`${dir}/option-${n}.${x}`) !== undefined);
+      const files = new Map<string, number>(); // option number → regular-file wireframes
+      for (const f of changed) {
+        const n = f.startsWith(`${dir}/`) && WIREFRAME.exec(f.slice(dir.length + 1))?.[1];
+        if (n && readFile(f) !== undefined) files.set(n, (files.get(n) ?? 0) + 1);
+      }
+      const nums = new Set(heads);
       return [
-        ...(heads.length >= 2 ? [] : [`${dir}/README.md has ${heads.length} \`### Option N: <name>\` heading${heads.length === 1 ? '' : 's'}, at least 2 are needed`]),
-        ...heads.filter((n) => !wireframe(n)).map((n) => `${dir}/option-${n}.svg, option-${n}.html or option-${n}.md is missing for \`### Option ${n}\``),
+        ...(nums.size >= 2 ? [] : [`${dir}/README.md has ${nums.size} distinct \`### Option N: <name>\` heading${nums.size === 1 ? '' : 's'}, at least 2 are needed`]),
+        ...(nums.size === heads.length ? [] : [`${dir}/README.md repeats an option number`]),
+        ...[...nums].filter((n) => !files.has(n)).map((n) => `${dir}/option-${n}.svg, option-${n}.html or option-${n}.md is missing for \`### Option ${n}\``),
+        ...[...files].filter(([n, c]) => c > 1 && nums.has(n)).map(([n]) => `${dir}/option-${n} has more than one wireframe file`),
+        ...[...files.keys()].filter((n) => !nums.has(n)).map((n) => `${dir}/option-${n}.* has no \`### Option ${n}\` heading`),
       ];
     },
     gate: {

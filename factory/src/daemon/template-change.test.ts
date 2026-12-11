@@ -653,7 +653,7 @@ test('design (D-123): the options session commits wireframes, the design gate li
   const final = '# UI\n\n## Chosen design\nB\n## Routes and components\nr\n## States\ns\n## Accessibility\na\n';
   const f = setup(t, {
     script: ({ role, n }) => role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`]
-      : ['FAKE_OMP_SCENARIO=edit', n === 1 ? wireframes(dir, readme, 'option-1.svg', 'option-2.svg') : wireframes(dir, final, 'wireframe.svg')],
+      : ['FAKE_OMP_SCENARIO=edit', n === 1 ? `${wireframes(dir, readme, 'option-1.svg', 'option-2.svg')} && mkdir ${dir}/option-3.svg && echo x > ${dir}/option-3.svg/a` : wireframes(dir, final, 'wireframe.svg')],
   });
   const dir = artifactDir(f.item);
   await runChange(f.ctx, DESIGN);

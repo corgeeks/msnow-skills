@@ -282,11 +282,16 @@ test('DESIGN.options.check: two options each with a wireframe pass; one option, 
   assert.deepEqual(check({ ...two, [`${dir}/option-2.md`]: undefined as never, [`${dir}/option-2.html`]: '<p>' }), []);
   assert.deepEqual(check({ [`${dir}/option-1.svg`]: '<svg/>' }), [`${dir}/README.md is missing or not a regular file`]);
   assert.deepEqual(check({ ...two, [`${dir}/README.md`]: D_README.replace('### Option 2: List', '### Option two') }),
-    [`${dir}/README.md has 1 \`### Option N: <name>\` heading, at least 2 are needed`]);
+    [`${dir}/README.md has 1 distinct \`### Option N: <name>\` heading, at least 2 are needed`, `${dir}/option-2.* has no \`### Option 2\` heading`]);
   const { [`${dir}/option-2.md`]: _, ...one } = two;
   assert.deepEqual(check(one), [`${dir}/option-2.svg, option-2.html or option-2.md is missing for \`### Option 2\``]);
   assert.deepEqual(check({ [`${dir}/README.md`]: D_README.replace('### Option 2: List', ''), [`${dir}/option-1.svg`]: '<svg/>' }),
-    [`${dir}/README.md has 1 \`### Option N: <name>\` heading, at least 2 are needed`]);
+    [`${dir}/README.md has 1 distinct \`### Option N: <name>\` heading, at least 2 are needed`]);
+  // two headings sharing a number resolve to one wireframe file: that is one option
+  assert.deepEqual(check({ ...two, [`${dir}/README.md`]: D_README.replace('### Option 2: List', '### Option 1: List'), [`${dir}/option-2.md`]: undefined as never }),
+    [`${dir}/README.md has 1 distinct \`### Option N: <name>\` heading, at least 2 are needed`, `${dir}/README.md repeats an option number`]);
+  assert.deepEqual(check({ ...two, [`${dir}/option-2.svg`]: '<svg/>' }), [`${dir}/option-2 has more than one wireframe file`]);
+  assert.deepEqual(check({ ...two, [`${dir}/option-3.svg`]: '<svg/>' }), [`${dir}/option-3.* has no \`### Option 3\` heading`]);
 });
 
 test('DESIGN.options.gate: the question names the item; the recommendation is the README then the wireframe paths only', () => {
