@@ -10,6 +10,8 @@ export type Tier = (typeof TIERS)[number];
 export const TEMPLATES = ['change', 'plan', 'learn'] as const;
 export type Template = (typeof TEMPLATES)[number];
 export type GateDecision = 'approve' | 'reject' | 'override' | 'changes';
+/** What a client sends to decide a gate; the Gate actions table (architecture.md section 5) maps it to a `GateDecision`. */
+export type Direction = 'forward' | 'back' | 'stop';
 export type EventType =
   | 'item.created' | 'item.updated' | 'run.created' | 'run.updated' | 'project.created'
   | 'node.updated' | 'gate.opened' | 'gate.closed' | 'retro.recorded' | 'main.red' | 'main.green' | 'session.denied';
@@ -51,6 +53,13 @@ export const isCostGate = (g: Gate) => g.kind === 'failure' && /^Item #\d+ has s
 /** A file attached to a gate (D-112); served by GET /api/artifacts/:id. */
 export interface GateArtifact { id: number; gate_id: number; name: string; mime: string; size: number; sha256: string }
 export interface GateWithPr extends Gate { pr_number: number | null; pr_url: string | null; artifacts: GateArtifact[] }
+/** One entry of an open gate's `actions` (GET /api/gates, GET /api/runs/:id). `eligible` is false only for a forward the daemon would refuse, with its `reason`. */
+export interface GateActionView {
+  direction: Direction; label: string; decision: GateDecision; eligible: boolean; reason?: string;
+  consequence: string; note: string; noteRequired: boolean;
+}
+/** A gate as the API returns it: `actions` while open (empty for a learn gate), `taken` once closed. */
+export interface GateView extends GateWithPr { actions?: GateActionView[]; taken?: { direction: Direction; label: string } }
 export interface FactoryEvent {
   seq: number; item_id: number | null; run_id: number | null; node: string | null;
   type: EventType; data: Record<string, unknown>; at: string;
@@ -67,7 +76,7 @@ export interface BatchItem {          // POST /api/items/batch input (import + C
 export interface BatchResult { ids: Record<string, number>; created: string[]; skipped: string[] }
 export interface ItemSummary extends WorkItem { open_deps: number }   // GET /api/items
 export interface ItemDetail { item: WorkItem; deps: WorkItem[]; dependents: WorkItem[]; children: WorkItem[]; runs: Run[] }
-export interface RunDetail { run: Run; node_runs: NodeRun[]; gates: GateWithPr[] }
+export interface RunDetail { run: Run; node_runs: NodeRun[]; gates: GateView[] }
 export type ActiveRun = RunDetail & { item: WorkItem }   // GET /api/runs/active: runs in pending|running|paused, by id
 export interface Retro {
   run_id: number; failures: string[]; findings: string[]; rework_count: number;

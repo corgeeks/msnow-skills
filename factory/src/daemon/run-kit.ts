@@ -52,11 +52,28 @@ export function costGateSpend(g: Gate): number {
   return x;
 }
 
+// At least one micro-dollar of headroom: a sub-micro tier cap would otherwise round to the spend it was approved at and gate again at once.
+const capMicros = (i: Pick<StepInput, 'config' | 'tier' | 'approvedSpend'>) =>
+  micros(i.approvedSpend) + Math.max(1, micros(i.config.caps.itemCostUsd[i.tier ?? 'standard']));
+/** The item's effective cap in USD: the tier cap on top of the highest spend an approved cost gate was opened at (D-53). */
+export const itemCap = (i: Pick<StepInput, 'config' | 'tier' | 'approvedSpend'>) => capMicros(i) / 1e6;
+
 /** The cost-gate step that replaces a session at `node` once the item's spend reaches its cap; undefined below it. */
 export function costGate<N extends string>(i: StepInput, node: N): { kind: 'open_cost_gate'; node: N; spent: number; cap: number } | undefined {
-  // At least one micro-dollar of headroom: a sub-micro tier cap would otherwise round to the spend it was approved at and gate again at once.
-  const cap = micros(i.approvedSpend) + Math.max(1, micros(i.config.caps.itemCostUsd[i.tier ?? 'standard']));
+  const cap = capMicros(i);
   return micros(i.itemCost) >= cap ? { kind: 'open_cost_gate', node, spent: i.itemCost, cap: cap / 1e6 } : undefined;
+}
+
+/** What `nextStep` reads for a run: its rows, the item's spend across all its runs, and the highest spend an approved cost gate was opened at. */
+export function stepInput(store: Store, config: Config, r: Run): StepInput {
+  const itemRuns = store.listRuns({ item_id: r.item_id });
+  return {
+    run: r, nodeRuns: store.listNodeRuns(r.id), gates: store.listRunGates(r.id), retro: store.getRetro(r.id) !== undefined, config,
+    // Node costs are the source of truth; run.cost_usd is a derived total that may lag.
+    itemCost: itemRuns.flatMap((x) => store.listNodeRuns(x.id)).reduce((sum, n) => sum + n.cost_usd, 0),
+    tier: store.getItem(r.item_id).tier,
+    approvedSpend: Math.max(0, ...itemRuns.flatMap((x) => store.listRunGates(x.id)).filter((g) => g.decision === 'approve' && isCostGate(g)).map(costGateSpend)),
+  };
 }
 
 const MAX_APPEND = 64 * 1024;
@@ -322,18 +339,10 @@ export async function drive<S extends { kind: string }>(ctx: ChangeContext, k: R
     for (;;) {
       k.halt();
       const r = k.run();
-      const rows = store.listNodeRuns(runId);
-      const gates = store.listRunGates(runId);
-      const itemRuns = store.listRuns({ item_id: r.item_id });
-      step = o.next({
-        run: r, nodeRuns: rows, gates, retro: store.getRetro(runId) !== undefined, config,
-        // Node costs are the source of truth; run.cost_usd is a derived total that may lag.
-        itemCost: itemRuns.flatMap((x) => store.listNodeRuns(x.id)).reduce((sum, n) => sum + n.cost_usd, 0),
-        tier: store.getItem(r.item_id).tier,
-        approvedSpend: Math.max(0, ...itemRuns.flatMap((x) => store.listRunGates(x.id)).filter((g) => g.decision === 'approve' && isCostGate(g)).map(costGateSpend)),
-      });
+      const input = stepInput(store, config, r);
+      step = o.next(input);
       if (step.kind === 'done') return;
-      await o.exec(step, r, rows, gates);
+      await o.exec(step, r, input.nodeRuns, input.gates);
       if (step.kind === 'wait' || step.kind.startsWith('open_')) return;
     }
   } catch (e) {

@@ -69,7 +69,18 @@ export function nextStep(i: StepInput): Step {
   return s.kind === 'build' || s.kind === 'review' ? costGate(i, s.kind) ?? s : s;
 }
 
-function derive({ run, nodeRuns, gates, retro, config }: StepInput): Step {
+/**
+ * The build/test attempt budget: iterations with a failed build or test so far, and the count at which the build-budget failure gate opens.
+ * Each Rework approval of a build or test failure gate adds one full `maxBuildAttempts`; `extra` counts approvals not yet recorded.
+ */
+export function buildBudget({ nodeRuns, gates, config }: Pick<StepInput, 'nodeRuns' | 'gates' | 'config'>, extra = 0): { failed: number; limit: number } {
+  const failed = new Set(nodeRuns.filter((n) => (n.node === 'build' || n.node === 'test') && n.status === 'failed').map((n) => n.iteration)).size;
+  const approved = gates.filter((g) => g.kind === 'failure' && g.decision === 'approve' && (g.node === 'build' || g.node === 'test') && !isCostGate(g)).length;
+  return { failed, limit: config.loop.maxBuildAttempts * (1 + approved + extra) };
+}
+
+function derive(i: StepInput): Step {
+  const { run, nodeRuns, gates, retro } = i;
   const terminal = run.status === 'completed' || run.status === 'cancelled' || run.status === 'failed';
   // A rejected cost gate ends the run even if recovery left an interrupted node behind: retrying it would only reopen the gate.
   const last = latest(gates);
@@ -119,12 +130,9 @@ function derive({ run, nodeRuns, gates, retro, config }: StepInput): Step {
     return opined ? { kind: 'pr', iteration: it } : { kind: 'review', iteration: it };
   }
 
-  const approved = (nodes: string[]) =>
-    gates.filter((g) => g.kind === 'failure' && g.decision === 'approve' && nodes.includes(g.node) && !isCostGate(g)).length;
   if (build.status === 'failed' || test?.status === 'failed') {
-    const failed = new Set(nodeRuns.filter((n) => (n.node === 'build' || n.node === 'test') && n.status === 'failed')
-      .map((n) => n.iteration)).size;
-    if (failed >= config.loop.maxBuildAttempts * (1 + approved(['build', 'test']))) {
+    const { failed, limit } = buildBudget(i);
+    if (failed >= limit) {
       return { kind: 'open_failure_gate', node: test?.status === 'failed' ? 'test' : 'build', count: failed };
     }
     return { kind: 'build', iteration: it + 1 };

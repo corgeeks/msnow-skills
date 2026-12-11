@@ -11,6 +11,8 @@ import { createEngine } from '../src/daemon/engine.ts';
 import { createForge } from '../src/daemon/forge.ts';
 import { createQueue } from '../src/daemon/git.ts';
 import { createApiServer } from '../src/daemon/http.ts';
+import { GATE_ACTIONS, gateClass } from '../src/shared/gate-actions.ts';
+import type { Direction } from '../src/shared/types.ts';
 import { killAllSessions, runSession } from '../src/daemon/omp.ts';
 import { resolvePaths } from '../src/daemon/paths.ts';
 import { createStateCommitter } from '../src/daemon/state-commit.ts';
@@ -96,11 +98,18 @@ export async function setupFactory(t: TestContext, opts: { script?: Script } = {
   };
   const newEngine = () => createEngine({ store, bus, config, paths, runSession: recordingRunSession, worktrees, forge, committer, tickMs: 50 });
 
-  const server = createApiServer({ store, bus, uiDir: paths.uiDir, root, maxParallel: config.loop.maxParallel, artifactsDir: paths.artifactsDir });
+  const server = createApiServer({ store, bus, uiDir: paths.uiDir, root, maxParallel: config.loop.maxParallel, config, artifactsDir: paths.artifactsDir });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = (server.address() as AddressInfo).port;
   const base = `http://127.0.0.1:${port}`;
+
+  /** The `{action}` body for a stored decision: the direction its gate class maps it from (an unmapped decision is sent as is and refused). */
+  const actionFor = (gateId: number, decision: string) => {
+    const cls = gateClass(store.getGate(gateId));
+    const row: Partial<Record<Direction, { decision: string }>> = cls ? GATE_ACTIONS[cls] : { forward: { decision: 'approve' }, stop: { decision: 'reject' } };
+    return Object.entries(row).find(([, a]) => a!.decision === decision)?.[0] ?? decision;
+  };
 
   const f = {
     T, root, origin, port, base, paths, db, store, bus, forge, committer, config, prompts, engine: newEngine(), newEngine,
@@ -108,13 +117,20 @@ export async function setupFactory(t: TestContext, opts: { script?: Script } = {
     waitFor,
     async decide(gateId: number, decision: 'approve' | 'reject' | 'override', note?: string) {
       const res = await fetch(`${base}/api/gates/${gateId}/decision`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ decision, note }),
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: actionFor(gateId, decision), note }),
       });
       if (res.status !== 200) throw new Error(`decision ${res.status}: ${await res.text()}`);
       return res.json();
     },
     /** Raw decision call; unlike `decide` it returns non-200 responses instead of throwing. */
     async rawDecide(gateId: number, decision: string, note?: string) {
+      const res = await fetch(`${base}/api/gates/${gateId}/decision`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: actionFor(gateId, decision), note }),
+      });
+      return { status: res.status, json: await res.json() as { error?: { code: string; message: string } } };
+    },
+    /** Legacy `{decision}` body, still accepted until the CLI sends actions: for decisions the table has no direction for. */
+    async rawLegacyDecide(gateId: number, decision: string, note?: string) {
       const res = await fetch(`${base}/api/gates/${gateId}/decision`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ decision, note }),
       });
