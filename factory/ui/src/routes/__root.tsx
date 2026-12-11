@@ -1,5 +1,6 @@
 import { Link, Outlet, createRootRoute } from '@tanstack/react-router';
 import { AppSidebar } from '@/components/app-sidebar';
+import { ActiveRunsProvider } from '@/lib/active-runs';
 import { MainHealthIndicator } from '@/components/main-health';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
 import { Separator } from '@/components/ui/separator';
@@ -9,6 +10,7 @@ export const Route = createRootRoute({ component: RootLayout, notFoundComponent:
 
 function RootLayout() {
   return (
+    <ActiveRunsProvider>
     <TooltipProvider>
       <SidebarProvider>
         <AppSidebar />
@@ -23,6 +25,7 @@ function RootLayout() {
         </SidebarInset>
       </SidebarProvider>
     </TooltipProvider>
+    </ActiveRunsProvider>
   );
 }
 

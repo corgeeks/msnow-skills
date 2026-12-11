@@ -19,7 +19,7 @@ const db = openDb(join(dir, 'factory.db'));
 const bus = createBus();
 const store = createStore(db, bus);
 const mainHealth = values['main-red'] ? () => ({ sha: 'deadbeefcafe', status: 'red' as const, checked_at: new Date().toISOString() }) : undefined;
-const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), root: import.meta.dirname, artifactsDir: join(dir, 'artifacts'), mainHealth });
+const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), root: import.meta.dirname, maxParallel: 2, artifactsDir: join(dir, 'artifacts'), mainHealth });
 await new Promise<void>((r) => server.listen(port, '127.0.0.1', r));
 const base = `http://127.0.0.1:${port}`;
 
@@ -87,7 +87,7 @@ store.decideGate(g1, 'approve', 'lgtm');
 const R2 = run(ids.t2, 'running', { ...pr(12), branch: `factory/${ids.t2}-1` });
 node(R2, 'build', 'completed', 1, { model: 'anthropic/claude-sonnet-5-5', cost_usd: 0.3, secs: 40 });
 node(R2, 'test', 'failed', 1, { secs: 20 });
-const liveNode = node(R2, 'build', 'running', 2);
+const liveNode = node(R2, 'build', 'running', 2, { model: 'anthropic/claude-sonnet-5-5' });
 
 const R3 = run(ids.t4, 'paused', { branch: `factory/${ids.t4}-1` });
 for (const i of [1, 2, 3]) node(R3, 'build', 'failed', i);
@@ -97,8 +97,10 @@ const g3 = store.openGate({
   recommendation: 'Stop: the test depends on wall-clock time; mock the clock first.',
 }).id;
 
-const R4 = run(ids.t5, 'running', { ...pr(14), branch: `factory/${ids.t5}-1` });
+// An open merge gate as the daemon leaves it: run paused, merge_gate node still running, item active.
+const R4 = run(ids.t5, 'paused', { ...pr(14), branch: `factory/${ids.t5}-1` });
 for (const n of ['build', 'test', 'review', 'pr']) node(R4, n, 'completed');
+node(R4, 'merge_gate', 'running');
 const g4 = store.openGate({ run_id: R4, node: 'merge_gate', kind: 'merge', question: 'Merge PR #14?', recommendation: 'Approve: docs only.' }).id;
 
 const planFlow = [
@@ -180,7 +182,11 @@ const g7 = store.openGate({
   recommendation: learnMarkdown(learnOut as Learn, challengeOut as Challenge, knownIn(store), (id) => store.getItem(id).title),
 }).id;
 
-console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, R6, R7, R8, g1, g3, g4, g5, g6, g7, g8 }));
+// Stalled: a paused run of an already-done item, no open gate, no running node (the #110 shape).
+const R9 = run(ids.t1, 'paused', { branch: `factory/${ids.t1}-2` });
+node(R9, 'build', 'completed');
+
+console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, R6, R7, R8, R9, g1, g3, g4, g5, g6, g7, g8 }));
 
 let n = 0;
 const timer = setInterval(() => {
@@ -189,7 +195,7 @@ const timer = setInterval(() => {
     store.updateNodeRun(liveNode, { cost_usd: n / 100 });
     store.updateRun(R2, { cost_usd: 0.3 + n / 100 });
   }
-  bus.publishActivity({ run_id: n % 5 === 0 ? R4 : R2, node: 'build', text: `read src/file-${n}.ts`, at: now() });
+  bus.publishActivity({ run_id: R2, node: 'build', text: `read src/file-${n}.ts`, at: now() });
 }, activityMs);
 
 process.once('SIGINT', () => {
