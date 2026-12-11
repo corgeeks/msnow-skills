@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { git, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
-import { artifactDir, siblingOutputs } from './artifacts.ts';
-import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, type Finding, type Verdict } from './prompts.ts';
+import { artifactDir, siblingOutputs, type ArtifactProfile } from './artifacts.ts';
+import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, render, templateBrief, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
 import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
 import type { Store } from './store.ts';
@@ -185,8 +185,8 @@ const overrideMarkdown = (g: Gate, review: NodeRun | undefined, earlier: Finding
     ...(findings.length ? findings : ['- no findings'])].join('\n');
 };
 
-/** Drives one `change` run until it is terminal or waiting on an open gate. Re-entrant: state lives in the store. */
-export async function runChange(ctx: ChangeContext): Promise<void> {
+/** Drives one `change` run until it is terminal or waiting on an open gate. Re-entrant: state lives in the store. An artifact template (D-121) is this loop with a `profile`: its deliverable is the committed `artifactDir(item)`, checked in place of the default test command. */
+export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): Promise<void> {
   const { store, config, paths, forge, worktrees: wt, runId } = ctx;
   const k = runKit(ctx);
   const { halt, run, item, setItem, setRun, resume, close, begin, end, atomic, session } = k;
@@ -211,10 +211,22 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
       throw e;
     }
   };
+  // What the test node runs, as the prompts and the PR name it.
+  const testCmd = (i: WorkItem) => !profile ? i.test_cmd ?? config.defaultTestCmd
+    : `artifact check of ${artifactDir(i)}/${i.test_cmd ? `, then ${i.test_cmd}` : ''}`;
+  // D-121: the artifact check (every changed file inside the folder, the profile's checkArtifact), then the item's own test_cmd if set; same result shape as runTest.
+  const checkArtifact = async (p: ArtifactProfile, i: WorkItem, w: string): Promise<{ code: number | string; tail: string }> => {
+    const dir = artifactDir(i);
+    const changed = git(w, ['diff', '--name-only', '--no-renames', '-z', 'origin/main...HEAD']).split('\0').filter(Boolean);
+    const read = (f: string) => statSync(join(w, f), { throwIfNoEntry: false })?.isFile() ? readFileSync(join(w, f), 'utf8') : undefined;
+    const reasons = p.checkArtifact(changed, read, dir);
+    if (reasons.length) return { code: 1, tail: reasons.join('\n') };
+    return i.test_cmd ? runTest(i.test_cmd, w) : { code: 0, tail: `artifact check of ${dir}/ passed` };
+  };
   const common = (i: WorkItem, cwd: string) => ({
     item_id: i.id, title: i.title, body: i.body,
     spec: i.spec_path ? readFileSync(join(cwd, i.spec_path), 'utf8') : '',
-    spec_path: i.spec_path ?? '', test_cmd: i.test_cmd ?? config.defaultTestCmd, architecture_doc: config.architectureDoc,
+    spec_path: i.spec_path ?? '', test_cmd: testCmd(i), architecture_doc: config.architectureDoc,
   });
   async function exec(s: Step, r: Run, rows: NodeRun[], gates: Gate[]): Promise<void> {
     const w = r.worktree!;
@@ -242,6 +254,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
           ? { file: before.session_file, costUsd: parse(before.output).session_cost_usd ?? before.cost_usd } : undefined;
         const prompt = buildExecutorPrompt({
           ...common(i, w), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId), failure_output: failureOutput, sibling_outputs: siblingOutputs(store, w, i), artifacts_dir: k.stage(), output_dir: artifactDir(i), interrupted: s.resume === true,
+          output: profile ? templateBrief(profile.brief, artifactDir(i)) : '',
           opinion: opinion.map((f) => `- ${f.severity === 'blocking' ? 'Would not merge until this is dealt with: ' : ''}${f.text}`).join('\n'),
           review_findings: latestReview ? reviewFindings([latestReview]).map((f) => `- ${f}`).join('\n') : '',
           spent: r.cost_usd.toFixed(2), cap: String(config.caps.itemCostUsd[i.tier ?? 'standard']),
@@ -260,7 +273,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         const i = item();
         begin('test', s.iteration, s.row);
         const head_sha = wt.headSha(w); // sampled before the command: the SHA the result is about
-        const t = await runTest(i.test_cmd ?? config.defaultTestCmd, w);
+        const t = profile ? await checkArtifact(profile, i, w) : await runTest(i.test_cmd ?? config.defaultTestCmd, w);
         halt();
         end(t.code === 0 ? 'completed' : 'failed', { output: JSON.stringify({ exit: t.code, head_sha, tail: t.tail }) });
         return;
@@ -280,7 +293,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         const prompt = buildReviewerPrompt({
           ...common(i, w), diff: git(w, ['diff', 'origin/main...HEAD'], { maxBuffer: 256 << 20 }) /* node's 1 MiB default fails a large diff */,
           test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId),
-          sibling_outputs: siblingOutputs(store, w, i),
+          sibling_outputs: siblingOutputs(store, w, i), focus: profile ? render(profile.reviewFocus, { artifact_dir: artifactDir(i) }) : '',
         });
         const o = await session(i, 'review', prompt, model, w);
         // No opinion is not a reason to hold the work: the human is told there was none.
@@ -295,7 +308,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         const ov = s.override;
         if (ov) resume(); // the failure gate left the item blocked and the run paused
         begin('pr', s.iteration, s.row);
-        const cmd = i.test_cmd ?? config.defaultTestCmd;
+        const cmd = testCmd(i);
         const tail = testText(lastRow(rows, 'test', ov ? undefined : s.iteration)?.output ?? null).split('\n').slice(1).slice(-20).join('\n');
         const review = lastRow(rows, 'review');
         const md = ov ? overrideMarkdown(ov.gate, review,

@@ -156,3 +156,29 @@ export function siblingOutputs(store: Store, cwd: string, item: WorkItem): strin
     return `- #${s.id} ${oneLine(s.title)} (template ${s.template}) — PR ${pr}` + (dir ? `\n  outputs: ${literal(`${dir}/`)} — ${listArtifactFiles(cwd, dir).map(literal).join(', ')}` : '');
   }).join('\n');
 }
+
+// D-121: an artifact template is the `change` loop whose deliverable is the committed folder `artifactDir(item)`, not code.
+export interface ArtifactProfile {
+  /** `prompts/templates/<brief>.md`: the executor's `## Output` section, rendered with `artifact_dir`. */
+  brief: string;
+  /** The reviewer's `## Focus` section, rendered with `artifact_dir`. */
+  reviewFocus: string;
+  /** Pure: why the branch fails the check, [] if it passes. `changedFiles` are repo-relative; `readFile` returns undefined for a missing file. */
+  checkArtifact(changedFiles: string[], readFile: (path: string) => string | undefined, dir: string): string[];
+}
+
+/** A check that `dir/README.md` exists with every heading (a whole line), and that no changed file is outside `dir/`. */
+const folderCheck = (headings: string[]): ArtifactProfile['checkArtifact'] => (changedFiles, readFile, dir) => {
+  const readme = readFile(`${dir}/README.md`);
+  const lines = new Set(readme?.split('\n').map((l) => l.trimEnd()));
+  return [
+    ...(readme === undefined ? [`${dir}/README.md is missing`] : headings.filter((h) => !lines.has(h)).map((h) => `${dir}/README.md has no \`${h}\` heading`)),
+    ...changedFiles.filter((f) => !f.startsWith(`${dir}/`)).map((f) => `${f} is outside ${dir}/`),
+  ];
+};
+
+export const RESEARCH: ArtifactProfile = {
+  brief: 'research',
+  reviewFocus: 'This is a research item. Its deliverable is the document `{{artifact_dir}}/README.md`, with any supporting files beside it, not code: do not review code. Read it against its sources (open the `path:line`s and URLs, rerun the commands) and tell the human about claims that cite no source or a source that does not say what is claimed, findings the question needs but the document lacks, confidence stated higher than the evidence supports, a recommendation that does not follow from the findings, and changes outside `{{artifact_dir}}/` or beyond the question.',
+  checkArtifact: folderCheck(['## Question', '## Findings', '## Options and implications', '## Confidence and unknowns', '## Recommendation']),
+};

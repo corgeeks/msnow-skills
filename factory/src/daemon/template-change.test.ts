@@ -13,6 +13,7 @@ import { cutDiff, INTERRUPTED, nextStep, RESTART_HINT, REVERTED, runChange, type
 import { actionLabel, costGateSpend, PROFILE_CLOSE, PROFILE_OPEN, type StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { testText } from './retro.ts';
+import { artifactDir, RESEARCH } from './artifacts.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
 import type { Forge } from './forge.ts';
 import { isCostGate, type Activity, type Gate, type NodeRun, type Run } from '../shared/types.ts';
@@ -155,6 +156,13 @@ test('nextStep (D-162): one second opinion, one answer, then the PR; no review b
   const rows = [...ok(1), opinion('changes'), nr('build', 2, 'completed'), nr('test', 2, 'failed', 'exit 1')];
   assert.deepEqual(step(rows, [], free), { kind: 'build', iteration: 3 });
   assert.deepEqual(step([...rows, ...ok(3)], [], free), { kind: 'pr', iteration: 3 });
+});
+
+test('nextStep (D-121): a research run is the change loop; its test row is the artifact check', () => {
+  const check = (exit: number, tail: string) => JSON.stringify({ exit, head_sha: 'a', tail });
+  assert.deepEqual(step([nr('build', 1, 'completed')]), { kind: 'test', iteration: 1 });
+  assert.deepEqual(step([nr('build', 1, 'completed'), nr('test', 1, 'failed', check(1, 'd/README.md is missing'))]), { kind: 'build', iteration: 2 });
+  assert.deepEqual(step([nr('build', 1, 'completed'), nr('test', 1, 'completed', check(0, 'artifact check of d/ passed'))]), { kind: 'review', iteration: 1 });
 });
 
 test('nextStep (D-119): Request changes on a merge gate starts a new round on the same PR; earlier pr and merge_gate rows are history', () => {
@@ -485,6 +493,32 @@ test('test failure feeds the next build; approved failure gate retries with the 
   assert.deepEqual(f.calls.find((c) => c[0] === 'deleteRemoteBranch'), ['deleteRemoteBranch', f.wt.branch]);
   assert.equal(f.row('merge_gate', 4)!.status, 'failed');
   cancelled(f);
+});
+
+test('research (D-121): the artifact check replaces the default test; its reasons feed the next build; the brief and the review focus reach the prompts', async (t) => {
+  const f = setup(t, {
+    script: ({ role, n }) => role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`]
+      : ['FAKE_OMP_SCENARIO=edit', n === 1 ? `mkdir -p ${dir} && printf '## Question\\n' > ${dir}/README.md && echo x > stray.txt`
+        : `git rm -q stray.txt && printf '## Question\\n## Findings\\n## Options and implications\\n## Confidence and unknowns\\n## Recommendation\\n' > ${dir}/README.md`].map((v, k) => k ? `FAKE_OMP_EDIT=${v}` : v),
+  });
+  const dir = artifactDir(f.item);
+  config.defaultTestCmd = 'exit 7'; // never run for research
+  t.after(() => { config.defaultTestCmd = 'true'; });
+  await runChange(f.ctx, RESEARCH);
+  const t1 = JSON.parse(f.row('test', 1)!.output!);
+  assert.equal(t1.exit, 1);
+  assert.match(t1.head_sha, /^[0-9a-f]{40}$/);
+  assert.equal(t1.tail, [`${dir}/README.md has no \`## Findings\` heading`, `${dir}/README.md has no \`## Options and implications\` heading`,
+    `${dir}/README.md has no \`## Confidence and unknowns\` heading`, `${dir}/README.md has no \`## Recommendation\` heading`, `stray.txt is outside ${dir}/`].join('\n'));
+  const build = (n: number) => f.prompts.find((p) => p.role === 'build' && p.n === n)!.prompt;
+  assert.match(build(1), new RegExp(`\\n## Output\\n\\nThis item's deliverable is a research document[^\\n]*\`${dir}/README\\.md\``));
+  assert.ok(build(2).includes(`## The last attempt did not pass\n\n\`\`\`\nexit 1\n${t1.tail}\n\`\`\``));
+  assert.deepEqual(JSON.parse(f.row('test', 2)!.output!).tail, `artifact check of ${dir}/ passed`);
+  const review = f.prompts.find((p) => p.role === 'review')!.prompt;
+  assert.match(review, new RegExp(`\\n## Focus\\n\\nThis is a research item\\. Its deliverable is the document \`${dir}/README\\.md\``));
+  assert.ok(review.includes(`## Test output (\`artifact check of ${dir}/\`)`));
+  const pr = f.calls.find((c) => c[0] === 'openPr')![1] as { body: string };
+  assert.ok(pr.body.includes(`\`artifact check of ${dir}/\`: exit 0`));
 });
 
 test('reviewer containment reverts commits and dirt but keeps the verdict', async (t) => {

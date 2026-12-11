@@ -11,6 +11,12 @@ Specification: `{{spec_path}}`
 
 {{spec}}
 {{/spec_path}}
+{{#focus}}
+
+## Focus
+
+{{focus}}
+{{/focus}}
 {{#human_notes}}
 
 ## From the human

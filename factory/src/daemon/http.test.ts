@@ -347,6 +347,7 @@ test('an unknown template is a 400 on POST, batch and PATCH; a known one is stor
   const p = await call('PATCH', `/api/items/${a.json.id}`, { template: 'nope' });
   assert.deepEqual([p.status, p.json.error.code], [400, 'bad_request']);
   assert.equal((await call('PATCH', `/api/items/${a.json.id}`, { template: 'change' })).json.template, 'change');
+  assert.equal((await call('POST', '/api/items', { title: 'r', template: 'research' })).json.template, 'research');
 });
 
 test('mutation guard: cross-origin 403, non-JSON 415, same-origin and Origin-less JSON pass', async (t) => {

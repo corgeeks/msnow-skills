@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ingest, MAX_FILE, MAX_FILES, slug, artifactDir, findArtifactDir, listArtifactFiles, siblingOutputs } from './artifacts.ts';
+import { ingest, MAX_FILE, MAX_FILES, slug, artifactDir, findArtifactDir, listArtifactFiles, siblingOutputs, RESEARCH } from './artifacts.ts';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
 import { createStore } from './store.ts';
@@ -231,6 +231,16 @@ test('an unsearchable store root is reported, not thrown', { skip: process.getui
   chmodSync(d.root, 0);
   try { assert.deepEqual(ingest(d.staging, d.blobs, { name: 'changes.diff', data: Buffer.from('x') }), { files: [], skipped: [{ name: '(artifact store)', reason: 'unreadable: EACCES' }] }); }
   finally { chmodSync(d.root, 0o755); }
+});
+
+test('RESEARCH.checkArtifact: a missing README, a missing heading, a file outside the folder each fail with a reason; a valid folder passes', () => {
+  const dir = 'docs/factory/artifacts/7-q';
+  const valid = '# Q\n\n## Question\nq\n## Findings\nf `a.ts:1`\n## Options and implications\n## Confidence and unknowns\r\n## Recommendation  \n';
+  const check = (files: Record<string, string>, changed = Object.keys(files)) => RESEARCH.checkArtifact(changed, (p) => files[p], dir);
+  assert.deepEqual(check({ [`${dir}/README.md`]: valid, [`${dir}/data/x.csv`]: '1' }), []);
+  assert.deepEqual(check({ [`${dir}/notes.md`]: 'n' }), [`${dir}/README.md is missing`]);
+  assert.deepEqual(check({ [`${dir}/README.md`]: valid.replace('## Findings', '### Findings') }), [`${dir}/README.md has no \`## Findings\` heading`]);
+  assert.deepEqual(check({ [`${dir}/README.md`]: valid, 'factory/x.ts': '', [`${dir}-other/a.md`]: '' }), [`factory/x.ts is outside ${dir}/`, `${dir}-other/a.md is outside ${dir}/`]);
 });
 
 test('slug: punctuation collapses, unicode is dropped, at most 40 chars with no trailing dash', () => {

@@ -6,9 +6,9 @@ import { buildExecutorPrompt, buildPlannerPrompt, buildReviewerPrompt, parseVerd
 
 const exec: ExecutorVars = {
   item_id: 7, title: 'Do thing', body: 'item body', spec: 'SPEC TEXT', spec_path: 'docs/prd/x/specs/a.md', test_cmd: 'npm test',
-  interrupted: false, human_notes: '', failure_output: '', opinion: '', review_findings: '', sibling_outputs: '', architecture_doc: 'docs/factory/architecture.md', artifacts_dir: '/tmp/art', output_dir: 'docs/factory/artifacts/7-do-thing', spent: '1.25', cap: '8',
+  interrupted: false, human_notes: '', failure_output: '', opinion: '', review_findings: '', sibling_outputs: '', architecture_doc: 'docs/factory/architecture.md', artifacts_dir: '/tmp/art', output_dir: 'docs/factory/artifacts/7-do-thing', spent: '1.25', cap: '8', output: '',
 };
-const rev: ReviewerVars = { item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'DIFF', test_output: 'ok', human_notes: '', sibling_outputs: '', architecture_doc: 'docs/factory/architecture.md' };
+const rev: ReviewerVars = { item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'DIFF', test_output: 'ok', human_notes: '', sibling_outputs: '', architecture_doc: 'docs/factory/architecture.md', focus: '' };
 const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
 
 test('executor (D-162): the item, the facts and the meter; no process and no rules', () => {
