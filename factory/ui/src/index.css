@@ -51,6 +51,7 @@
     --radius-2xl: calc(var(--radius) * 1.8);
     --radius-3xl: calc(var(--radius) * 2.2);
     --radius-4xl: calc(var(--radius) * 2.6);
+    --shadow-raised: var(--elevation-raised);
 }
 
 :root {
@@ -60,6 +61,7 @@
     --surface: oklch(1 0 0);
     --surface-raised: oklch(1 0 0);
     --surface-overlay: oklch(1 0 0);
+    --elevation-raised: 0 1px 2px oklch(0 0 0 / 0.08), 0 2px 6px oklch(0 0 0 / 0.08);
     --card: var(--surface-raised);
     --card-foreground: oklch(0.145 0 0);
     --popover: var(--surface-overlay);
@@ -99,6 +101,7 @@
     --surface: oklch(0.205 0 0);
     --surface-raised: oklch(0.245 0 0);
     --surface-overlay: oklch(0.285 0 0);
+    --elevation-raised: 0 0 #0000;
     --card: var(--surface-raised);
     --card-foreground: oklch(0.985 0 0);
     --popover: var(--surface-overlay);
