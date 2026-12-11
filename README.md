@@ -240,7 +240,7 @@ Open <http://127.0.0.1:7317> (or your `port`) for the UI, where you decide gates
 factory status        # counts, active items, open gates, waiting items
 ```
 
-`--port n` goes after the command (`factory status --port 7318`) and overrides `port` in config. Client commands read only `config.json`, not `config.local.json`: if you set `port` in the local overlay, pass the same `--port` to every client command (`status`, `add`, `start`, `approve`, ...). To keep the daemon running, use a systemd `--user` unit (`~/.config/systemd/user/factory.service`):
+`--port n` goes after the command (`factory status --port 7318`) and overrides `port` in config. Client commands read only `config.json`, not `config.local.json`: if you set `port` in the local overlay, pass the same `--port` to every client command (`status`, `add`, `start`, `forward`, ...). To keep the daemon running, use a systemd `--user` unit (`~/.config/systemd/user/factory.service`):
 
 ```ini
 [Unit]
@@ -300,9 +300,9 @@ factory start --all       # queue every ready leaf
 - `project add KEY --name N [--description D]`, `projects` — create and list projects (KEY: A–Z, then up to 9 of A–Z or 0–9).
 - `import <prd-dir> [--dry-run]` — import a PRD directory as a work-item tree (needs `yq`, `jq`).
 - `start <id...> | --all` — queue ready leaves (`ready` → `queued`).
-- `forward <gate-id> [--note N]` — accept and move on: Merge (`forward <merge-gate> --note ok`), Keep spending, Create children; on a review failure gate opened before D-162, Open PR as-is when the latest test passed at the branch tip. See [Gate actions](docs/factory/architecture.md#5-the-change-loop).
+- `forward <gate-id> [--note N]` — accept and move on: Merge (`forward <merge-gate> --note ok`), Keep spending (`forward <cost-gate>`), Create children (`forward <plan-gate>`), Apply proposals (`forward <learn-gate> --note "route 2 skip"`); on a review failure gate opened before D-162, Open PR as-is when the latest test passed at the branch tip. Per gate kind: [Gate actions](docs/factory/architecture.md#5-the-change-loop).
 - `back <gate-id> [--note N]` — more work on the item: Request changes (`back <merge-gate> --note "rename x"`), Rework (`back <failure-gate>`), Re-plan (`back <plan-gate> --note "fewer children"`); a note is required on merge and plan gates.
-- `stop <gate-id> [--note N]` — Cancel item, on every gate kind (`stop <cost-gate> --note "too big"`).
+- `stop <gate-id> [--note N]` — Cancel item (`stop <cost-gate> --note "too big"`); on a learn gate it applies nothing and returns the item to `ready`. [Gate actions](docs/factory/architecture.md#5-the-change-loop).
 - `undep <id> <depends-on-id>` — remove a dependency edge.
 - `watch [id...] [--activity] [--json]` — follow the event stream live for the given items and their descendants, or for everything. Ctrl-C exits 0.
 - `wait <id> [--timeout sec]` — block until the item or a descendant needs you or is finished. Exit codes: 0 done, 3 a gate is open (prints it), 4 timeout, 5 cancelled; 1 API or import error, 2 daemon unreachable, 64 usage.

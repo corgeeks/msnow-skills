@@ -138,6 +138,21 @@ test('forward, back and stop store the decision their gate class maps them to; a
   assert.equal(store.getGate(stop.id).decision, 'reject');
 });
 
+test('a learn gate prints its actions in status and show, and its verbs name the action', async () => {
+  const { item, gate } = await openGate('LG', 'learn_gate', 'learn', 'Apply learnings?');
+  for (const args of [['status'], ['show', String(item)]]) {
+    assert.equal(await run(...args), 0, stderr);
+    const lines = stdout.split('\n');
+    const after = lines.slice(lines.findIndex((l) => l.includes(`gate #${gate.id} `)) + 1);
+    assert.match(after[0], /^    forward  Apply proposals: .*\(note → The route lines/);
+    assert.match(after[1], /^    stop  Cancel item: Applies nothing: run cancelled, item back to ready/);
+  }
+  assert.equal(await run('back', String(gate.id)), 1);
+  assert.match(stderr, /^bad_request: back does not apply to a learn gate; available actions: forward \(Apply proposals\), stop \(Cancel item\)/);
+  assert.equal(await run('stop', String(gate.id)), 0, stderr);
+  assert.equal(stdout.trim(), `gate ${gate.id}: Cancel item (stop)`);
+});
+
 test('a direction the gate class lacks exits 1 with the API message listing what it has', async () => {
   const { gate } = await openGate('FB5', 'build', 'failure', `Item #1 has spent $2 (cap $2).`);
   assert.equal(await run('back', String(gate.id)), 1);

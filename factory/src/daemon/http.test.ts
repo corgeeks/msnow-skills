@@ -508,7 +508,7 @@ function testedRun(store: any, dir: string, testStatus: 'completed' | 'failed' =
   return { git, sha, item, run };
 }
 
-test('open gates carry actions for all five classes; closed gates carry taken', async (t) => {
+test('open gates carry actions for all six classes; closed gates carry taken', async (t) => {
   const { call, store, dir } = await setup(t);
   const { item, run } = testedRun(store, dir);
   const open = (node: string, kind: string, question = 'q') => store.openGate({ run_id: run.id, node, kind, question });
@@ -521,7 +521,7 @@ test('open gates carry actions for all five classes; closed gates carry taken', 
   }
   const gates = {
     merge: open('merge_gate', 'merge'), review: open('review', 'failure'), build: open('build', 'failure'),
-    cost: open('build', 'failure', `Item #${item.id} has spent $1.25 (cap $1). Continue?`), plan: open('plan_gate', 'plan'),
+    cost: open('build', 'failure', `Item #${item.id} has spent $1.25 (cap $1). Continue?`), plan: open('plan_gate', 'plan'), learn: open('learn_gate', 'learn'),
   };
   const rows = (id: number, gs: any[]) => gs.find((g) => g.id === id).actions.map((a: any) => [a.direction, a.label, a.decision, a.eligible, a.noteRequired]);
   const listed = (await call('GET', '/api/gates?open=1')).json as any[];
@@ -531,6 +531,7 @@ test('open gates carry actions for all five classes; closed gates carry taken', 
   assert.deepEqual(rows(gates.build.id, listed), [['back', 'Rework', 'approve', true, false], ['stop', 'Cancel item', 'reject', true, false]]);
   assert.deepEqual(rows(gates.cost.id, listed), [['forward', 'Keep spending', 'approve', true, false], ['stop', 'Cancel item', 'reject', true, false]]);
   assert.deepEqual(rows(gates.plan.id, listed), [['forward', 'Create children', 'approve', true, false], ['back', 'Re-plan', 'changes', true, true], ['stop', 'Cancel item', 'reject', true, false]]);
+  assert.deepEqual(rows(gates.learn.id, listed), [['forward', 'Apply proposals', 'approve', true, false], ['stop', 'Cancel item', 'reject', true, false]]);
   assert.deepEqual(fromRun.map((g) => g.actions), listed.map((g) => g.actions)); // both endpoints, same view
   for (const g of listed) for (const a of g.actions) assert.ok(a.consequence && a.note && a.reason === undefined, `${g.id} ${a.direction}`);
   const live = (id: number, d: string) => listed.find((g) => g.id === id).actions.find((a: any) => a.direction === d).consequence;
@@ -541,13 +542,14 @@ test('open gates carry actions for all five classes; closed gates carry taken', 
   assert.match(live(gates.cost.id, 'forward'), / Spent \$1\.25 so far; the cap after approval is \$4\.25\.$/); // spend at the gate + standard tier cap 3
   assert.doesNotMatch(live(gates.plan.id, 'back'), /build\/test attempt/);
 
-  for (const [k, d] of [['merge', 'approve'], ['review', 'override'], ['build', 'approve'], ['cost', 'reject'], ['plan', 'changes']] as const) {
+  for (const [k, d] of [['merge', 'approve'], ['review', 'override'], ['build', 'approve'], ['cost', 'reject'], ['plan', 'changes'], ['learn', 'approve']] as const) {
     store.decideGate(gates[k].id, d, 'n');
   }
   const closed = new Map(((await call('GET', '/api/gates')).json as any[]).map((g) => [g.id, g]));
   assert.deepEqual(Object.fromEntries(Object.entries(gates).map(([k, g]) => [k, closed.get(g.id).taken])), {
     merge: { direction: 'forward', label: 'Merge' }, review: { direction: 'forward', label: 'Open PR as-is' }, build: { direction: 'back', label: 'Rework' },
     cost: { direction: 'stop', label: 'Cancel item' }, plan: { direction: 'back', label: 'Re-plan' },
+    learn: { direction: 'forward', label: 'Apply proposals' },
   });
   for (const g of closed.values()) assert.equal(g.actions, undefined);
 });
@@ -579,7 +581,7 @@ test('forward on a review gate is eligible only while the latest test passed on 
   assert.match(f.reason, /passing latest test/);
 });
 
-test('decision by action maps through the table; a missing direction or note is a 400; the legacy decision body is a 400', async (t) => {
+test('decision by action maps through the table; a missing direction or note is a 400; the legacy decision body is a 400, alone or with an action', async (t) => {
   const { call, store, dir } = await setup(t);
   const { run } = testedRun(store, dir);
   const open = (node: string, kind: string, question = 'q') => store.openGate({ run_id: run.id, node, kind, question });
@@ -606,5 +608,7 @@ test('decision by action maps through the table; a missing direction or note is 
   assert.equal((await post(open('plan_gate', 'plan').id, { action: 'sideways' })).status, 400);
   const g = open('plan_gate', 'plan');
   assert.equal((await post(g.id, { decision: 'reject' })).status, 400);
+  const both = await post(g.id, { action: 'stop', decision: 'approve' }); // contradictory: never resolved silently
+  assert.deepEqual([both.status, both.json.error.code], [400, 'bad_request']);
   assert.equal(store.getGate(g.id).decision, null);
 });
