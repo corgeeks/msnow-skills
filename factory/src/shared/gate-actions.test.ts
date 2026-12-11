@@ -9,7 +9,7 @@ const gate = (kind: string, node: string, question = 'q?', decision: GateDecisio
 const COST_Q = 'Item #1 has spent $3.5 (cap $3). Continue?';
 const gates: Record<GateClass, Gate> = {
   merge: gate('merge', 'merge_gate'), review_budget: gate('failure', 'review'), build_budget: gate('failure', 'build'),
-  cost: gate('failure', 'build', COST_Q), plan: gate('plan', 'plan_gate'),
+  cost: gate('failure', 'build', COST_Q), plan: gate('plan', 'plan_gate'), learn: gate('learn', 'learn_gate'),
 };
 
 test('each class has exactly its directions, labels and stored decisions', () => {
@@ -19,13 +19,14 @@ test('each class has exactly its directions, labels and stored decisions', () =>
   assert.deepEqual(rows('build_budget'), [['back', 'Rework', 'approve', false], ['stop', 'Cancel item', 'reject', false]]);
   assert.deepEqual(rows('cost'), [['forward', 'Keep spending', 'approve', false], ['stop', 'Cancel item', 'reject', false]]);
   assert.deepEqual(rows('plan'), [['forward', 'Create children', 'approve', false], ['back', 'Re-plan', 'changes', true], ['stop', 'Cancel item', 'reject', false]]);
+  assert.deepEqual(rows('learn'), [['forward', 'Apply proposals', 'approve', false], ['stop', 'Cancel item', 'reject', false]]);
   for (const row of Object.values(GATE_ACTIONS)) for (const a of Object.values(row)) assert.ok(a.consequence && a.note);
 });
 
-test('gateClass: a test node is a build budget, a cost gate on any node is a cost gate, a learn gate has no class', () => {
+test('gateClass: a test node is a build budget, a cost gate on any node is a cost gate, a learn gate is its own class', () => {
   assert.equal(gateClass(gate('failure', 'test')), 'build_budget');
   assert.equal(gateClass(gate('failure', 'review', COST_Q)), 'cost');
-  assert.equal(gateClass(gate('learn', 'learn_gate')), undefined);
+  assert.equal(gateClass(gate('learn', 'learn_gate')), 'learn');
   assert.equal(gateClass(gate('failure', 'other')), undefined);
 });
 
@@ -38,7 +39,6 @@ test('takenAction maps each stored decision back to its direction and label, per
   assert.equal(takenAction({ ...gates.build_budget, decision: 'override', closed_at: 't' }), undefined); // not in its row
   assert.equal(takenAction({ ...gates.cost, decision: 'changes', closed_at: 't' }), undefined);
   assert.equal(takenAction(gates.merge), undefined); // open
-  assert.equal(takenAction({ ...gate('learn', 'learn_gate'), decision: 'approve', closed_at: 't' }), undefined);
 });
 
 test('Rework and Request changes consequences carry the attempts left; Keep spending carries spend and cap', () => {

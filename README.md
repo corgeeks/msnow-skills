@@ -240,7 +240,7 @@ Open <http://127.0.0.1:7317> (or your `port`) for the UI, where you decide gates
 factory status        # counts, active items, open gates, waiting items
 ```
 
-`--port n` goes after the command (`factory status --port 7318`) and overrides `port` in config. Client commands read only `config.json`, not `config.local.json`: if you set `port` in the local overlay, pass the same `--port` to every client command (`status`, `add`, `start`, `approve`, ...). To keep the daemon running, use a systemd `--user` unit (`~/.config/systemd/user/factory.service`):
+`--port n` goes after the command (`factory status --port 7318`) and overrides `port` in config. Client commands read only `config.json`, not `config.local.json`: if you set `port` in the local overlay, pass the same `--port` to every client command (`status`, `add`, `start`, `forward`, ...). To keep the daemon running, use a systemd `--user` unit (`~/.config/systemd/user/factory.service`):
 
 ```ini
 [Unit]
@@ -269,11 +269,14 @@ factory show <id>         # runs, gates, PR link
 The run stops at a **merge gate** with the PR link. Decide it:
 
 ```bash
-factory approve <gate-id> --note "ok"    # squash-merges the PR
-factory reject <gate-id> --note "why"    # closes the run, item back to ready; the note is posted on the PR
+factory forward <gate-id> --note "ok"             # Merge: squash-merges the PR
+factory back <gate-id> --note "rename x to y"     # Request changes: another round on the same PR (note required)
+factory stop <gate-id> --note "why"               # Cancel item: closes the PR; the note is posted on it
 ```
 
-If build or test exhausts its attempts, a **failure gate** opens: `approve` grants another full budget and `reject` cancels the item. Review never opens one: the other model family gives one opinion, the builder answers it once, and your merge gate shows both (D-162). At `caps.itemCostUsd` a **cost gate** opens: `approve` grants one more tier cap of headroom, `reject` cancels the item. Items can wait on others (`add --depends-on 1,2`); `factory undep <id> <depends-on-id>` removes an edge that is blocking one.
+`factory status` (or `show <id>`) lists the actions each open gate offers and what each does; [Gate actions](docs/factory/architecture.md#5-the-change-loop) has the full table.
+
+If build or test exhausts its attempts, a **failure gate** opens: `back` (Rework) grants another full budget and `stop` cancels the item. Review never opens one: the other model family gives one opinion, the builder answers it once, and your merge gate shows both (D-162). At `caps.itemCostUsd` a **cost gate** opens: `forward` (Keep spending) grants one more tier cap of headroom, `stop` cancels the item. Items can wait on others (`add --depends-on 1,2`); `factory undep <id> <depends-on-id>` removes an edge that is blocking one.
 
 **First plan loop.** For a larger goal, let the planner split it:
 
@@ -281,11 +284,11 @@ If build or test exhausts its attempts, a **failure gate** opens: `approve` gran
 factory add --title "Add CSV export" --body "Users export any table as CSV." --template plan --ready
 factory start <id>
 factory wait <id>         # exits 3 with the plan gate
-factory approve <gate-id> # creates the child items as `ready`
+factory forward <gate-id> # creates the child items as `ready`
 factory start --all       # queue every ready leaf
 ```
 
-`reject` on a plan gate cancels the run and returns the item to `ready`; `start` it again and the planner revises, given your note and the previous proposal. `factory brief <id>` prints the item's state as markdown to resume planning in a harness session.
+`factory back <gate-id> --note "fewer, smaller children"` on a plan gate re-plans: the next dispatch revises the proposal, given your note and the previous one. `factory brief <id>` prints the item's state as markdown to resume planning in a harness session.
 
 **Commands** (`factory --help` has the full usage):
 
@@ -297,7 +300,9 @@ factory start --all       # queue every ready leaf
 - `project add KEY --name N [--description D]`, `projects` — create and list projects (KEY: A–Z, then up to 9 of A–Z or 0–9).
 - `import <prd-dir> [--dry-run]` — import a PRD directory as a work-item tree (needs `yq`, `jq`).
 - `start <id...> | --all` — queue ready leaves (`ready` → `queued`).
-- `approve|reject <gate-id> [--note N]`; `override <gate-id> [--note N]` (review/test failure gates with a passing latest test at the branch tip only).
+- `forward <gate-id> [--note N]` — accept and move on: Merge (`forward <merge-gate> --note ok`), Keep spending (`forward <cost-gate>`), Create children (`forward <plan-gate>`), Apply proposals (`forward <learn-gate> --note "route 2 skip"`); on a review failure gate opened before D-162, Open PR as-is when the latest test passed at the branch tip. Per gate kind: [Gate actions](docs/factory/architecture.md#5-the-change-loop).
+- `back <gate-id> [--note N]` — more work on the item: Request changes (`back <merge-gate> --note "rename x"`), Rework (`back <failure-gate>`), Re-plan (`back <plan-gate> --note "fewer children"`); a note is required on merge and plan gates.
+- `stop <gate-id> [--note N]` — Cancel item (`stop <cost-gate> --note "too big"`); on a learn gate it applies nothing and returns the item to `ready`. [Gate actions](docs/factory/architecture.md#5-the-change-loop).
 - `undep <id> <depends-on-id>` — remove a dependency edge.
 - `watch [id...] [--activity] [--json]` — follow the event stream live for the given items and their descendants, or for everything. Ctrl-C exits 0.
 - `wait <id> [--timeout sec]` — block until the item or a descendant needs you or is finished. Exit codes: 0 done, 3 a gate is open (prints it), 4 timeout, 5 cancelled; 1 API or import error, 2 daemon unreachable, 64 usage.

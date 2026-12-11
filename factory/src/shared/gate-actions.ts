@@ -2,13 +2,13 @@
 import { isCostGate, type Direction, type Gate, type GateDecision } from './types.ts';
 
 export type { Direction };
-export type GateClass = 'merge' | 'review_budget' | 'build_budget' | 'cost' | 'plan';
+export type GateClass = 'merge' | 'review_budget' | 'build_budget' | 'cost' | 'plan' | 'learn';
 /** `consequence` and `note` are the table cell's effect on the normal path and where the note goes; live values come from `consequenceOf`. */
 export interface GateAction { decision: GateDecision; noteRequired: boolean; label: string; consequence: string; note: string }
 
-/** The row of the Gate actions table a gate takes; undefined for gates outside it (the learn gate, section 5b). */
+/** The row of the Gate actions table a gate takes; undefined for a gate outside it (an unknown kind, or a failure gate on another node). */
 export function gateClass(g: Gate): GateClass | undefined {
-  if (g.kind === 'merge' || g.kind === 'plan') return g.kind;
+  if (g.kind === 'merge' || g.kind === 'plan' || g.kind === 'learn') return g.kind;
   if (g.kind !== 'failure') return undefined;
   if (isCostGate(g)) return 'cost';
   if (g.node === 'review') return 'review_budget';
@@ -47,6 +47,10 @@ export const GATE_ACTIONS: Record<GateClass, Partial<Record<Direction, GateActio
     forward: act('Create children', 'approve', 'Children are created ready (not queued), then retro. Item becomes a ready container, run completed; worktree and local branch are removed.', 'Prepended to every child\'s body under a "Note from the plan gate" heading.'),
     back: act('Re-plan', 'changes', 'The next dispatch starts a new plan attempt. Run cancelled, item queued, retro; worktree and local branch are removed.', 'The new attempt\'s planner prompt, with the previous proposal.', true),
     stop: act(CANCEL, 'reject', 'Ends the item: run and item cancelled, retro. Staged artifacts, worktree and local branch are removed; no PR was opened.', 'Kept on the gate record and in the brief.'),
+  },
+  learn: {
+    forward: act('Apply proposals', 'approve', 'Personal proposals are appended to the gitignored learnings file, committed ones become ready child items (a project proposal creates the project instead), skipped ones are dropped. Run completed, retro; item ready if it got children, else done. Worktree and local branch are removed.', 'The route lines (`route <n> committed|personal|skip`) are read from it; kept on the gate record and in the brief.'),
+    stop: act(CANCEL, 'reject', 'Applies nothing: run cancelled, item back to ready, retro. Staged artifacts, worktree and local branch are removed; no PR was opened.', 'Kept on the gate record and in the brief.'),
   },
 };
 

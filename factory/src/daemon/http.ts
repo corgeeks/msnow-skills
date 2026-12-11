@@ -99,7 +99,7 @@ function guardMutation(req: http.IncomingMessage, res: http.ServerResponse): boo
   return true;
 }
 
-/** D-119: the decision must be in the gate's Gate actions row, with a non-blank note where that row requires one. A gate outside the table (learn) takes approve and reject. */
+/** D-119: the decision must be in the gate's Gate actions row, with a non-blank note where that row requires one. A gate outside the table takes approve and reject. */
 function checkAction(store: Store, gateId: number, decision: GateDecision, note: string | undefined): void {
   const cls = gateClass(store.getGate(gateId));
   const actions: Pick<GateAction, 'decision' | 'noteRequired'>[] = cls ? Object.values(GATE_ACTIONS[cls]) : [{ decision: 'approve', noteRequired: false }, { decision: 'reject', noteRequired: false }];
@@ -123,15 +123,15 @@ function overrideReason(store: Store, root: string, gateId: number): string | un
 }
 
 const DIRECTIONS: readonly Direction[] = ['forward', 'back', 'stop'];
-/** A learn gate is outside the Gate actions table (section 5b): forward approves, stop rejects, no back. */
-const LEARN_DECISIONS: Partial<Record<Direction, GateDecision>> = { forward: 'approve', stop: 'reject' };
+/** A gate outside the Gate actions table (no class): forward approves, stop rejects, no back. */
+const CLASSLESS_DECISIONS: Partial<Record<Direction, GateDecision>> = { forward: 'approve', stop: 'reject' };
 
 /** The stored decision a direction maps to on this gate (D-119), or a 400 naming the directions it does have. */
 function decisionFor(gate: Gate, direction: Direction): GateDecision {
   const cls = gateClass(gate);
-  const d = cls ? GATE_ACTIONS[cls][direction]?.decision : LEARN_DECISIONS[direction];
+  const d = cls ? GATE_ACTIONS[cls][direction]?.decision : CLASSLESS_DECISIONS[direction];
   if (d) return d;
-  const have = cls ? Object.entries(GATE_ACTIONS[cls]).map(([k, a]) => `${k} (${a.label})`) : Object.keys(LEARN_DECISIONS);
+  const have = cls ? Object.entries(GATE_ACTIONS[cls]).map(([k, a]) => `${k} (${a.label})`) : Object.keys(CLASSLESS_DECISIONS);
   return bad(`${direction} does not apply to ${cls ? `a ${cls} gate` : 'this gate'}; available actions: ${have.join(', ')}`);
 }
 
@@ -154,7 +154,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     const cls = gateClass(g);
     if (!cls) return { ...g, actions: [] };
     const live: GateLive = {};
-    if (cls !== 'plan') {
+    if (cls !== 'plan' && cls !== 'learn') {
       const i = stepInput(store, config, store.getRun(g.run_id));
       if (cls === 'cost') {
         live.spend = i.itemCost;
@@ -271,16 +271,10 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         const b = await body();
         const id = Number(m[1]);
         opt(b, 'note', isStr, 'a string');
-        if (b.action !== undefined && b.decision !== undefined) bad('send action or decision, not both');
-        let decision: GateDecision;
-        if (b.action !== undefined) {
-          if (!DIRECTIONS.includes(b.action as Direction)) bad(`action must be ${DIRECTIONS.join('|')}`);
-          decision = decisionFor(store.getGate(id), b.action as Direction);
-        } else { // legacy body, until the CLI sends actions
-          const decisions: GateDecision[] = ['approve', 'reject', 'override', 'changes'];
-          if (!decisions.includes(b.decision as GateDecision)) bad(`decision must be ${decisions.join('|')}`);
-          decision = b.decision as GateDecision;
-        }
+        if (b.action === undefined) bad('action is required: forward|back|stop');
+        if (b.decision !== undefined) bad('the decision body was removed; send action only');
+        if (!DIRECTIONS.includes(b.action as Direction)) bad(`action must be ${DIRECTIONS.join('|')}`);
+        const decision = decisionFor(store.getGate(id), b.action as Direction);
         const note = b.note as string | undefined;
         checkAction(store, id, decision, note); // these checks run before decideGate's closed-gate 409
         if (decision === 'override') { const why = overrideReason(store, root, id); if (why) bad(why); }

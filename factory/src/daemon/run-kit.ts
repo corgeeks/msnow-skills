@@ -30,12 +30,8 @@ export function errorMessage(e: unknown): string {
   try { return String(e instanceof Error ? e.message : e); } catch { return 'unknown error'; }
 }
 
-/** The learn gate has no class in `GATE_ACTIONS` (section 5b); its two actions are labelled here. */
-const LEARN_LABELS: Partial<Record<string, string>> = { approve: 'Apply proposals', reject: 'Cancel item' };
-
 /** A closed gate's action label (`Rework`); the stored decision for a gate or decision outside the Gate actions table. */
-export const actionLabel = (g: Gate) =>
-  takenAction(g)?.label ?? (g.kind === 'learn' && g.decision ? LEARN_LABELS[g.decision] : undefined) ?? g.decision;
+export const actionLabel = (g: Gate) => takenAction(g)?.label ?? g.decision;
 
 export const latest = (gates: Gate[]) => gates.reduce<Gate | undefined>((m, g) => (!m || g.id > m.id ? g : m), undefined);
 /** Closed gates' notes in order with their decision; identical text goes to every prompt that carries them. Given the item's runs, a note from a run other than `runId` names that run's attempt (D-119 note routing). */
