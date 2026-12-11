@@ -157,6 +157,26 @@ test('nextStep (D-162): one second opinion, one answer, then the PR; no review b
   assert.deepEqual(step([...rows, ...ok(3)], [], free), { kind: 'pr', iteration: 3 });
 });
 
+test('nextStep (D-119): Request changes on a merge gate starts a new round on the same PR; earlier pr and merge_gate rows are history', () => {
+  const round1 = [...ok(1), nr('review', 1, 'completed', verdict('approve')), nr('pr', 1, 'completed'), nr('merge_gate', 1, 'completed')];
+  const asked = [gate('merge_gate', 'merge', 'changes', 'rename x')];
+  assert.deepEqual(step(round1, asked), { kind: 'build', iteration: 2 });
+  assert.deepEqual(step([...round1, nr('build', 2, 'completed')], asked), { kind: 'test', iteration: 2 });
+  assert.deepEqual(step([...round1, ...ok(2)], asked), { kind: 'review', iteration: 2 }); // the new round gets its own second opinion
+  const r2 = [...round1, ...ok(2), nr('review', 2, 'completed', verdict('approve'))];
+  assert.deepEqual(step(r2, asked), { kind: 'pr', iteration: 2 });
+  assert.deepEqual(kind(step([...r2, nr('pr', 2, 'completed')], asked)), { kind: 'open_merge_gate', iteration: 2, row: undefined });
+  const mg2 = nr('merge_gate', 2, 'running');
+  assert.deepEqual(step([...r2, nr('pr', 2, 'completed'), mg2], asked), { kind: 'open_merge_gate', iteration: 2, row: mg2 }); // the decided gate is round 1's
+  assert.deepEqual(step([...r2, nr('pr', 2, 'completed'), mg2], [...asked, gate('merge_gate', 'merge', 'approve')]), { kind: 'merge', iteration: 2 });
+  // a concern in the new round goes to the builder once, then to the PR
+  const c2 = [...round1, ...ok(2), nr('review', 2, 'completed', verdict('changes'))];
+  assert.deepEqual(step(c2, asked), { kind: 'build', iteration: 3 });
+  assert.deepEqual(step([...c2, ...ok(3)], asked), { kind: 'pr', iteration: 3 });
+  // test failures in the new round count against maxBuildAttempts
+  assert.deepEqual(step([...round1, ...failedTests(2, 4)], asked), { kind: 'open_failure_gate', node: 'test', count: 3 });
+});
+
 // ── runChange against a real store, worktree and fake-omp ──
 
 const fakeOmp = join(import.meta.dirname, '../../test/fakes/fake-omp.ts');
@@ -166,15 +186,15 @@ const defaultScript: Script = ({ role, n }) => role === 'build'
   ? ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p factory && echo ${n} > factory/f${n}.txt`]
   : ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`];
 
-function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null; } = {}) {
+function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null; attempt?: number } = {}) {
   const repos = makeRepos();
   const db = openDb(join(repos.dir, 'f.db'));
   const bus = createBus();
   const store = createStore(db, bus);
   t.after(() => { db.close(); rmSync(repos.dir, { recursive: true, force: true }); });
   const item = store.createItem({ title: 'thing', body: 'do the thing', status: 'active', test_cmd: o.test_cmd ?? null });
-  const wt = worktrees.createWorktree(repos.root, { itemId: item.id, attempt: 1, base: 'origin/main' });
-  const run = store.createRun({ item_id: item.id, template: 'change', attempt: 1 });
+  const wt = worktrees.createWorktree(repos.root, { itemId: item.id, attempt: o.attempt ?? 1, base: 'origin/main' });
+  const run = store.createRun({ item_id: item.id, template: 'change', attempt: o.attempt ?? 1 });
   store.updateRun(run.id, { branch: wt.branch, worktree: wt.path });
   store.transitionRun(run.id, 'pending', 'running');
 
@@ -200,7 +220,7 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null; }
     ctx: undefined as unknown as ChangeContext,
     rows: () => store.listNodeRuns(run.id),
     row: (node: string, iteration: number) => store.listNodeRuns(run.id).findLast((n) => n.node === node && n.iteration === iteration),
-    decide: (decision: 'approve' | 'reject', note?: string) => store.decideGate(store.listGates({ run_id: run.id, open: true })[0].id, decision, note),
+    decide: (decision: Gate['decision'] & string, note?: string) => store.decideGate(store.listGates({ run_id: run.id, open: true })[0].id, decision, note),
   };
   f.ctx = {
     runId: run.id, stopped: () => f.stop, store, bus, config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') },
@@ -1061,4 +1081,90 @@ test('D-162: an opinion with no concerns goes straight to the PR', async (t) => 
   const g = f.store.listGates({ run_id: f.runId })[0];
   assert.match(g.recommendation!, /Would merge\./);
   assert.doesNotMatch(g.recommendation!, /Builder's reply/);
+});
+
+test('D-119 Request changes: a new round on the same branch and PR, a merge gate on the new head, then a merge whose note is commented first', async (t) => {
+  const r1 = '```json\n{"verdict":"approve","findings":[{"severity":"advisory","text":"name x is vague"}]}\n```';
+  const f = setup(t, { script: (c) => c.role === 'review' && c.n === 1 ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${r1}`] : defaultScript(c) });
+  await runChange(f.ctx);
+  const head1 = f.store.getRun(f.runId).head_sha;
+  f.decide('changes', 'rename x to y');
+  await runChange(f.ctx);
+
+  assert.deepEqual(f.prompts.map((p) => `${p.role}${p.n}`), ['build1', 'review1', 'build2', 'review2']);
+  const build2 = f.prompts[2].prompt;
+  assert.match(build2, /## From the human\n\n- \(merge gate, changes\) rename x to y\n/);
+  assert.match(build2, /## The latest second opinion\n[\s\S]*\n- \[advisory\] name x is vague\n/);
+  assert.ok(!build2.includes('A second opinion on your work'));
+  assert.ok(f.prompts[3].prompt.includes('## From the human\n\n- (merge gate, changes) rename x to y\n'));
+  assert.deepEqual(f.rows().map((n) => `${n.node}${n.iteration}:${n.status}`), ['build1:completed', 'test1:completed', 'review1:completed', 'pr1:completed',
+    'merge_gate1:completed', 'build2:completed', 'test2:completed', 'review2:completed', 'pr2:completed', 'merge_gate2:running']);
+  const run = f.store.getRun(f.runId);
+  assert.equal(run.head_sha, worktrees.headSha(f.wt.path));
+  assert.notEqual(run.head_sha, head1);
+  assert.equal(run.status, 'paused');
+  assert.equal(f.store.getItem(f.item.id).status, 'active');
+  assert.equal(f.calls.filter((c) => c[0] === 'openPr').length, 1);
+  assert.deepEqual(f.calls.filter((c) => c[0] === 'pushBranch').map((c) => c[2]), [f.wt.branch, f.wt.branch]);
+  const comments = f.calls.filter((c) => c[0] === 'commentPr');
+  assert.equal(comments.length, 2);
+  assert.match(comments[1][2] as string, /^## Changes requested by the human\n\nrename x to y\n\n## Second opinion\n/);
+  const [g2] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.equal(g2.kind, 'merge');
+  const diff = readFileSync(join(f.dir, 'artifacts', 'blobs', g2.artifacts.find((a) => a.name === 'changes.diff')!.sha256), 'utf8');
+  assert.match(diff, /^diff --git a\/factory\/f2\.txt/m);
+
+  f.decide('approve', 'ship it');
+  await runChange(f.ctx);
+  const m = f.calls.findIndex((c) => c[0] === 'mergePr');
+  assert.deepEqual(f.calls[m], ['mergePr', 7, run.head_sha]);
+  assert.deepEqual(f.calls[m - 1], ['commentPr', 7, 'Merge approved by the human: ship it']);
+  assert.equal(f.store.getItem(f.item.id).status, 'done');
+});
+
+test('D-119: after Request changes, test failures count against the build budget; rejecting that failure gate closes the PR', async (t) => {
+  const f = setup(t);
+  await runChange(f.ctx);
+  f.store.updateItem(f.item.id, { test_cmd: 'exit 1' });
+  f.decide('changes', 'add y');
+  await runChange(f.ctx);
+  const [g] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.equal(g.question, `#${f.item.id} thing: test failed 3 times. Retry?`);
+  assert.equal(f.store.getItem(f.item.id).status, 'blocked');
+  f.decide('reject', 'give up');
+  await runChange(f.ctx);
+  assert.deepEqual(f.calls.filter((c) => c[0] === 'closePr'), [['closePr', 7, 'give up']]);
+  cancelled(f);
+});
+
+test('the merge gate after an overridden failure gate quotes the override note', async (t) => {
+  const f = setup(t, { script: () => { throw new Error('no session expected'); } });
+  writeFileSync(join(f.wt.path, 'x.txt'), 'x\n');
+  worktrees.commitAll(f.wt.path, 'x');
+  const sha = worktrees.headSha(f.wt.path);
+  for (const [node, output] of [['build', { head_sha: sha }], ['test', { exit: 0, head_sha: sha, tail: '' }], ['review', { pre_sha: sha, verdict: 'changes', findings: [{ severity: 'blocking', text: 'x' }] }]] as const) {
+    const n = f.store.createNodeRun({ run_id: f.runId, node, iteration: 1 });
+    f.store.transitionNodeRun(n.id, 'pending', 'running');
+    f.store.updateNodeRun(n.id, { output: JSON.stringify(output) });
+    f.store.transitionNodeRun(n.id, 'running', 'completed');
+  }
+  f.store.transitionItem(f.item.id, 'active', 'blocked');
+  f.store.openGate({ run_id: f.runId, node: 'review', kind: 'failure', question: `#${f.item.id} thing: review failed 3 times. ${REVIEW_FINAL}` });
+  f.store.transitionRun(f.runId, 'running', 'paused');
+  f.decide('override', 'the findings are wrong');
+  forgeOf(f).prState = async () => ({ state: 'OPEN', headRefOid: sha });
+  await runChange(f.ctx);
+  const [g] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.equal(g.kind, 'merge');
+  assert.match(g.recommendation!, /^judge the PR — failure gate overridden by the human; unresolved review findings are listed on it\.\n\nOverride note: the findings are wrong/);
+});
+
+test('D-119 note routing: attempt 2\'s build and review prompts carry a note from attempt 1\'s gate, tagged with its attempt', async (t) => {
+  const f = setup(t, { attempt: 2 });
+  const prev = f.store.createRun({ item_id: f.item.id, template: 'change', attempt: 1 });
+  const g = f.store.openGate({ run_id: prev.id, node: 'merge_gate', kind: 'merge', question: 'q' });
+  f.store.decideGate(g.id, 'reject', 'do it without a new table');
+  await runChange(f.ctx);
+  assert.deepEqual(f.prompts.map((p) => p.role), ['build', 'review']);
+  for (const p of f.prompts) assert.ok(p.prompt.includes('## From the human\n\n- (attempt 1, merge gate, reject) do it without a new table\n'), p.role);
 });

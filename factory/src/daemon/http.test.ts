@@ -296,27 +296,30 @@ test('override is a 400 on a build- or test-node gate even when the branch is at
   assert.equal((await call('POST', `/api/gates/${review.id}/decision`, { decision: 'override' })).status, 200);
 });
 
-test('changes is a 400 outside a plan gate, needs a note on a plan gate, and is checked before the closed-gate 409', async (t) => {
+test('changes is a 400 outside a merge or plan gate, needs a note there, and is checked before the closed-gate 409', async (t) => {
   const { call, store } = await setup(t);
   const item = store.createItem({ title: 'g' });
   const run = store.createRun({ item_id: item.id, template: 't' });
   const open = (node: string, kind: string, question = 'q') => store.openGate({ run_id: run.id, node, kind, question });
-  for (const g of [open('build', 'failure'), open('review', 'failure'), open('build', 'failure', `Item #${item.id} has spent $2 (cap $2). Continue?`), open('merge_gate', 'merge')]) {
+  for (const g of [open('build', 'failure'), open('review', 'failure'), open('build', 'failure', `Item #${item.id} has spent $2 (cap $2). Continue?`)]) {
     const res = await call('POST', `/api/gates/${g.id}/decision`, { decision: 'changes', note: 'redo' });
     assert.deepEqual([res.status, res.json.error.code], [400, 'bad_request']);
     assert.match(res.json.error.message, /^changes does not apply to a \w+ gate; allowed: /);
     assert.equal(store.getGate(g.id).decision, null);
   }
-  const plan = open('plan_gate', 'plan');
-  for (const body of [{ decision: 'changes' }, { decision: 'changes', note: '  \n' }]) {
-    const res = await call('POST', `/api/gates/${plan.id}/decision`, body);
-    assert.deepEqual([res.status, res.json.error.code], [400, 'bad_request']);
-    assert.match(res.json.error.message, /needs a note/);
+  for (const [node, kind, note] of [['merge_gate', 'merge', 'rename x'], ['plan_gate', 'plan', 'fewer children']]) {
+    const g = open(node, kind);
+    for (const body of [{ decision: 'changes' }, { decision: 'changes', note: '  \n' }]) {
+      const res = await call('POST', `/api/gates/${g.id}/decision`, body);
+      assert.deepEqual([res.status, res.json.error.code], [400, 'bad_request']);
+      assert.match(res.json.error.message, /needs a note/);
+    }
+    assert.equal(store.getGate(g.id).decision, null);
+    const ok = await call('POST', `/api/gates/${g.id}/decision`, { decision: 'changes', note });
+    assert.equal(ok.status, 200);
+    assert.deepEqual([store.getGate(g.id).decision, store.getGate(g.id).note], ['changes', note]);
   }
-  assert.equal(store.getGate(plan.id).decision, null);
-  const ok = await call('POST', `/api/gates/${plan.id}/decision`, { decision: 'changes', note: 'fewer children' });
-  assert.equal(ok.status, 200);
-  assert.deepEqual([store.getGate(plan.id).decision, store.getGate(plan.id).note], ['changes', 'fewer children']);
+  const plan = store.listGates({ run_id: run.id }).find((g) => g.kind === 'plan')!;
   assert.equal((await call('POST', `/api/gates/${plan.id}/decision`, { decision: 'changes' })).status, 400); // before the 409
   assert.equal((await call('POST', `/api/gates/${plan.id}/decision`, { decision: 'changes', note: 'again' })).status, 409);
   assert.equal((await call('POST', `/api/gates/${plan.id}/decision`, { decision: 'bogus' })).json.error.message, 'decision must be approve|reject|override|changes');

@@ -4,7 +4,7 @@ import { buildExecutorPrompt, buildPlannerPrompt, buildReviewerPrompt, parseVerd
 
 const exec: ExecutorVars = {
   item_id: 7, title: 'Do thing', body: 'item body', spec: 'SPEC TEXT', spec_path: 'docs/prd/x/specs/a.md', test_cmd: 'npm test',
-  interrupted: false, human_notes: '', failure_output: '', opinion: '', architecture_doc: 'docs/factory/architecture.md', artifacts_dir: '/tmp/art', spent: '1.25', cap: '8',
+  interrupted: false, human_notes: '', failure_output: '', opinion: '', review_findings: '', architecture_doc: 'docs/factory/architecture.md', artifacts_dir: '/tmp/art', spent: '1.25', cap: '8',
 };
 const rev: ReviewerVars = { item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'DIFF', test_output: 'ok', human_notes: '', architecture_doc: 'docs/factory/architecture.md' };
 const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
@@ -15,7 +15,7 @@ test('executor (D-162): the item, the facts and the meter; no process and no rul
   for (const s of ['item body', 'SPEC TEXT', 'docs/prd/x/specs/a.md', '`npm test`', '/tmp/art', 'docs/factory/architecture.md', '`D-7`', 'cost $1.25 so far', 'passes $8']) assert.ok(out.includes(s), s);
   // what the old prompt prescribed is gone
   assert.doesNotMatch(out, /## Process|## Rules|\*\*Do:\*\*|\*\*Do not:\*\*|stopping condition|do not widen scope|Review your own diff|"answers"/);
-  for (const s of ['The last attempt', 'second opinion on your work', 'From the human', 'cut off']) assert.ok(!out.includes(s), s);
+  for (const s of ['The last attempt', 'second opinion on your work', 'latest second opinion', 'From the human', 'cut off']) assert.ok(!out.includes(s), s);
   // short: the fixed text, without the item and its spec
   assert.ok(words(buildExecutorPrompt({ ...exec, body: '', spec: '', spec_path: '' })) < 200);
 });

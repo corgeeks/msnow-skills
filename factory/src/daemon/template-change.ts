@@ -86,15 +86,18 @@ function derive({ run, nodeRuns, gates, retro, config }: StepInput): Step {
   const gate = latest(gates);
   if (gate && gate.closed_at === null) return { kind: 'wait' };
   if (nodeRuns.some((n) => n.node === 'merge' && n.status === 'completed')) return { kind: 'finalize' };
-
   const it = buildIteration(nodeRuns);
-  const mg = lastRow(nodeRuns, 'merge_gate');
+  // D-119 Request changes starts a new round at the next build iteration: `pr` and `merge_gate` rows of earlier rounds are history.
+  const mg = lastRow(nodeRuns, 'merge_gate', it);
   if (mg) {
-    const g = latest(gates.filter((x) => x.node === 'merge_gate'));
+    // One merge gate per merge_gate row, opened after it: the row's gate exists once the counts match.
+    const mgGates = gates.filter((x) => x.node === 'merge_gate');
+    const g = mgGates.length === nodeRuns.filter((n) => n.node === 'merge_gate').length ? latest(mgGates) : undefined;
     if (!g) return { kind: 'open_merge_gate', iteration: mg.iteration, row: mg.status === 'running' ? mg : undefined };
-    return g.decision === 'approve' ? { kind: 'merge', iteration: mg.iteration } : { kind: 'stop' };
+    return g.decision === 'approve' ? { kind: 'merge', iteration: mg.iteration }
+      : g.decision === 'changes' ? { kind: 'build', iteration: it + 1 } : { kind: 'stop' };
   }
-  if (lastRow(nodeRuns, 'pr')?.status === 'completed') return { kind: 'open_merge_gate', iteration: it };
+  if (lastRow(nodeRuns, 'pr', it)?.status === 'completed') return { kind: 'open_merge_gate', iteration: it };
   const override = overrideOf(nodeRuns, gates);
   if (override) return { kind: 'pr', iteration: it, override };
   const review = lastRow(nodeRuns, 'review', it);
@@ -107,8 +110,9 @@ function derive({ run, nodeRuns, gates, retro, config }: StepInput): Step {
   const test = lastRow(nodeRuns, 'test', it);
   if (build.status === 'completed' && !test) return { kind: 'test', iteration: it };
   if (test?.status === 'completed' && (!review || review.status === 'failed')) {
-    // D-162: one second opinion per run. Once it is given, the builder's answer goes to the human, not back to the reviewer.
-    const opined = nodeRuns.some((n) => n.node === 'review' && n.status === 'completed' && n.iteration < it);
+    // D-162: one second opinion per round (D-119: a round ends at its merge gate). Once it is given, the builder's answer goes to the human, not back to the reviewer.
+    const round = lastRow(nodeRuns, 'merge_gate')?.iteration ?? 0;
+    const opined = nodeRuns.some((n) => n.node === 'review' && n.status === 'completed' && n.iteration > round && n.iteration < it);
     return opined ? { kind: 'pr', iteration: it } : { kind: 'review', iteration: it };
   }
 
@@ -147,10 +151,9 @@ export function runTest(cmd: string, cwd: string, signal?: AbortSignal): Promise
 }
 
 export const NO_OPINION = 'No second opinion could be obtained';
-/** D-162: the builder's answer to the second opinion: the final message of the latest completed build that was shown one. */
-const replyOf = (rows: NodeRun[]): string => parse(rows.findLast((n) => n.node === 'build' && n.status === 'completed' && parse(n.output).reply !== undefined)?.output).reply ?? '';
-/** D-162: PR and merge-gate section: what the other family said, and what the builder answered. */
-const opinionMarkdown = (review: NodeRun, reply: string) => {
+/** D-162: PR and merge-gate section: what the other family said in `review`, and what the builder answered (the final message of the latest completed build after it that was shown the opinion). */
+const opinionMarkdown = (review: NodeRun, rows: NodeRun[]) => {
+  const reply = parse(rows.findLast((n) => n.node === 'build' && n.status === 'completed' && n.iteration > review.iteration && parse(n.output).reply !== undefined)?.output).reply ?? '';
   const fs = findingsOf(review.output);
   const would = fs.filter((f) => f.severity === 'blocking');
   const rest = fs.filter((f) => f.severity === 'advisory');
@@ -204,6 +207,9 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
   async function exec(s: Step, r: Run, rows: NodeRun[], gates: Gate[]): Promise<void> {
     const w = r.worktree!;
     const it = buildIteration(rows);
+    // A decided merge gate's row completes before the next step: the merge, or a Request changes round's build (or the cost gate before it).
+    const decided = lastRow(rows, 'merge_gate');
+    if ((s.kind === 'merge' || s.kind === 'build' || s.kind === 'open_cost_gate') && decided?.status === 'running') close(decided, 'completed');
     switch (s.kind) {
       case 'build': {
         resume();
@@ -214,14 +220,18 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         const failure = [prev('build'), prev('test')].find((n) => n?.status === 'failed');
         const failureOutput = failure?.node === 'test' ? testText(failure.output) : failure?.output ?? '';
         // D-162: the whole opinion, both severities, in the reviewer's words; the builder decides what to do with it.
-        const opinion = findingsOf(prev('review')?.output);
+        // D-119: after a Request changes the builder gets the human's note and every finding of the latest completed review instead; nothing is answered.
+        const requested = prev('merge_gate') !== undefined;
+        const opinion = requested ? [] : findingsOf(prev('review')?.output);
+        const latestReview = requested ? rows.findLast((n) => n.node === 'review' && n.status === 'completed') : undefined;
         // D-160: the answer continues the session that wrote the code. Not after an interruption (the row's own session is the one to inspect), a model change, or a lost file.
         const before = prev('build');
         const continued = opinion.length > 0 && !s.row && before?.status === 'completed' && before.model === model && before.session_file && existsSync(before.session_file)
           ? { file: before.session_file, costUsd: parse(before.output).session_cost_usd ?? before.cost_usd } : undefined;
         const prompt = buildExecutorPrompt({
-          ...common(i, w), human_notes: humanNotes(gates), failure_output: failureOutput, artifacts_dir: k.stage(), interrupted: s.resume === true,
+          ...common(i, w), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId), failure_output: failureOutput, artifacts_dir: k.stage(), interrupted: s.resume === true,
           opinion: opinion.map((f) => `- ${f.severity === 'blocking' ? 'Would not merge until this is dealt with: ' : ''}${f.text}`).join('\n'),
+          review_findings: latestReview ? reviewFindings([latestReview]).map((f) => `- ${f}`).join('\n') : '',
           spent: r.cost_usd.toFixed(2), cap: String(config.caps.itemCostUsd[i.tier ?? 'standard']),
         });
         const o = await session(i, 'build', prompt, model, w, { resume: continued });
@@ -257,7 +267,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         let reverted = s.row ? k.contain(w, pre) : false;
         const prompt = buildReviewerPrompt({
           ...common(i, w), diff: git(w, ['diff', 'origin/main...HEAD'], { maxBuffer: 256 << 20 }) /* node's 1 MiB default fails a large diff */,
-          test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(gates),
+          test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId),
         });
         const o = await session(i, 'review', prompt, model, w);
         // No opinion is not a reason to hold the work: the human is told there was none.
@@ -277,7 +287,9 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         const review = lastRow(rows, 'review');
         const md = ov ? overrideMarkdown(ov.gate, review,
           rows.filter((n) => n.node === 'review' && n.status === 'completed' && n.id !== review?.id).flatMap((n) => findingsOf(n.output)).filter((f) => f.severity === 'advisory'))
-          : opinionMarkdown(review!, replyOf(rows));
+          : opinionMarkdown(review!, rows);
+        // D-119: a later round (Request changes) pushes to the same branch and PR, and records the request beside its opinion.
+        const head = ov?.sha ?? wt.headSha(w);
         await forge.pushBranch(w, r.branch!, ov?.sha);
         halt();
         let n = r.pr_number;
@@ -286,15 +298,16 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
           const pr = await forge.openPr({ branch: r.branch!, title: `#${i.id} ${i.title}`, body });
           n = pr.number;
           // Written before the stop check: losing the number would open a duplicate PR on re-run.
-          store.updateRun(runId, { pr_number: pr.number, pr_url: pr.url, head_sha: ov?.sha ?? wt.headSha(w) });
+          store.updateRun(runId, { pr_number: pr.number, pr_url: pr.url, head_sha: head });
           halt();
-        }
+        } else store.updateRun(runId, { head_sha: head }); // the SHA the next merge gate diffs and pins its merge to
+        const asked = r.pr_number === null ? undefined : latest(gates.filter((g) => g.decision === 'changes'));
         if (ov) {
           const oid = (await forge.prState(n)).headRefOid;
           halt();
           if (oid !== ov.sha) throw new Error(`PR #${n} head ${oid} is not the tested SHA ${ov.sha}`);
         }
-        await forge.commentPr(n, md);
+        await forge.commentPr(n, asked ? `## Changes requested by the human\n\n${asked.note}\n\n${md}` : md);
         halt();
         end('completed', { output: run().pr_url });
         return;
@@ -309,9 +322,10 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         halt();
         const diff = truncated ? cutDiff(data) : data;
         try { k.writeStaged('changes.diff', diff); } catch (e) { console.error(`factory: run ${runId}: staging changes.diff failed: ${errorMessage(e)}`); }
-        const gate = k.attach(gates.some((g) => g.decision === 'override')
-          ? 'judge the PR — failure gate overridden by the human; unresolved review findings are listed on it'
-          : `decide — tests pass. The second opinion has no veto; it and the builder's reply follow.\n\n${opinionMarkdown(lastRow(rows, 'review')!, replyOf(rows))}`, { generated: { name: 'changes.diff', data: diff } });
+        const last = latest(gates);
+        const gate = k.attach(last?.decision === 'override'
+          ? `judge the PR — failure gate overridden by the human; unresolved review findings are listed on it.\n\nOverride note: ${last.note ?? '(none)'}`
+          : `decide — tests pass. The second opinion has no veto; it and the builder's reply follow.\n\n${opinionMarkdown(lastRow(rows, 'review')!, rows)}`, { generated: { name: 'changes.diff', data: diff } });
         atomic(() => {
           store.openGate({
             run_id: runId, node: 'merge_gate', kind: 'merge',
@@ -359,13 +373,17 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         return;
       case 'merge': {
         resume();
-        const mg = lastRow(rows, 'merge_gate');
-        if (mg?.status === 'running') close(mg, 'completed');
         const n = r.pr_number!;
         begin('merge', s.iteration, s.row);
         const touches = existsSync(w) && touchesPackage(w);
         if ((await forge.prState(n)).state !== 'MERGED') {
           halt();
+          // D-119: the note goes on the PR first. A re-run after an interruption may post it twice; accepted (D-145).
+          const note = latest(gates)!.note;
+          if (note) {
+            await forge.commentPr(n, `Merge approved by the human: ${note}`);
+            halt();
+          }
           await forge.mergePr(n, r.head_sha!);
         }
         halt();

@@ -145,7 +145,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
         }
         const prev = lastProposal(store, i.id, r.id);
         const prompt = buildPlannerPrompt({
-          item_id: i.id, title: i.title, body: i.body, ancestors: ancestors.join('\n\n'), human_notes: humanNotes(store.listItemGates(i.id)), architecture_doc: config.architectureDoc,
+          item_id: i.id, title: i.title, body: i.body, ancestors: ancestors.join('\n\n'), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId), architecture_doc: config.architectureDoc,
           previous_proposal: prev?.markdown ?? '', previous_attempt: prev?.run.attempt ?? 0,
           previous_decision: prev?.gate?.decision ? `${prev.gate.decision}${prev.gate.note ? `: ${prev.gate.note}` : ''}` : 'no decision recorded',
           artifacts_dir: k.stage(),
