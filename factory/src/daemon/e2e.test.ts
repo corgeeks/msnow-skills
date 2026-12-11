@@ -160,9 +160,11 @@ test('e2e', { concurrency: 1 }, async (t) => {
   await t.test('override is a 400 on a merge gate, open or closed', async (t) => {
     const f = await setupFactory(t);
     const { gate } = await toMergeGate(f);
-    assert.equal((await f.rawDecide(gate.id, 'override')).status, 400);
+    const refused = await f.rawLegacyDecide(gate.id, 'override');
+    assert.equal(refused.status, 400);
+    assert.match(refused.json.error!.message, /does not apply to a merge gate/);
     await f.decide(gate.id, 'reject');
-    assert.equal((await f.rawDecide(gate.id, 'override')).status, 400);
+    assert.equal((await f.rawLegacyDecide(gate.id, 'override')).status, 400);
   });
 
   await t.test('merge-gate reject', async (t) => {

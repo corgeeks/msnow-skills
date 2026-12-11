@@ -5,12 +5,13 @@ import { symlinked } from './artifacts.ts';
 import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
 import { git } from './git.ts';
-import { testedSha } from './template-change.ts';
+import { buildBudget, testedSha } from './template-change.ts';
+import { costGateSpend, itemCap, stepInput } from './run-kit.ts';
 import { RouteError, challengeOf, checkProjects, learnOf, resolveRoutes } from './template-learn.ts';
 import { ConflictError, CycleError, NotFoundError, type Store } from './store.ts';
 import type { Bus } from './bus.ts';
-import { ITEM_STATUSES, PROJECT_KEY, TEMPLATES, TIERS, isCostGate, type FactoryEvent, type GateDecision, type MainHealth } from '../shared/types.ts';
-import { GATE_ACTIONS, gateClass, type GateAction } from '../shared/gate-actions.ts';
+import { ITEM_STATUSES, PROJECT_KEY, TEMPLATES, TIERS, isCostGate, type Config, type Direction, type FactoryEvent, type Gate, type GateActionView, type GateDecision, type GateView, type GateWithPr, type MainHealth } from '../shared/types.ts';
+import { GATE_ACTIONS, consequenceOf, gateClass, takenAction, type GateAction, type GateLive } from '../shared/gate-actions.ts';
 
 class BadRequest extends Error {}
 class TooLarge extends Error {}
@@ -101,24 +102,37 @@ function guardMutation(req: http.IncomingMessage, res: http.ServerResponse): boo
 /** D-119: the decision must be in the gate's Gate actions row, with a non-blank note where that row requires one. A gate outside the table (learn) takes approve and reject. */
 function checkAction(store: Store, gateId: number, decision: GateDecision, note: string | undefined): void {
   const cls = gateClass(store.getGate(gateId));
-  const actions: GateAction[] = cls ? Object.values(GATE_ACTIONS[cls]) : [{ decision: 'approve', label: 'Approve', noteRequired: false }, { decision: 'reject', label: 'Reject', noteRequired: false }];
+  const actions: Pick<GateAction, 'decision' | 'noteRequired'>[] = cls ? Object.values(GATE_ACTIONS[cls]) : [{ decision: 'approve', noteRequired: false }, { decision: 'reject', noteRequired: false }];
   const a = actions.find((x) => x.decision === decision);
   if (!a) bad(`${decision} does not apply to ${cls ? `a ${cls} gate` : 'this gate'}; allowed: ${actions.map((x) => x.decision).join(', ')}`);
   if (a!.noteRequired && !note?.trim()) bad(`${decision} on a ${cls} gate needs a note`);
 }
 
-/** Override is allowed only on review-budget gates, and only if the run's latest test passed on exactly the commit the run branch points at. */
-function checkOverride(store: Store, root: string, gateId: number): void {
+/** Why override is refused, or undefined if allowed: only on review-budget gates, and only if the run's latest test passed on exactly the commit the run branch points at. */
+function overrideReason(store: Store, root: string, gateId: number): string | undefined {
   const gate = store.getGate(gateId);
-  if (gate.kind !== 'failure') bad('override applies to failure gates only');
+  if (gate.kind !== 'failure') return 'override applies to failure gates only';
   const run = store.getRun(gate.run_id);
-  if (isCostGate(gate)) bad('override does not apply to cost gates: there is no review judgment to override');
-  if (gate.node !== 'review') bad(`override applies to review-budget gates only, not ${gate.node}`);
+  if (isCostGate(gate)) return 'override does not apply to cost gates: there is no review judgment to override';
+  if (gate.node !== 'review') return `override applies to review-budget gates only, not ${gate.node}`;
   const sha = testedSha(store.listNodeRuns(run.id));
-  if (!sha) bad('override needs a passing latest test with a recorded head_sha');
+  if (!sha) return 'override needs a passing latest test with a recorded head_sha';
   let tip: string | undefined;
   try { tip = git(root, ['rev-parse', '--verify', `refs/heads/${run.branch}`]); } catch { /* branch missing */ }
-  if (tip !== sha) bad(`branch ${run.branch} is at ${tip ?? 'nothing'}, not the tested commit ${sha}`);
+  if (tip !== sha) return `branch ${run.branch} is at ${tip ?? 'nothing'}, not the tested commit ${sha}`;
+}
+
+const DIRECTIONS: readonly Direction[] = ['forward', 'back', 'stop'];
+/** A learn gate is outside the Gate actions table (section 5b): forward approves, stop rejects, no back. */
+const LEARN_DECISIONS: Partial<Record<Direction, GateDecision>> = { forward: 'approve', stop: 'reject' };
+
+/** The stored decision a direction maps to on this gate (D-119), or a 400 naming the directions it does have. */
+function decisionFor(gate: Gate, direction: Direction): GateDecision {
+  const cls = gateClass(gate);
+  const d = cls ? GATE_ACTIONS[cls][direction]?.decision : LEARN_DECISIONS[direction];
+  if (d) return d;
+  const have = cls ? Object.entries(GATE_ACTIONS[cls]).map(([k, a]) => `${k} (${a.label})`) : Object.keys(LEARN_DECISIONS);
+  return bad(`${direction} does not apply to ${cls ? `a ${cls} gate` : 'this gate'}; available actions: ${have.join(', ')}`);
 }
 
 /** An approve on an open learn gate must resolve every proposal's route from the note (D-130a). */
@@ -130,9 +144,34 @@ function checkLearn(store: Store, gateId: number, note: string | undefined): voi
   checkProjects(store, proposals, resolveRoutes(proposals, note ?? null, challengeOf(rows)));
 }
 
-export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; root: string; artifactsDir: string; maxParallel: number; mainHealth?: () => MainHealth | undefined }): http.Server {
-  const { store, bus, root, artifactsDir } = opts;
+export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; root: string; artifactsDir: string; maxParallel: number; config: Config; mainHealth?: () => MainHealth | undefined }): http.Server {
+  const { store, bus, root, artifactsDir, config } = opts;
   const uiDir = resolve(opts.uiDir);
+
+  /** An open gate gets its `actions`, a closed one what it `taken` (Gate actions, section 5). Live values come from the engine's own helpers. */
+  const gateView = (g: GateWithPr): GateView => {
+    if (g.closed_at !== null) { const taken = takenAction(g); return taken ? { ...g, taken } : g; }
+    const cls = gateClass(g);
+    if (!cls) return { ...g, actions: [] };
+    const live: GateLive = {};
+    if (cls !== 'plan') {
+      const i = stepInput(store, config, store.getRun(g.run_id));
+      if (cls === 'cost') {
+        live.spend = i.itemCost;
+        live.cap = itemCap({ ...i, approvedSpend: Math.max(i.approvedSpend, costGateSpend(g)) });
+      } else {
+        const { failed, limit } = buildBudget(i, cls === 'build_budget' ? 1 : 0); // Rework on a build-budget gate adds one full budget
+        live.attempts = Math.max(0, limit - failed);
+      }
+    }
+    const reason = cls === 'review_budget' ? overrideReason(store, root, g.id) : undefined;
+    const actions = (Object.entries(GATE_ACTIONS[cls]) as [Direction, GateAction][]).map(([direction, a]): GateActionView => ({
+      direction, label: a.label, decision: a.decision,
+      ...(direction === 'forward' && reason ? { eligible: false, reason } : { eligible: true }),
+      consequence: consequenceOf(cls, direction, live), note: a.note, noteRequired: a.noteRequired,
+    }));
+    return { ...g, actions };
+  };
 
   const routes: Route[] = [
     { method: 'GET', pattern: /^\/api\/health$/, handler: () => ({ ok: true, pid: process.pid, schemaVersion: MIGRATIONS.length, maxParallel: opts.maxParallel, main: opts.mainHealth?.() ?? null }) },
@@ -223,22 +262,30 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     {
       method: 'GET', pattern: /^\/api\/runs\/(\d+)$/, handler: ({ m }) => {
         const run = store.getRun(Number(m[1]));
-        return { run, node_runs: store.listNodeRuns(run.id), gates: store.listGates({ run_id: run.id }) };
+        return { run, node_runs: store.listNodeRuns(run.id), gates: store.listGates({ run_id: run.id }).map(gateView) };
       },
     },
-    { method: 'GET', pattern: /^\/api\/gates$/, handler: ({ q }) => store.listGates({ open: q.get('open') === '1' }) },
+    { method: 'GET', pattern: /^\/api\/gates$/, handler: ({ q }) => store.listGates({ open: q.get('open') === '1' }).map(gateView) },
     {
       method: 'POST', pattern: /^\/api\/gates\/(\d+)\/decision$/, handler: async ({ m, body }) => {
         const b = await body();
-        const decisions: GateDecision[] = ['approve', 'reject', 'override', 'changes'];
-        if (!decisions.includes(b.decision as GateDecision)) bad(`decision must be ${decisions.join('|')}`);
+        const id = Number(m[1]);
         opt(b, 'note', isStr, 'a string');
-        const decision = b.decision as GateDecision;
+        if (b.action !== undefined && b.decision !== undefined) bad('send action or decision, not both');
+        let decision: GateDecision;
+        if (b.action !== undefined) {
+          if (!DIRECTIONS.includes(b.action as Direction)) bad(`action must be ${DIRECTIONS.join('|')}`);
+          decision = decisionFor(store.getGate(id), b.action as Direction);
+        } else { // legacy body, until the CLI sends actions
+          const decisions: GateDecision[] = ['approve', 'reject', 'override', 'changes'];
+          if (!decisions.includes(b.decision as GateDecision)) bad(`decision must be ${decisions.join('|')}`);
+          decision = b.decision as GateDecision;
+        }
         const note = b.note as string | undefined;
-        checkAction(store, Number(m[1]), decision, note); // these checks run before decideGate's closed-gate 409
-        if (b.decision === 'override') checkOverride(store, root, Number(m[1]));
-        if (b.decision === 'approve') checkLearn(store, Number(m[1]), b.note as string | undefined);
-        return store.decideGate(Number(m[1]), decision, note);
+        checkAction(store, id, decision, note); // these checks run before decideGate's closed-gate 409
+        if (decision === 'override') { const why = overrideReason(store, root, id); if (why) bad(why); }
+        if (decision === 'approve') checkLearn(store, id, note);
+        return store.decideGate(id, decision, note);
       },
     },
     { method: 'GET', pattern: /^\/api\/events$/, handler: ({ q }) => store.listEvents({ after: intParam(q, 'after'), limit: intParam(q, 'limit') }) },

@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
 import { createStore } from './store.ts';
+import { DEFAULT_CONFIG } from '../shared/config.ts';
 import { createApiServer } from './http.ts';
 
 async function setup(t: { after: (fn: () => unknown) => void }, withIndex = true) {
@@ -17,7 +18,7 @@ async function setup(t: { after: (fn: () => unknown) => void }, withIndex = true
   if (withIndex) writeFileSync(join(uiDir, 'index.html'), '<p>INDEX</p>');
   const bus = createBus();
   const store = createStore(openDb(join(dir, 'f.db')), bus);
-  const server = createApiServer({ store, bus, uiDir, root: dir, maxParallel: 3, artifactsDir: join(dir, 'artifacts') });
+  const server = createApiServer({ store, bus, uiDir, root: dir, maxParallel: 3, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts') });
   assert.equal(server.listening, false);
   server.listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
@@ -507,4 +508,123 @@ test('artifacts: a store root that is a regular file is a 404, not a 500', async
   const [a] = store.listGates({ run_id: run.id }).find((g) => g.id === gate.id)!.artifacts;
   const r = await call('GET', `/api/artifacts/${a.id}`);
   assert.deepEqual([r.status, r.json.error.message], [404, 'artifact not on this clone']);
+});
+
+/** A repo whose `run-branch` is at the tested commit; returns a git runner and the commit. */
+function testedRun(store: any, dir: string, testStatus: 'completed' | 'failed' = 'completed') {
+  const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q');
+  git('commit', '--allow-empty', '-qm', 'x');
+  git('branch', '-f', 'run-branch');
+  const sha = git('rev-parse', 'run-branch');
+  const item = store.createItem({ title: 'g' });
+  const run = store.createRun({ item_id: item.id, template: 'change' });
+  store.updateRun(run.id, { branch: 'run-branch' });
+  const test = store.createNodeRun({ run_id: run.id, node: 'test' });
+  store.updateNodeRun(test.id, { output: JSON.stringify({ head_sha: sha }) });
+  store.transitionNodeRun(test.id, 'pending', 'running');
+  store.transitionNodeRun(test.id, 'running', testStatus);
+  return { git, sha, item, run };
+}
+
+test('open gates carry actions for all five classes; closed gates carry taken', async (t) => {
+  const { call, store, dir } = await setup(t);
+  const { item, run } = testedRun(store, dir);
+  const open = (node: string, kind: string, question = 'q') => store.openGate({ run_id: run.id, node, kind, question });
+  // Two failed build iterations (limit 3 per budget) and $1.25 of spend, so the live values are not the empty-state ones.
+  for (const iteration of [1, 2]) {
+    const b = store.createNodeRun({ run_id: run.id, node: 'build', iteration });
+    store.transitionNodeRun(b.id, 'pending', 'running');
+    store.updateNodeRun(b.id, { cost_usd: iteration === 1 ? 1 : 0.25 });
+    store.transitionNodeRun(b.id, 'running', 'failed');
+  }
+  const gates = {
+    merge: open('merge_gate', 'merge'), review: open('review', 'failure'), build: open('build', 'failure'),
+    cost: open('build', 'failure', `Item #${item.id} has spent $1.25 (cap $1). Continue?`), plan: open('plan_gate', 'plan'),
+  };
+  const rows = (id: number, gs: any[]) => gs.find((g) => g.id === id).actions.map((a: any) => [a.direction, a.label, a.decision, a.eligible, a.noteRequired]);
+  const listed = (await call('GET', '/api/gates?open=1')).json as any[];
+  const fromRun = (await call('GET', `/api/runs/${run.id}`)).json.gates as any[];
+  assert.deepEqual(rows(gates.merge.id, listed), [['forward', 'Merge', 'approve', true, false], ['back', 'Request changes', 'changes', true, true], ['stop', 'Cancel item', 'reject', true, false]]);
+  assert.deepEqual(rows(gates.review.id, listed), [['forward', 'Open PR as-is', 'override', true, false], ['back', 'Rework', 'approve', true, false], ['stop', 'Cancel item', 'reject', true, false]]);
+  assert.deepEqual(rows(gates.build.id, listed), [['back', 'Rework', 'approve', true, false], ['stop', 'Cancel item', 'reject', true, false]]);
+  assert.deepEqual(rows(gates.cost.id, listed), [['forward', 'Keep spending', 'approve', true, false], ['stop', 'Cancel item', 'reject', true, false]]);
+  assert.deepEqual(rows(gates.plan.id, listed), [['forward', 'Create children', 'approve', true, false], ['back', 'Re-plan', 'changes', true, true], ['stop', 'Cancel item', 'reject', true, false]]);
+  assert.deepEqual(fromRun.map((g) => g.actions), listed.map((g) => g.actions)); // both endpoints, same view
+  for (const g of listed) for (const a of g.actions) assert.ok(a.consequence && a.note && a.reason === undefined, `${g.id} ${a.direction}`);
+  const live = (id: number, d: string) => listed.find((g) => g.id === id).actions.find((a: any) => a.direction === d).consequence;
+  // limit = maxBuildAttempts (3) × (1 + approvals); 2 failed so far. Rework on a build-budget gate grants one more budget: 6 − 2.
+  assert.match(live(gates.build.id, 'back'), / 4 build\/test attempts allowed after this\.$/);
+  assert.match(live(gates.review.id, 'back'), / 1 build\/test attempt allowed after this\.$/); // no budget added: 3 − 2
+  assert.match(live(gates.merge.id, 'back'), / 1 build\/test attempt allowed after this\.$/);
+  assert.match(live(gates.cost.id, 'forward'), / Spent \$1\.25 so far; the cap after approval is \$4\.25\.$/); // spend at the gate + standard tier cap 3
+  assert.doesNotMatch(live(gates.plan.id, 'back'), /build\/test attempt/);
+
+  for (const [k, d] of [['merge', 'approve'], ['review', 'override'], ['build', 'approve'], ['cost', 'reject'], ['plan', 'changes']] as const) {
+    store.decideGate(gates[k].id, d, 'n');
+  }
+  const closed = new Map(((await call('GET', '/api/gates')).json as any[]).map((g) => [g.id, g]));
+  assert.deepEqual(Object.fromEntries(Object.entries(gates).map(([k, g]) => [k, closed.get(g.id).taken])), {
+    merge: { direction: 'forward', label: 'Merge' }, review: { direction: 'forward', label: 'Open PR as-is' }, build: { direction: 'back', label: 'Rework' },
+    cost: { direction: 'stop', label: 'Cancel item' }, plan: { direction: 'back', label: 'Re-plan' },
+  });
+  for (const g of closed.values()) assert.equal(g.actions, undefined);
+});
+
+test('forward on a review gate is eligible only while the latest test passed on the branch tip', async (t) => {
+  const { call, store, dir } = await setup(t);
+  const forward = async (runId: number) => (await call('GET', `/api/runs/${runId}`)).json.gates[0].actions.find((a: any) => a.direction === 'forward');
+  const ok = testedRun(store, dir);
+  store.openGate({ run_id: ok.run.id, node: 'review', kind: 'failure', question: 'q' });
+  assert.deepEqual([(await forward(ok.run.id)).eligible, (await forward(ok.run.id)).reason], [true, undefined]);
+  ok.git('commit', '--allow-empty', '-qm', 'moved');
+  ok.git('branch', '-f', 'run-branch');
+  const moved = await forward(ok.run.id);
+  assert.equal(moved.eligible, false);
+  assert.match(moved.reason, /not the tested commit/);
+  // The endpoint refuses with the same reason.
+  const gate = store.listGates({ run_id: ok.run.id })[0];
+  const refused = await call('POST', `/api/gates/${gate.id}/decision`, { action: 'forward' });
+  assert.deepEqual([refused.status, refused.json.error.message], [400, moved.reason]);
+  assert.equal(store.getGate(gate.id).decision, null);
+
+  const failed = store.createRun({ item_id: ok.item.id, template: 'change' });
+  const bad = store.createNodeRun({ run_id: failed.id, node: 'test' });
+  store.transitionNodeRun(bad.id, 'pending', 'running');
+  store.transitionNodeRun(bad.id, 'running', 'failed');
+  store.openGate({ run_id: failed.id, node: 'review', kind: 'failure', question: 'q' });
+  const f = await forward(failed.id);
+  assert.equal(f.eligible, false);
+  assert.match(f.reason, /passing latest test/);
+});
+
+test('decision by action maps through the table; a missing direction or note is a 400; both bodies is a 400; legacy decision still works', async (t) => {
+  const { call, store, dir } = await setup(t);
+  const { run } = testedRun(store, dir);
+  const open = (node: string, kind: string, question = 'q') => store.openGate({ run_id: run.id, node, kind, question });
+  const post = (id: number, body: object) => call('POST', `/api/gates/${id}/decision`, body);
+  const review = open('review', 'failure');
+  assert.equal((await post(review.id, { action: 'back', note: 'again' })).json.decision, 'approve');
+  const merge = open('merge_gate', 'merge');
+  const noNote = await post(merge.id, { action: 'back' });
+  assert.deepEqual([noNote.status, noNote.json.error.message], [400, 'changes on a merge gate needs a note']);
+  assert.equal(store.getGate(merge.id).decision, null);
+  assert.equal((await post(merge.id, { action: 'back', note: 'rename x' })).json.decision, 'changes');
+  const plan = open('plan_gate', 'plan');
+  assert.equal((await post(plan.id, { action: 'back', note: 'fewer' })).json.decision, 'changes');
+  const cost = open('build', 'failure', `Item #1 has spent $2 (cap $2). Continue?`);
+  const none = await post(cost.id, { action: 'back' });
+  assert.equal(none.status, 400);
+  assert.match(none.json.error.message, /^back does not apply to a cost gate; available actions: forward \(Keep spending\), stop \(Cancel item\)$/);
+  assert.equal((await post(cost.id, { action: 'forward' })).json.decision, 'approve');
+  const build = open('test', 'failure');
+  assert.equal((await post(build.id, { action: 'forward' })).status, 400);
+  assert.equal((await post(build.id, { action: 'stop' })).json.decision, 'reject');
+  const learn = open('learn_gate', 'learn');
+  assert.equal((await post(learn.id, { action: 'back' })).status, 400);
+  assert.equal((await post(open('plan_gate', 'plan').id, { action: 'sideways' })).status, 400);
+  const g = open('plan_gate', 'plan');
+  assert.equal((await post(g.id, { action: 'stop', decision: 'reject' })).status, 400);
+  assert.equal(store.getGate(g.id).decision, null);
+  assert.equal((await post(g.id, { decision: 'reject' })).json.decision, 'reject');
 });

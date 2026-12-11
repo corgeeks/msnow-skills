@@ -8,6 +8,7 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createBus, type Bus } from '../daemon/bus.ts';
 import { openDb } from '../daemon/db.ts';
+import { DEFAULT_CONFIG } from '../shared/config.ts';
 import { createApiServer } from '../daemon/http.ts';
 import { createStore, type Store } from '../daemon/store.ts';
 import { createClient, latestSeq, type Client } from './client.ts';
@@ -24,7 +25,7 @@ before(async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-cli-'));
   bus = createBus();
   store = createStore(openDb(path.join(dir, 'f.db')), bus);
-  server = createApiServer({ store, bus, uiDir: path.join(dir, 'ui'), root: dir, maxParallel: 2, artifactsDir: path.join(dir, 'artifacts') });
+  server = createApiServer({ store, bus, uiDir: path.join(dir, 'ui'), root: dir, maxParallel: 2, config: DEFAULT_CONFIG, artifactsDir: path.join(dir, 'artifacts') });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   port = String((server.address() as AddressInfo).port);
 });
@@ -334,7 +335,7 @@ test('watch <id> --report-status keeps a red main while health reports none, and
   const parent = await add('--title', 'HMP');
   let main: MainHealth | undefined;
   // a second daemon view over the same store: its health answers main as the test sets it
-  const px = createApiServer({ store, bus, uiDir: os.tmpdir(), root: os.tmpdir(), maxParallel: 1, artifactsDir: os.tmpdir(), mainHealth: () => main });
+  const px = createApiServer({ store, bus, uiDir: os.tmpdir(), root: os.tmpdir(), maxParallel: 1, config: DEFAULT_CONFIG, artifactsDir: os.tmpdir(), mainHealth: () => main });
   await new Promise<void>((r) => px.listen(0, '127.0.0.1', r));
   const pp = String((px.address() as AddressInfo).port);
   const tty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
