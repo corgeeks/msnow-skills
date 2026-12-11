@@ -172,7 +172,7 @@ test('a review failure gate cannot be approved for another round (D-154); reject
   const review = store.openGate({ run_id: run.id, node: 'review', kind: 'failure', question: '#1 g: review failed 3 times.' });
   const no = await call('POST', `/api/gates/${review.id}/decision`, { decision: 'approve' });
   assert.deepEqual([no.status, no.json.error.code], [400, 'bad_request']);
-  assert.match(no.json.error.message, /review budget is final/);
+  assert.match(no.json.error.message, /^approve does not apply to a review_budget gate; allowed: override, reject$/);
   assert.equal(store.getGate(review.id).decision, null);
   assert.equal((await call('POST', `/api/gates/${review.id}/decision`, { decision: 'reject', note: 'landed by hand' })).json.decision, 'reject');
   // A cost gate on the review node and a build failure gate keep their approve.

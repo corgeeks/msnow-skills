@@ -121,14 +121,6 @@ function checkOverride(store: Store, root: string, gateId: number): void {
   if (tip !== sha) bad(`branch ${run.branch} is at ${tip ?? 'nothing'}, not the tested commit ${sha}`);
 }
 
-/** D-154: a review failure gate offers no retry. The review budget is final: the human overrides to the merge gate, or rejects (to cancel, or after landing the branch by hand). */
-function checkReviewFinal(store: Store, gateId: number): void {
-  const gate = store.getGate(gateId);
-  if (gate.kind === 'failure' && gate.node === 'review' && !isCostGate(gate) && gate.closed_at === null) {
-    bad('the review budget is final (D-154): a review failure gate cannot be approved for another round. Override to go to the merge gate with the last tested commit, or reject');
-  }
-}
-
 /** An approve on an open learn gate must resolve every proposal's route from the note (D-130a). */
 function checkLearn(store: Store, gateId: number, note: string | undefined): void {
   const gate = store.getGate(gateId);
@@ -245,7 +237,6 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         const note = b.note as string | undefined;
         checkAction(store, Number(m[1]), decision, note); // these checks run before decideGate's closed-gate 409
         if (b.decision === 'override') checkOverride(store, root, Number(m[1]));
-        if (b.decision === 'approve') checkReviewFinal(store, Number(m[1]));
         if (b.decision === 'approve') checkLearn(store, Number(m[1]), b.note as string | undefined);
         return store.decideGate(Number(m[1]), decision, note);
       },

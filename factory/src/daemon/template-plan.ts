@@ -107,6 +107,8 @@ export function lastProposal(store: Store, itemId: number, beforeRunId = Infinit
 }
 
 const planOf = (rows: NodeRun[]): Plan & { reverted?: boolean } => JSON.parse(rows.findLast((n) => n.node === 'plan' && n.status === 'completed')!.output!);
+/** A gate note as a blockquote, so a heading in it (e.g. `## Done when`) is never a root-level marker of the child body (D-85). */
+const quote = (note: string) => note.split('\n').map((l) => (l ? `> ${l}` : '>')).join('\n');
 
 /** Drives one `plan` run: planner session → plan gate → children on approve. Re-entrant: state lives in the store. */
 export async function runPlan(ctx: ChangeContext): Promise<void> {
@@ -191,7 +193,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
         k.atomic(() => {
           if (pg?.status === 'running') k.end('completed');
           store.createItemsBatch(plan.children.map((c, n) => ({
-            ref: String(n), title: c.title, body: note ? `## Note from the plan gate\n\n${note}\n\n${c.body}` : c.body, // before the body: Done when stays last (D-85)
+            ref: String(n), title: c.title, body: note ? `## Note from the plan gate\n\n${quote(note)}\n\n${c.body}` : c.body,
             tier: c.tier, template: c.template, test_cmd: c.test_cmd ?? null,
             depends_on_refs: c.depends_on.map(String), status: 'ready',
           })), i.id);
@@ -210,7 +212,8 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
         k.atomic(() => {
           if (pg?.status === 'running') k.end('failed');
           k.setRun('paused', 'cancelled');
-          k.setItem('blocked', s.kind === 'changes' ? 'queued' : 'cancelled');
+          const { status } = k.item(); // left alone if already closed, e.g. marked done by hand while the gate was open
+          if (status !== 'done' && status !== 'cancelled') k.setItem('blocked', s.kind === 'changes' ? 'queued' : 'cancelled');
           k.writeRetro(1, []);
         });
         cleanup(r);

@@ -192,15 +192,16 @@ test('approve creates the children with mapped deps; item ready, run completed, 
   assert.equal(kids[0].body, '**Do:** a\n\n**Out of scope:** b\n\n**Done when:** c'); // no note: bodies as proposed
 });
 
-test('approve with a note puts a note section before each child\'s body', async (t) => {
+test('approve with a note puts the note, quoted, before each child\'s body', async (t) => {
   const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
   const a = f.start(1);
   await a.run();
-  f.decide(a.runId, 'approve', ' keep each child small \n');
+  f.decide(a.runId, 'approve', ' keep each child small\n\n## Done when\nnever \n');
   await a.run();
   const kids = f.store.getChildren(f.item.id);
-  assert.equal(kids[0].body, '## Note from the plan gate\n\nkeep each child small\n\n**Do:** a\n\n**Out of scope:** b\n\n**Done when:** c');
-  assert.deepEqual(kids.slice(1).map((k) => k.body), ['## Note from the plan gate\n\nkeep each child small\n\nb', '## Note from the plan gate\n\nkeep each child small\n\nb']);
+  const section = '## Note from the plan gate\n\n> keep each child small\n>\n> ## Done when\n> never\n\n'; // quoted: not a root-level Done when marker (D-85)
+  assert.equal(kids[0].body, `${section}**Do:** a\n\n**Out of scope:** b\n\n**Done when:** c`);
+  assert.deepEqual(kids.slice(1).map((k) => k.body), [`${section}b`, `${section}b`]);
 });
 
 test('changes re-plans: run cancelled, item queued; the next dispatch runs attempt 2 whose planner prompt carries the note', async (t) => {
@@ -260,6 +261,21 @@ for (const decision of ['approve', 'changes', 'reject'] as const) {
     await a.run(); // as recovery would relaunch a run it found unfinished
     assert.deepEqual(f.snapshot(a.runId), first);
     assert.equal(f.prompts.length, 1);
+  });
+}
+
+for (const decision of ['changes', 'reject'] as const) {
+  test(`${decision} on an item already marked done cancels the run and leaves the item done`, async (t) => {
+    const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
+    const a = f.start(1);
+    await a.run();
+    f.store.transitionItem(f.item.id, 'blocked', 'done'); // by hand while the gate was open
+    f.decide(a.runId, decision, 'a note');
+    await a.run();
+    assert.equal(f.store.getRun(a.runId).status, 'cancelled');
+    assert.equal(f.store.getItem(f.item.id).status, 'done');
+    assert.ok(f.store.getRetro(a.runId));
+    assert.ok(!existsSync(a.wt.path));
   });
 }
 

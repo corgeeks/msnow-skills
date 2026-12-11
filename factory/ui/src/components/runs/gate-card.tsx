@@ -8,7 +8,7 @@ import { TONE } from '@/components/status-badge';
 import { Markdown } from '@/components/markdown';
 import { decideGate, isCostGate, type GateWithPr } from '@/lib/api';
 
-const DECISION = { approve: TONE.normal, reject: TONE.normal, override: TONE.normal, open: TONE.attention };
+const DECISION = { approve: TONE.normal, reject: TONE.normal, override: TONE.normal, changes: TONE.normal, open: TONE.attention };
 
 function DecisionForm({ gate }: { gate: GateWithPr }) {
   const [note, setNote] = useState('');
