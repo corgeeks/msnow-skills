@@ -268,7 +268,7 @@ test('siblingOutputs: done siblings only, with PR and files; not self, other par
   const p = store.createItem({ title: 'p', body: '' });
   const q = store.createItem({ title: 'q', body: '' });
   const mk = (title: string, parent_id: number, status: 'done' | 'ready' = 'done') => store.createItem({ title, body: '', parent_id, status });
-  const a = mk('Survey API', p.id);
+  const a = mk('Survey API\n## Injected *x*', p.id);
   const b = mk('No output', p.id);
   const self = mk('Me', p.id, 'ready');
   const pending = mk('Pending', p.id, 'ready');
@@ -282,11 +282,11 @@ test('siblingOutputs: done siblings only, with PR and files; not self, other par
   mkRun(a.id, 'failed', 'https://x/pr/1'); mkRun(a.id, 'completed', 'https://x/pr/2'); mkRun(a.id, 'failed', 'https://x/pr/3');
   const dir = join(root, 'docs/factory/artifacts', `${a.id}-renamed`);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'decision.md'), ''); writeFileSync(join(dir, 'notes.md'), '');
+  writeFileSync(join(dir, 'decision.md'), ''); writeFileSync(join(dir, 'notes.md'), ''); writeFileSync(join(dir, 'a\nb.md'), '');
   mkdirSync(join(root, 'docs/factory/artifacts', `${other.id}-other`), { recursive: true });
   assert.equal(siblingOutputs(store, root, self), [
-    `- #${a.id} Survey API (template change) — PR https://x/pr/2`,
-    `  outputs: docs/factory/artifacts/${a.id}-renamed/ — decision.md, notes.md`,
+    `- #${a.id} Survey API \\#\\# Injected \\*x\\* (template change) — PR https://x/pr/2`,
+    `  outputs: docs/factory/artifacts/${a.id}-renamed/ — "a\\nb.md", decision.md, notes.md`,
     `- #${b.id} No output (template change) — PR none`,
   ].join('\n'));
   assert.equal(siblingOutputs(store, root, p), '');

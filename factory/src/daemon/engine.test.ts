@@ -339,6 +339,21 @@ test('origin is fetched at most once per poll interval', async (t) => {
   assert.equal(calls.length, 2); // dispatched on the cached green result
 });
 
+test('an item turning done makes the next check fetch: a dependent starts from main with the merged files, inside the poll interval', async (t) => {
+  const { store, engine, calls, pushMain } = setup(t, 5, false, 60_000);
+  pushMain({ ok: '1' });
+  const a = store.createItem({ title: 'a', status: 'queued' });
+  const b = store.createItem({ title: 'b', status: 'queued', depends_on: [a.id] });
+  await engine.start();
+  assert.equal(calls.length, 1);
+  const merged = pushMain({ 'docs/out.md': 'x' }); // what a's merge put on origin/main
+  store.transitionItem(a.id, 'active', 'done');
+  await until(() => calls.length === 2);
+  assert.equal(calls[1].ctx.runId, store.listRuns({ item_id: b.id })[0].id);
+  assert.equal(engine.mainHealth()?.sha, merged);
+  assert.equal(git(calls[0].ctx.paths.root, ['rev-parse', `factory/${b.id}-1`]), merged);
+});
+
 test('a green main is not fetched while nothing is dispatchable', async (t) => {
   const { store, engine, pushMain } = setup(t);
   const first = pushMain({ ok: '1' });

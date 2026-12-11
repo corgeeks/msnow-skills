@@ -6,7 +6,7 @@ import { buildExecutorPrompt, buildPlannerPrompt, buildReviewerPrompt, parseVerd
 
 const exec: ExecutorVars = {
   item_id: 7, title: 'Do thing', body: 'item body', spec: 'SPEC TEXT', spec_path: 'docs/prd/x/specs/a.md', test_cmd: 'npm test',
-  interrupted: false, human_notes: '', failure_output: '', opinion: '', review_findings: '', sibling_outputs: '', architecture_doc: 'docs/factory/architecture.md', artifacts_dir: '/tmp/art', spent: '1.25', cap: '8',
+  interrupted: false, human_notes: '', failure_output: '', opinion: '', review_findings: '', sibling_outputs: '', architecture_doc: 'docs/factory/architecture.md', artifacts_dir: '/tmp/art', output_dir: 'docs/factory/artifacts/7-do-thing', spent: '1.25', cap: '8',
 };
 const rev: ReviewerVars = { item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'DIFF', test_output: 'ok', human_notes: '', sibling_outputs: '', architecture_doc: 'docs/factory/architecture.md' };
 const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
@@ -100,8 +100,9 @@ test('## Finished sibling outputs renders in the executor, reviewer and planner 
   const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', architecture_doc: null, previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/a' };
   for (const build of [(v: string) => buildExecutorPrompt({ ...exec, sibling_outputs: v }), (v: string) => buildReviewerPrompt({ ...rev, sibling_outputs: v }), (v: string) => buildPlannerPrompt({ ...plan, sibling_outputs: v })]) {
     assert.match(build(sib), /\n## Finished sibling outputs\n\nThese siblings are merged[^\n]*\n\n- #3 Survey \(template change\) — PR none\n/);
-    assert.doesNotMatch(build(''), /sibling/i);
+    assert.doesNotMatch(build(''), /Finished sibling outputs/);
   }
-  assert.match(buildPlannerPrompt({ ...plan, sibling_outputs: sib }), /must list it in `depends_on`/);
-  assert.doesNotMatch(buildExecutorPrompt({ ...exec, sibling_outputs: sib }), /depends_on/);
+  assert.match(buildPlannerPrompt({ ...plan, sibling_outputs: sib }), /existing siblings' outputs gets its path/);
+  assert.match(buildPlannerPrompt({ ...plan, sibling_outputs: '' }), /must list it/); // the depends_on rule is not conditional
+  assert.match(buildExecutorPrompt(exec), /committed instead, in `docs\/factory\/artifacts\/7-do-thing\/`/);
 });

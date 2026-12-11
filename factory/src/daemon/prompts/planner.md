@@ -24,7 +24,7 @@ These siblings are merged and their outputs are in this worktree. Read the relev
 
 {{sibling_outputs}}
 
-A child that needs a sibling's output must list it in `depends_on`, so the output reaches the child automatically.
+`depends_on` only points at the children you propose. A child that needs one of these existing siblings' outputs gets its path in the child's body: its own lookup will not find it.
 
 {{/sibling_outputs}}
 {{#previous_proposal}}
@@ -50,7 +50,7 @@ Put material that helps the human review the plan in `{{artifacts_dir}}` (outsid
    - **Out of scope:** what this child must not do.
    - **Done when:** observable acceptance criteria, including the tests that must pass.
 5. Pick a `tier` per child: `heavy` for cross-cutting or subtle work, `standard` for ordinary changes, `light` for mechanical ones.
-6. `depends_on` (required on every child; `[]` for none) lists 0-based indexes of children in your list that must be done first. No cycles, no self-references.
+6. `depends_on` (required on every child; `[]` for none) lists 0-based indexes of children in your list that must be done first. No cycles, no self-references. A child that needs another proposed child's output must list it, so the output reaches it automatically.
 7. Set `test_cmd` only if the child needs a test command other than the repository default.
 8. If the plan changes data flow or system structure, add one small mermaid flowchart (a ` ```mermaid ` fenced block) in `summary` or in the relevant child body, showing only the components the plan touches. Inside the JSON, write it as a string with `\n` escapes.
 

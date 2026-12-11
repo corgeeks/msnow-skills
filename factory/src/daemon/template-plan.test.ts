@@ -441,5 +441,4 @@ test('the planner prompt lists a done sibling with its committed artifact folder
   writeFileSync(join(dir, 'decision.md'), 'x');
   await a.run();
   assert.match(f.prompts[0], new RegExp(`## Finished sibling outputs[\\s\\S]*- #${sib.id} Survey API \\(template change\\) — PR none\\n  outputs: docs/factory/artifacts/${sib.id}-survey-api/ — decision\\.md\\n`));
-  assert.match(f.prompts[0], /must list it in `depends_on`/);
 });

@@ -122,6 +122,11 @@ export function ingest(stagingDir: string, blobsDir: string, generated?: { name:
 // D-120: what a finished item commits under `docs/factory/artifacts/<id>-<slug>/` reaches its later siblings by path.
 const ARTIFACTS = 'docs/factory/artifacts';
 
+/** A title as one Markdown-escaped line: line breaks become spaces, and inline syntax (code spans, emphasis, links, HTML, heading markers) is backslash-escaped. */
+export const oneLine = (text: string) => text.replace(/\r\n?|\n/g, ' ').replace(/[\\`*_[\]<>|~&#]/g, '\\$&');
+/** A path as literal one-line text: plain names pass, anything else is JSON-quoted. */
+const literal = (path: string) => /^[\w.\/-]+$/.test(path) ? path : JSON.stringify(path);
+
 export const slug = (title: string): string => title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40).replace(/-$/, '');
 
 export const artifactDir = (item: Pick<WorkItem, 'id' | 'title'>): string => `${ARTIFACTS}/${item.id}-${slug(item.title)}`;
@@ -148,6 +153,6 @@ export function siblingOutputs(store: Store, cwd: string, item: WorkItem): strin
   return store.getChildren(item.parent_id).filter((s) => s.id !== item.id && s.status === 'done').map((s) => {
     const pr = store.listRuns({ item_id: s.id }).findLast((r) => r.status === 'completed')?.pr_url ?? 'none';
     const dir = findArtifactDir(cwd, s.id);
-    return `- #${s.id} ${s.title} (template ${s.template}) — PR ${pr}` + (dir ? `\n  outputs: ${dir}/ — ${listArtifactFiles(cwd, dir).join(', ')}` : '');
+    return `- #${s.id} ${oneLine(s.title)} (template ${s.template}) — PR ${pr}` + (dir ? `\n  outputs: ${literal(`${dir}/`)} — ${listArtifactFiles(cwd, dir).map(literal).join(', ')}` : '');
   }).join('\n');
 }
