@@ -7,13 +7,13 @@ A living design doc. Read it before you change the daemon, CLI, or UI, and updat
 The factory is a local system that runs SDLC loops as DAGs: **Intake → Plan → Split → Build → Verify → Merge → Learn**. A human briefs and approves; a planner (a model) plans; the orchestrator (the daemon, not a model) runs the plan; executors (models) build one step each. Loops nest: a loop can spawn child loops whose output is a decision, a doc, a wireframe, or code.
 
 **v0 does:**
-- Runs three loop templates (dispatched through a template registry, D-49): `change` (build → test → review → PR → merge gate → merge → retro), `plan` (planner session → plan gate → child items, section 5a) and `learn` (learner session → cross-family challenge → learn gate → personal learnings and `change` children, section 5b).
+- Runs four loop templates (dispatched through a template registry, D-49): `change` (build → test → review → PR → merge gate → merge → retro), `plan` (planner session → plan gate → child items, section 5a), `learn` (learner session → cross-family challenge → learn gate → personal learnings and `change` children, section 5b) and `research` (the `change` loop whose deliverable is a committed, sourced research document checked in place of the test command, section 5c, D-121).
 - Stores work items, deps, runs, node runs, gates, events, and retros in one SQLite DB. By default it is personal (`git.commitState: false`, D-60, D-158): nothing is committed and `.factory/live/factory.db` is the only up-to-date copy. With `git.commitState: true` (shared mode, D-04) the daemon also snapshots it to `main` as `.factory/factory.db`. A snapshot already tracked on `origin/main` stays there and in Git history, but goes stale in personal mode.
 - Imports YAML PRDs (`factory import`) and takes ad-hoc items (`factory add`).
 - Dispatches explicitly started (`factory start`) items as their deps finish, at most `loop.maxParallel` at a time.
 - Serves a React UI with live updates over SSE. The UI reads and decides gates (the actions of **Gate actions**, with a note, D-54); it makes no other mutation.
 
-**v0 does not:** review plans across model families, edit proposals inside the plan gate, produce non-code deliverables (gate artifacts are review material only, D-112), apply retro learnings without a decided `learn` gate (D-130c) or start learn runs automatically, mutate anything from the UI except gate decisions, configure gates per node, restart itself after a self-merge, or use any harness other than omp. One user, one workstation, localhost only, GitHub only. Those are the v1 backlog (section 9).
+**v0 does not:** review plans across model families, edit proposals inside the plan gate, produce non-code deliverables other than a `research` item's committed document (D-121; gate artifacts are review material only, D-112), apply retro learnings without a decided `learn` gate (D-130c) or start learn runs automatically, mutate anything from the UI except gate decisions, configure gates per node, restart itself after a self-merge, or use any harness other than omp. One user, one workstation, localhost only, GitHub only. Those are the v1 backlog (section 9).
 
 ## 2. Process model
 
@@ -278,6 +278,22 @@ flowchart LR
 
 **Data flow.** Item question + digest of the last 30 terminal runs → learner prompt → final text → `parseLearn` → `node_runs.output` (with the digest) → challenger prompt → `parseChallenge` → `node_runs.output` → gate recommendation → on approve, personal blocks in the gitignored file; for each committed proposal, a `work_items` child if it is not a `project` proposal, or the project itself with its items assigned and no child if it is (D-132).
 
+## 5c. Artifact templates: `research`
+
+An artifact template is the `change` loop (section 5) whose deliverable is a committed folder, not code: `RUNNERS.research` is `runChange(ctx, RESEARCH)`. `nextStep`, budgets, failure and cost gates, override, review, PR, merge gate and retro are unchanged. The folder is the item's `artifactDir(item)`, `docs/factory/artifacts/<id>-<slug>/` (D-120), so later siblings find it in their prompts.
+
+**Profile.** `ArtifactProfile` (`artifacts.ts`) is all a template adds, and the later decision/design/external templates reuse its shape:
+
+| Field | Use |
+|-------|-----|
+| `brief` | Name of `prompts/templates/<brief>.md`, rendered with `artifact_dir` (`templateBrief`) into the executor prompt's `## Output` section (`output`; `''` and absent for `change`). |
+| `reviewFocus` | Text rendered with `artifact_dir` into the reviewer prompt's `## Focus` section (`focus`; `''` and absent for `change`). |
+| `checkArtifact(changedFiles, readFile, dir)` | Pure: the reasons the branch fails, `[]` if it passes. `readFile` returns `undefined` for a file that is missing or not a regular file. |
+
+`RESEARCH`: the brief asks for `<dir>/README.md` with `## Question`, `## Findings` (every claim cites `path:line`, a URL, or a command and its output), `## Options and implications`, `## Confidence and unknowns` and `## Recommendation`; supporting files may sit beside it, nothing outside the folder changes. The focus asks the reviewer for unsupported claims, missing or unverifiable sources, overclaimed confidence and scope, and no code review; a cited command is read first and rerun only if it is a safe read-only check (the session policy cannot contain arbitrary programs, D-155). The check fails on a `README.md` that is missing or not a regular file, each heading not present as a heading line (up to 3 spaces of indent and trailing whitespace ignored; lines inside ```` ``` ````/`~~~` fences do not count), and each changed file not under `<dir>/`.
+
+**Test node.** Instead of `sh -c <test_cmd>`, against the commit `head_sha` the node records (never the worktree, so an ignored or uncommitted file is not seen): `git diff --name-only --no-renames -z origin/main...<head_sha>` read untrimmed (a path may start with a space; no rename pairing, so a file moved in from outside still lists its deleted source), `README.md` read as a regular-file blob at `head_sha` (`ls-tree` mode `100644`/`100755`; a symlink counts as missing), then `checkArtifact`. Any reason → exit 1 and `tail` the reasons, one per line. A pass runs the item's explicit `test_cmd` if set (its result is the node's), else exit 0 with `artifact check of <dir>/ passed`. `config.defaultTestCmd` never runs. The row is the same `{exit, head_sha, tail}`, so a failed check is a failed test: it costs a build attempt and its tail is the next build's failure output, and retro, failure gates, override and the PR test section read it unchanged. The prompts and the PR's `## Tests` name the command `artifact check of <dir>/` (`, then <test_cmd>` when set). An unexpected error (git failure) fails the run (D-41).
+
 ## 6. Execution facts
 
 Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
@@ -318,23 +334,24 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `bus.ts` | In-process pub/sub for persisted events plus the transient activity channel. |
 | `brief.ts` | `renderBrief(store, itemId)`: the item's markdown brief (item, ancestors, children + deps, runs, every gate, latest plan proposal, last retro); served by `GET /api/items/:id/brief`, printed by `factory brief`. |
 | `learn.ts` | `renderLearnDigest(store, {limit})`: markdown digest of the last terminal runs (item, retro, gate decisions and notes), the existing projects and the open items without a project, for the learner prompt. |
-| `artifacts.ts` | Gate-artifact `ingest` into the content-addressed store (D-112), and sibling outputs (D-120): `slug`, `artifactDir`, `findArtifactDir`, `listArtifactFiles`, `siblingOutputs(store, cwd, item)`. |
+| `artifacts.ts` | Gate-artifact `ingest` into the content-addressed store (D-112), sibling outputs (D-120): `slug`, `artifactDir`, `findArtifactDir`, `listArtifactFiles`, `siblingOutputs(store, cwd, item)`, and artifact template profiles (D-121): `ArtifactProfile`, `RESEARCH`. |
 | `http.ts` | `node:http` API routes with hand validation, error mapping, SSE with replay, static UI with SPA fallback. |
 | `git.ts` | `git()` exec helper with `GitError`, the FIFO `Queue`, `DAEMON_COMMIT_FLAGS`. |
 | `worktrees.ts` | Executor worktree create/remove/prune/list and per-worktree commit, HEAD, ahead-count, clean, reset helpers. |
 | `forge.ts` | `.factory/main` upkeep, fetch/sync, `withMain` (sync, then run a function against `.factory/main` inside the queue), branch push/delete, and all `gh` PR operations. |
 | `state-commit.ts` | Debounced milestone snapshots of the DB committed and pushed to `main`. |
 | `omp.ts` | omp RPC session runner, timeouts, live-pid registry, `killAllSessions`. Always passes `safety-extension.ts` as the last `-e` and returns the session's `denials` (D-156). |
-| `prompts.ts` | Renders `prompts/executor.md`, `prompts/reviewer.md`, `prompts/planner.md`, and `prompts/learner.md` (`{{var}}`, `{{#var}}` sections); parses the reviewer verdict. |
+| `prompts.ts` | Renders `prompts/executor.md`, `prompts/reviewer.md`, `prompts/planner.md`, and `prompts/learner.md` (`{{var}}`, `{{#var}}` sections), and an artifact template's brief `prompts/templates/<name>.md` (`templateBrief`); parses the reviewer verdict. |
 | `prompts/executor.md` | Build prompt (ported from the prd skill's worker prompt, without status bookkeeping). |
 | `prompts/reviewer.md` | Read-only review prompt ending in a JSON verdict block. |
-| `prompts/planner.md` | Planner prompt, read-only except for the staging dir `artifacts_dir` (D-112): one level of PR-sized children with Do / Out of scope / Done when bodies, ending in a JSON plan block. |
+| `prompts/planner.md` | Planner prompt, read-only except for the staging dir `artifacts_dir` (D-112): one level of PR-sized children with Do / Out of scope / Done when bodies, each with a template from its `## Templates` list (`change`, `plan`, `research`), ending in a JSON plan block. |
 | `prompts/learner.md` | Learner prompt, read-only except for `artifacts_dir`: the question, the run digest, web research with cited sources, ending in a JSON block of evidence-backed proposals. |
+| `prompts/templates/research.md` | The `research` template's `## Output` brief: the `README.md` headings, sourcing rule and folder boundary (section 5c). |
 | `profiles.ts` | `resolveProfiles` (pure): the session profiles matching a node, item type and project, with their skills, extensions and append paths (D-129). |
 | `policy.ts` | `decide(role, call, ctx)` (pure): allows or denies one omp tool call for a session role, with a reason that names what to do instead (D-155). |
 | `safety-extension.ts` | The omp extension that applies `decide` to every `tool_call` of every session (D-156): blocks a denied call with its reason, and reports `loaded` and `denied` lines to the file `runSession` gives it. |
 | `run-kit.ts` | Shared by every template: `runKit` (per-run node/status/transaction/session/containment/cost-gate/retro helpers), `drive` (re-entrant loop + fail-fast, D-41), cost-cap math, `humanNotes`. |
-| `template-change.ts` | The `change` loop: pure `nextStep` plus re-entrant `runChange`. |
+| `template-change.ts` | The `change` loop: pure `nextStep` plus re-entrant `runChange(ctx, profile?)`; with an `ArtifactProfile` it is an artifact template (section 5c). |
 | `template-plan.ts` | The `plan` loop: pure `parsePlan`, `planMarkdown`, `nextStep`, plus re-entrant `runPlan`. |
 | `template-learn.ts` | The `learn` loop: pure `parseLearn`, `routeOf`, `resolveRoutes`, `learnMarkdown`, `childBody`, `nextStep`; `appendPersonal` (marker-deduplicated append to the personal learnings file); re-entrant `runLearn`. |
 | `engine.ts` | Template registry `RUNNERS: Record<Template, Runner>` (`EngineDeps.runners` overrides it in tests), dispatch scheduler, container roll-up, gate resume, restart recovery, reviewer-mapping validation. |
@@ -621,7 +638,7 @@ Decision-log entries are named after the work item that makes them: `D-<item id>
 
 ### D-49 Template registry keyed by `work_items.template`
 - Context: The engine hard-coded `runChange`. D-09's template library needs dispatch by template, starting with the item's choice.
-- Decision: `work_items.template` (TEXT NOT NULL DEFAULT `'change'`, no CHECK) names the template. `TEMPLATES` (`['change', 'plan'] as const` since D-50, plus `'learn'` since D-130) and `Template` in `types.ts` are the allowed set, validated in app code. The engine creates the run with `template: item.template` and launches `RUNNERS[run.template]`. `factory add --template` and `factory show` expose it.
+- Decision: `work_items.template` (TEXT NOT NULL DEFAULT `'change'`, no CHECK) names the template. `TEMPLATES` (`['change', 'plan'] as const` since D-50, plus `'learn'` since D-130 and `'research'` since D-121) and `Template` in `types.ts` are the allowed set, validated in app code. The engine creates the run with `template: item.template` and launches `RUNNERS[run.template]`. `factory add --template` and `factory show` expose it.
 - Consequences: Adding a template = extend `TEMPLATES` and `RUNNERS`; no migration. A run whose template has no own `RUNNERS` entry (inherited keys such as `toString` do not count) is logged and failed on launch or recovery in one transaction, following D-41: item → `ready` via `releaseItem` (`active`, or `blocked` behind an already decided gate; an open gate keeps it `blocked`), `ended_at` set, a retro whose `notes` is `unsupported template '<t>'`, then run → `failed` last, so it frees its slot instead of staying `running`. `runs.template` stays free text.
 
 ### D-50 Plan gate (amended by D-119)
@@ -905,3 +922,8 @@ _Implements the API of D-119 (child of #141)._
 - Context: a child that produces a document (a decision, a survey) merges it, but nothing told the siblings built after it that it exists.
 - Decision: An item's committed output lives under `docs/factory/artifacts/<id>-<slug>/` (`slug`: lowercase `[a-z0-9-]`, at most 40 characters). The folder is found by its `<id>-` prefix, so a later title edit does not lose it. Prompts list each finished sibling with its PR and the file names in that folder (section 5, **Sibling outputs**); the agent reads what is relevant. Contents are not inlined. A parent receives its children's outputs through its later children (and its own planner), not directly.
 - Consequences: Only siblings are covered: cousins and ancestors' siblings are not listed. Among proposed siblings, one that must be read is a `depends_on` (the planner is told), because only done siblings are listed and only a merged one is in the worktree. The engine forces the next main check to fetch when an item turns `done`, so a dependent dispatched inside the poll interval is based on a main that holds the merge (still tested green first). `artifacts.ts` now holds both the gate-artifact store (D-112) and this lookup; they share a file name, not code.
+
+### D-121 Artifact templates are the `change` loop with a profile; `research` is the first
+- Context: D-120 gave an item's committed output a folder, but only `change` could produce it, tested by `npm` and reviewed as code. A research item needs a document with sources, checked for shape and scope, and a review of its claims.
+- Decision: `research` joins `TEMPLATES` and the planner's templates. Its runner is `runChange(ctx, RESEARCH)`: no new loop and no new `nextStep` rules. `ArtifactProfile` (`artifacts.ts`) carries the three things that differ: the executor brief (`prompts/templates/<name>.md`, the `## Output` section), the reviewer focus (the `## Focus` section), and a pure `checkArtifact(changedFiles, readFile, dir)`. The test node runs the check (`README.md` with the five headings, every changed file under `artifactDir(item)`), then the item's explicit `test_cmd` if set, never `defaultTestCmd`, and records the usual `{exit, head_sha, tail}` with the reasons as `tail` (section 5c).
+- Consequences: A failed check is a failed test: it costs a build attempt, feeds the next build, and reaches the failure gate, override, retro and PR like any test. A doc-only research PR runs no npm tests. Decision, design and external templates are one profile each (a brief, a focus, a check) plus a `TEMPLATES`/`RUNNERS` entry. The UI draws a `research` run with the `change` graph. Section 5c is numbered after 5b (`learn`), which already existed.

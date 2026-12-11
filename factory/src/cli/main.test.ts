@@ -61,6 +61,7 @@ test('add creates draft, --ready, --depends-on', async () => {
   const b = await add('--title', 'B', '--ready', '--depends-on', String(a), '--tier', 'light');
   assert.equal(store.getItem(b).status, 'ready');
   assert.deepEqual(store.getDeps(b).map((d) => d.id), [a]);
+  assert.equal(store.getItem(await add('--title', 'R', '--template', 'research')).template, 'research');
 });
 
 test('import dry-run, real, repeat', async () => {

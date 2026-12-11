@@ -7,6 +7,12 @@ Specification: `{{spec_path}}`
 
 {{spec}}
 {{/spec_path}}
+{{#output}}
+
+## Output
+
+{{output}}
+{{/output}}
 {{#human_notes}}
 
 ## From the human
