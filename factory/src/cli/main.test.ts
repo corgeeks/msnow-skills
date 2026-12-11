@@ -280,6 +280,29 @@ test('project add, projects, add --project; show prints KEY-n', async () => {
   assert.match(stdout, new RegExp(`^ {2}#${kid} CLI-2 PK run -$`, 'm'));
 });
 
+test('move: into, between and out of projects; children stay; unknown project refused', async () => {
+  await run('project', 'add', 'MVA', '--name', 'a'); await run('project', 'add', 'MVB', '--name', 'b');
+  const a = await add('--title', 'MA');
+  const kid = await add('--title', 'MK', '--parent', String(a));
+  assert.equal(await run('move', String(a), '--project', 'MVA'), 0, stderr);
+  assert.match(stdout, new RegExp(`^#${a}: no project -> MVA-1\\n1 children stay in their projects\n$`));
+  assert.equal(store.getItem(kid).project_key, null);
+  assert.equal(await run('move', String(a), '--project', 'MVB'), 0, stderr);
+  assert.match(stdout, /MVA-1 -> MVB-1 \(MVA-1 is retired/);
+  assert.equal(await run('move', String(a), '--project', 'MVB'), 0, stderr);
+  assert.match(stdout, /already in MVB-1/);
+  assert.equal(await run('show', String(a)), 0, stderr);
+  assert.match(stdout, new RegExp(`^#${a} MVB-1 `, 'm'));
+  assert.equal(await run('move', String(a), '--project', 'NOPE'), 1);
+  assert.match(stderr, /^not_found:/);
+  assert.equal(store.getItem(a).project_key, 'MVB');
+  assert.equal(await run('move', String(a), '--none'), 0, stderr);
+  assert.match(stdout, /MVB-1 -> no project/);
+  assert.deepEqual([store.getItem(a).project_key, store.getItem(a).project_seq], [null, null]);
+  assert.equal(await run('move', '99999', '--none'), 1);
+  for (const args of [['move', String(a)], ['move', String(a), '--none', '--project', 'MVA'], ['move', '--none']]) assert.equal(await run(...args), 64, args.join(' '));
+});
+
 const until = async (cond: () => boolean) => { for (let i = 0; i < 100 && !cond(); i++) await new Promise((r) => setTimeout(r, 50)); assert.ok(cond(), `timed out; stdout: ${stdout}`); };
 const sigint = () => void process.emit('SIGINT');
 
