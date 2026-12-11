@@ -114,7 +114,7 @@ const g3 = store.openGate({
 const R4 = run(ids.t5, 'paused', { ...pr(14), branch: `factory/${ids.t5}-1` });
 for (const n of ['build', 'test', 'review', 'pr']) node(R4, n, 'completed');
 node(R4, 'merge_gate', 'running');
-const g4 = store.openGate({ run_id: R4, node: 'merge_gate', kind: 'merge', question: 'Merge PR #14?', recommendation: 'Approve: docs only.' }).id;
+const g4 = store.openGate({ run_id: R4, node: 'merge_gate', kind: 'merge', question: `Merge PR #14 (https://github.com/corgeeks/msnow-skills/pull/14) for #${ids.t5} Docs?`, recommendation: 'Approve: docs only.' }).id;
 
 const planFlow = [
   '```mermaid',
@@ -130,7 +130,7 @@ node(R5, 'plan', 'completed', 1, { model: 'anthropic/claude-opus-5-5', cost_usd:
 node(R5, 'plan_gate', 'running');
 const g5 = store.openGate({
   run_id: R5, node: 'plan_gate', kind: 'plan',
-  question: `Approve plan for #${ids.tp} Offline sync (4 children)?`,
+  question: `Plan for #${ids.tp} Offline sync: 4 children.`,
   recommendation: planMarkdown({
     summary: 'Expose per-item spend. Four PRs: the store query first, then the HTTP route, then the CLI command and the UI row, which both read the route. Nothing here changes caps or gates.',
     children: [
