@@ -225,7 +225,7 @@ test('changes re-plans: run cancelled, item queued; the next dispatch runs attem
   assert.deepEqual(runs.map((r) => [r.attempt, r.status]), [[1, 'cancelled'], [2, 'paused']]);
   assert.deepEqual({ ...f.snapshot(a.runId), item: first.item, runs: 1 }, first);
   assert.equal(f.prompts.length, 2);
-  assert.match(f.prompts[1], /- \(attempt 1, plan gate, changes\) fewer children please/);
+  assert.match(f.prompts[1], /- \(plan gate, changes\) fewer children please/);
   assert.match(f.prompts[1], /## Previous proposal \(attempt 1\)\n\nGate decision: changes: fewer children please\n/);
   assert.match(f.prompts[1], /split in three\n\n1\. \*\*first\*\*/);
   assert.doesNotMatch(f.prompts[0], /Previous proposal/);

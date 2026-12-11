@@ -41,7 +41,7 @@ export type Step =
 
 type Out = { pre_sha?: string; rules?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string };
 const parse = (s: string | null | undefined): Out => { try { return JSON.parse(s ?? '') ?? {}; } catch { return {}; } };
-/** Closing words of the question of a review failure gate opened before D-162; such a gate takes override or reject, never a retry. */
+/** Closing words of the question of a review failure gate opened before D-162; such a gate takes override, Rework (one more opinion, D-119) or reject. */
 export const REVIEW_FINAL = 'The review budget is final: override to go to the merge gate with the last tested commit, or reject.';
 const findingsOf = (s: string | null | undefined): Finding[] => (parse(s).findings ?? []).map(asFinding);
 /** SHA a failure gate may be overridden to: set only if the run's latest test node passed and recorded a head_sha. */
@@ -110,8 +110,11 @@ function derive({ run, nodeRuns, gates, retro, config }: StepInput): Step {
   const test = lastRow(nodeRuns, 'test', it);
   if (build.status === 'completed' && !test) return { kind: 'test', iteration: it };
   if (test?.status === 'completed' && (!review || review.status === 'failed')) {
-    // D-162: one second opinion per round (D-119: a round ends at its merge gate). Once it is given, the builder's answer goes to the human, not back to the reviewer.
-    const round = lastRow(nodeRuns, 'merge_gate')?.iteration ?? 0;
+    // D-162: one second opinion per round. Once it is given, the builder's answer goes to the human, not back to the reviewer.
+    // D-119: a round ends at a merge gate (Request changes), or at a review-budget failure gate sent back (Rework): reviews started before it opened are history.
+    const reworked = gates.filter((g) => g.kind === 'failure' && g.node === 'review' && g.decision === 'approve' && !isCostGate(g));
+    const round = Math.max(lastRow(nodeRuns, 'merge_gate')?.iteration ?? 0, ...nodeRuns
+      .filter((n) => n.node === 'review' && n.started_at !== null && reworked.some((g) => n.started_at! <= g.opened_at)).map((n) => n.iteration));
     const opined = nodeRuns.some((n) => n.node === 'review' && n.status === 'completed' && n.iteration > round && n.iteration < it);
     return opined ? { kind: 'pr', iteration: it } : { kind: 'review', iteration: it };
   }
@@ -289,8 +292,14 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
           rows.filter((n) => n.node === 'review' && n.status === 'completed' && n.id !== review?.id).flatMap((n) => findingsOf(n.output)).filter((f) => f.severity === 'advisory'))
           : opinionMarkdown(review!, rows);
         // D-119: a later round (Request changes) pushes to the same branch and PR, and records the request beside its opinion.
-        const head = ov?.sha ?? wt.headSha(w);
-        await forge.pushBranch(w, r.branch!, ov?.sha);
+        // The pushed and recorded head is the tested one, never whatever the checkout points at.
+        const head = ov?.sha ?? parse(lastRow(rows, 'test', s.iteration)?.output).head_sha ?? wt.headSha(w);
+        if (r.pr_number !== null) { // a PR merged or closed on GitHub must not take a new round's head as if it were still under review
+          const { state } = await forge.prState(r.pr_number);
+          halt();
+          if (state !== 'OPEN') throw new Error(`PR #${r.pr_number} is ${state}; a new round needs it open`);
+        }
+        await forge.pushBranch(w, r.branch!, head);
         halt();
         let n = r.pr_number;
         if (n === null) {
@@ -376,8 +385,11 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         const n = r.pr_number!;
         begin('merge', s.iteration, s.row);
         const touches = existsSync(w) && touchesPackage(w);
-        if ((await forge.prState(n)).state !== 'MERGED') {
-          halt();
+        const pr = await forge.prState(n);
+        halt();
+        // Already merged counts only if the approved head is what was merged (e.g. a re-run after mergePr), not an earlier round's head merged on GitHub.
+        if (pr.state === 'MERGED' && pr.headRefOid !== r.head_sha) throw new Error(`PR #${n} was merged at ${pr.headRefOid}, not the approved head ${r.head_sha}`);
+        if (pr.state !== 'MERGED') {
           // D-119: the note goes on the PR first. A re-run after an interruption may post it twice; accepted (D-145).
           const note = latest(gates)!.note;
           if (note) {

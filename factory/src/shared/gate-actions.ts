@@ -16,11 +16,10 @@ export function gateClass(g: Gate): GateClass | undefined {
 
 const act = (decision: GateDecision, noteRequired = false): GateAction => ({ decision, noteRequired });
 
-/** Class → direction → stored decision; a missing direction has no action. One target cell (D-119) is left out: review-budget back
- *  (Rework), which the D-154 final review budget still refuses; such gates are only those opened before D-162 (D-145). */
+/** Class → direction → stored decision; a missing direction has no action. */
 export const GATE_ACTIONS: Record<GateClass, Partial<Record<Direction, GateAction>>> = {
   merge: { forward: act('approve'), back: act('changes', true), stop: act('reject') },
-  review_budget: { forward: act('override'), stop: act('reject') },
+  review_budget: { forward: act('override'), back: act('approve'), stop: act('reject') },
   build_budget: { back: act('approve'), stop: act('reject') },
   cost: { forward: act('approve'), stop: act('reject') },
   plan: { forward: act('approve'), back: act('changes', true), stop: act('reject') },

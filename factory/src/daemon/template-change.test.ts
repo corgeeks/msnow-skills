@@ -177,6 +177,19 @@ test('nextStep (D-119): Request changes on a merge gate starts a new round on th
   assert.deepEqual(step([...round1, ...failedTests(2, 4)], asked), { kind: 'open_failure_gate', node: 'test', count: 3 });
 });
 
+test('nextStep (D-119): Rework on a review-budget failure gate opened before D-162 grants one more second opinion', () => {
+  const at = (s: number) => `2026-01-01T00:00:0${s}.000Z`;
+  const timed = (n: NodeRun, s: number) => ({ ...n, started_at: at(s) });
+  const legacy = [...ok(1), timed(nr('review', 1, 'completed', verdict('changes')), 1), ...ok(2), timed(nr('review', 2, 'completed', verdict('changes')), 2)];
+  const rework = { ...gate('review', 'failure', 'approve', 'try once more'), opened_at: at(3) };
+  assert.deepEqual(step(legacy, [rework]), { kind: 'build', iteration: 3 });
+  assert.deepEqual(step([...legacy, ...ok(3)], [rework]), { kind: 'review', iteration: 3 });
+  assert.deepEqual(step([...legacy, ...ok(3)], []), { kind: 'pr', iteration: 3 }); // without the Rework the opinion was given
+  const r3 = [...legacy, ...ok(3), timed(nr('review', 3, 'completed', verdict('changes')), 4)];
+  assert.deepEqual(step(r3, [rework]), { kind: 'build', iteration: 4 });
+  assert.deepEqual(step([...r3, ...ok(4)], [rework]), { kind: 'pr', iteration: 4 }); // the answer is not reviewed again
+});
+
 // ── runChange against a real store, worktree and fake-omp ──
 
 const fakeOmp = join(import.meta.dirname, '../../test/fakes/fake-omp.ts');
@@ -200,13 +213,14 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null; a
 
   const calls: unknown[][] = [];
   let prState = 'OPEN';
-  const rec = (name: string, ret?: () => unknown) => async (...a: unknown[]) => { calls.push([name, ...a]); return ret?.(); };
+  let mergedAt: unknown;
+  const rec = (name: string, ret?: (...a: unknown[]) => unknown) => async (...a: unknown[]) => { calls.push([name, ...a]); return ret?.(...a); };
   const forge = {
     pushBranch: rec('pushBranch'),
     openPr: rec('openPr', () => ({ number: 7, url: 'https://example.test/pull/7' })),
     commentPr: rec('commentPr'),
-    prState: async () => ({ state: prState }),
-    mergePr: rec('mergePr', () => { prState = 'MERGED'; }),
+    prState: async () => ({ state: prState, headRefOid: mergedAt }),
+    mergePr: rec('mergePr', (_n, sha) => { prState = 'MERGED'; mergedAt = sha; }),
     closePr: rec('closePr', () => { prState = 'CLOSED'; }),
     syncMain: rec('syncMain'),
     deleteRemoteBranch: rec('deleteRemoteBranch'),
@@ -1105,7 +1119,7 @@ test('D-119 Request changes: a new round on the same branch and PR, a merge gate
   assert.equal(run.status, 'paused');
   assert.equal(f.store.getItem(f.item.id).status, 'active');
   assert.equal(f.calls.filter((c) => c[0] === 'openPr').length, 1);
-  assert.deepEqual(f.calls.filter((c) => c[0] === 'pushBranch').map((c) => c[2]), [f.wt.branch, f.wt.branch]);
+  assert.deepEqual(f.calls.filter((c) => c[0] === 'pushBranch').map((c) => c.slice(2)), [[f.wt.branch, head1], [f.wt.branch, run.head_sha]]);
   const comments = f.calls.filter((c) => c[0] === 'commentPr');
   assert.equal(comments.length, 2);
   assert.match(comments[1][2] as string, /^## Changes requested by the human\n\nrename x to y\n\n## Second opinion\n/);
@@ -1120,6 +1134,28 @@ test('D-119 Request changes: a new round on the same branch and PR, a merge gate
   assert.deepEqual(f.calls[m], ['mergePr', 7, run.head_sha]);
   assert.deepEqual(f.calls[m - 1], ['commentPr', 7, 'Merge approved by the human: ship it']);
   assert.equal(f.store.getItem(f.item.id).status, 'done');
+});
+
+test('a PR merged or closed outside the factory fails the new round before anything is pushed', async (t) => {
+  const f = setup(t);
+  await runChange(f.ctx);
+  forgeOf(f).prState = async () => ({ state: 'MERGED', headRefOid: f.store.getRun(f.runId).head_sha });
+  f.decide('changes', 'one more thing');
+  await runChange(f.ctx);
+  assert.deepEqual(JSON.parse(f.row('pr', 2)!.output!), { error: 'PR #7 is MERGED; a new round needs it open' });
+  assert.equal(f.store.getRun(f.runId).status, 'failed');
+  assert.equal(f.calls.filter((c) => c[0] === 'pushBranch').length, 1);
+});
+
+test('merge fails instead of finishing when the PR was merged at another head than the approved one', async (t) => {
+  const f = setup(t);
+  await runChange(f.ctx);
+  forgeOf(f).prState = async () => ({ state: 'MERGED', headRefOid: 'b'.repeat(40) });
+  f.decide('approve', 'ship');
+  await runChange(f.ctx);
+  assert.match(JSON.parse(f.row('merge', 1)!.output!).error, /^PR #7 was merged at b{40}, not the approved head [0-9a-f]{40}$/);
+  assert.deepEqual(f.calls.filter((c) => c[0] === 'mergePr' || (c[0] === 'commentPr' && String(c[2]).startsWith('Merge approved'))), []);
+  assert.notEqual(f.store.getItem(f.item.id).status, 'done');
 });
 
 test('D-119: after Request changes, test failures count against the build budget; rejecting that failure gate closes the PR', async (t) => {

@@ -30,10 +30,10 @@ export function errorMessage(e: unknown): string {
 }
 
 export const latest = (gates: Gate[]) => gates.reduce<Gate | undefined>((m, g) => (!m || g.id > m.id ? g : m), undefined);
-/** Closed gates' notes on the item, oldest first, with their decision; a note from a run other than `runId` names that run's attempt (D-119 note routing). Identical text goes to every prompt that carries them. */
-export const humanNotes = (gates: Gate[], runs: Pick<Run, 'id' | 'attempt'>[], runId: number) => gates.filter((g) => g.decision && g.note)
+/** Closed gates' notes in order with their decision; identical text goes to every prompt that carries them. Given the item's runs, a note from a run other than `runId` names that run's attempt (D-119 note routing). */
+export const humanNotes = (gates: Gate[], runs?: Pick<Run, 'id' | 'attempt'>[], runId?: number) => gates.filter((g) => g.decision && g.note)
   .sort((a, b) => a.id - b.id)
-  .map((g) => `- (${g.run_id === runId ? '' : `attempt ${runs.find((r) => r.id === g.run_id)?.attempt}, `}${g.kind} gate, ${g.decision}) ${g.note}`).join('\n');
+  .map((g) => `- (${!runs || g.run_id === runId ? '' : `attempt ${runs.find((r) => r.id === g.run_id)?.attempt}, `}${g.kind} gate, ${g.decision}) ${g.note}`).join('\n');
 
 // Spend and cap are compared in whole micro-dollars: float sums (ten $0.01 → 0.0999…) must not miss the cap, fractional-cent caps must survive.
 const micros = (usd: number) => Math.round(usd * 1e6);
