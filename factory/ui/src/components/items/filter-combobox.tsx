@@ -1,7 +1,7 @@
 import { Combobox, ComboboxChip, ComboboxChips, ComboboxChipsInput, ComboboxContent, ComboboxEmpty, ComboboxItem, ComboboxList, ComboboxValue, useComboboxAnchor } from '@/components/ui/combobox';
 import { Stack } from '@/components/layout';
 
-export function FilterCombobox<T extends string>({ label, options, value, onChange }: { label: string; options: readonly T[]; value: T[]; onChange: (v: T[]) => void }) {
+export function FilterCombobox<T extends string>({ label, options, value, onChange, display = (v) => v }: { label: string; options: readonly T[]; value: T[]; onChange: (v: T[]) => void; display?: (v: T) => string }) {
   const anchor = useComboboxAnchor();
   return (
     <Stack space="050" className="text-sm">
@@ -11,7 +11,7 @@ export function FilterCombobox<T extends string>({ label, options, value, onChan
           <ComboboxValue>
             {(vals: T[]) => (
               <>
-                {vals.map((v) => <ComboboxChip key={v} removeLabel={`Remove ${v} from ${label}`}>{v}</ComboboxChip>)}
+                {vals.map((v) => <ComboboxChip key={v} removeLabel={`Remove ${display(v)} from ${label}`}>{display(v)}</ComboboxChip>)}
                 <ComboboxChipsInput aria-label={label} placeholder={vals.length ? '' : `Any ${label.toLowerCase()}`} />
               </>
             )}
@@ -19,7 +19,7 @@ export function FilterCombobox<T extends string>({ label, options, value, onChan
         </ComboboxChips>
         <ComboboxContent anchor={anchor}>
           <ComboboxEmpty>No matches.</ComboboxEmpty>
-          <ComboboxList>{(o: T) => <ComboboxItem key={o} value={o}>{o}</ComboboxItem>}</ComboboxList>
+          <ComboboxList>{(o: T) => <ComboboxItem key={o} value={o}>{display(o)}</ComboboxItem>}</ComboboxList>
         </ComboboxContent>
       </Combobox>
     </Stack>
