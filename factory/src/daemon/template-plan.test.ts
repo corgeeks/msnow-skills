@@ -85,7 +85,7 @@ test('nextStep: plan → gate → decision; cost cap; interrupted rows', () => {
   assert.deepEqual(step([ip]), { kind: 'plan', row: ip });
   const ig = nr(2, 'plan_gate', 'failed', INTERRUPTED);
   assert.deepEqual(step([done, ig]), { kind: 'revive', row: ig });
-  assert.deepEqual(step([ip], [gate(3, 'plan', 'failure', 'reject', 'Item #1 has spent $2 (cap $2). Continue?')]), { kind: 'stop' });
+  assert.deepEqual(step([ip], [gate(3, 'plan', 'failure', 'reject', 'Item #1 has spent $2 (cap $2).')]), { kind: 'stop' });
 });
 
 // ── runPlan against a real store, worktree and fake-omp ──
@@ -161,7 +161,7 @@ test('approve creates the children with mapped deps; item ready, run completed, 
   assert.equal(f.store.getItem(f.item.id).status, 'blocked');
   const [g] = f.store.listGates({ run_id: a.runId, open: true });
   assert.equal(g.kind, 'plan');
-  assert.equal(g.question, `Approve plan for #${f.item.id} big (3 children)?`);
+  assert.equal(g.question, `Plan for #${f.item.id} big: 3 children.`);
   assert.match(g.recommendation!, /^split in three\n\n1\. \*\*first\*\* \(tier: light, template: change, depends on: none\)\n\n {3}\*\*Do:\*\* a/);
   assert.match(g.recommendation!, /3\. \*\*third\*\* \(tier: standard, template: change, depends on: 1, 2, test: `npm test`\)/);
   assert.match(g.recommendation!, /changes were reverted/);
@@ -225,8 +225,8 @@ test('changes re-plans: run cancelled, item queued; the next dispatch runs attem
   assert.deepEqual(runs.map((r) => [r.attempt, r.status]), [[1, 'cancelled'], [2, 'paused']]);
   assert.deepEqual({ ...f.snapshot(a.runId), item: first.item, runs: 1 }, first);
   assert.equal(f.prompts.length, 2);
-  assert.match(f.prompts[1], /- \(plan gate, changes\) fewer children please/);
-  assert.match(f.prompts[1], /## Previous proposal \(attempt 1\)\n\nGate decision: changes: fewer children please\n/);
+  assert.match(f.prompts[1], /- \(plan gate, Re-plan\) fewer children please/);
+  assert.match(f.prompts[1], /## Previous proposal \(attempt 1\)\n\nGate decision: Re-plan: fewer children please\n/);
   assert.match(f.prompts[1], /split in three\n\n1\. \*\*first\*\*/);
   assert.doesNotMatch(f.prompts[0], /Previous proposal/);
   assert.equal(f.store.getItem(f.item.id).status, 'blocked');
@@ -293,7 +293,7 @@ test('a re-plan carries only the latest earlier proposal, with its decision', as
   await b.run();
   f.store.transitionItem(f.item.id, 'queued', 'active');
   await f.start(3).run();
-  assert.match(f.prompts[2], /## Previous proposal \(attempt 2\)\n\nGate decision: changes: second note\n/);
+  assert.match(f.prompts[2], /## Previous proposal \(attempt 2\)\n\nGate decision: Re-plan: second note\n/);
   assert.equal(f.prompts[2].match(/## Previous proposal/g)!.length, 1);
   assert.match(f.prompts[2], /summary of attempt 2\n\n1\. \*\*proposal 2 child\*\*/);
   assert.doesNotMatch(f.prompts[2], /attempt 1\b[^\n]*\n\n1\. \*\*proposal 1|proposal 1 child|summary of attempt 1/);

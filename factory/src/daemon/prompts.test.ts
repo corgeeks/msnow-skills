@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { humanNotes } from './run-kit.ts';
+import type { Gate } from '../shared/types.ts';
 import { buildExecutorPrompt, buildPlannerPrompt, buildReviewerPrompt, parseVerdict, render, NO_VERDICT_FINDING, type ExecutorVars, type ReviewerVars } from './prompts.ts';
 
 const exec: ExecutorVars = {
@@ -86,4 +88,9 @@ test('parseVerdict severities', () => {
   // unknown severity or missing text is unparseable
   assert.deepEqual(changes([{ severity: 'nit', text: 'a' }]), bad);
   assert.deepEqual(changes([{ severity: 'blocking' }]), bad);
+});
+
+test('executor: a note from a closed learn gate is tagged with its action label', () => {
+  const g = { id: 1, run_id: 1, kind: 'learn', node: 'learn_gate', question: 'q', decision: 'reject', note: 'too vague', closed_at: 'x' } as Gate;
+  assert.match(buildExecutorPrompt({ ...exec, human_notes: humanNotes([g]) }), /## From the human\n\n- \(learn gate, Cancel item\) too vague/);
 });

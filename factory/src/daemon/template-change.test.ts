@@ -9,13 +9,13 @@ import { createStore } from './store.ts';
 import { runSession, type SessionOptions } from './omp.ts';
 import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
-import { cutDiff, INTERRUPTED, nextStep, RESTART_HINT, REVERTED, REVIEW_FINAL, runChange, type ChangeContext } from './template-change.ts';
-import { costGateSpend, PROFILE_CLOSE, PROFILE_OPEN, type StepInput } from './run-kit.ts';
+import { cutDiff, INTERRUPTED, nextStep, RESTART_HINT, REVERTED, runChange, type ChangeContext } from './template-change.ts';
+import { actionLabel, costGateSpend, PROFILE_CLOSE, PROFILE_OPEN, type StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { testText } from './retro.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
 import type { Forge } from './forge.ts';
-import type { Activity, Gate, NodeRun, Run } from '../shared/types.ts';
+import { isCostGate, type Activity, type Gate, type NodeRun, type Run } from '../shared/types.ts';
 
 // ── nextStep table ──
 
@@ -73,11 +73,11 @@ test('nextStep: build → test → review → pr', () => {
 });
 
 test('nextStep: build budget, failure gates, review rounds', () => {
-  assert.deepEqual(step(failedTests(1, 3)), { kind: 'open_failure_gate', node: 'test', count: 3 });
+  assert.deepEqual(step(failedTests(1, 3)), { kind: 'open_failure_gate', node: 'test', count: 3, limit: 3 });
   const builds = [1, 2, 3].map((i) => nr('build', i, 'failed', 'timeout'));
-  assert.deepEqual(step(builds), { kind: 'open_failure_gate', node: 'build', count: 3 });
+  assert.deepEqual(step(builds), { kind: 'open_failure_gate', node: 'build', count: 3, limit: 3 });
   assert.deepEqual(step(failedTests(1, 3), [gate('test', 'failure', 'approve')]), { kind: 'build', iteration: 4 });
-  assert.deepEqual(step(failedTests(1, 6), [gate('test', 'failure', 'approve')]), { kind: 'open_failure_gate', node: 'test', count: 6 });
+  assert.deepEqual(step(failedTests(1, 6), [gate('test', 'failure', 'approve')]), { kind: 'open_failure_gate', node: 'test', count: 6, limit: 6 });
   assert.deepEqual(step(failedTests(1, 3), [gate('test', 'failure', 'reject')]), { kind: 'stop' });
 
   const r1 = [...ok(1), nr('review', 1, 'completed', verdict('changes'))];
@@ -97,8 +97,8 @@ test('nextStep: item spend at the tier cap opens a cost gate before a build or r
   assert.equal(step([...ok(1), nr('review', 1, 'completed', verdict('approve'))], [], { itemCost: 99 }).kind, 'pr'); // no session to start
   assert.equal(step([], [], { itemCost: cap, approvedSpend: cap }).kind, 'build');
   assert.equal(step([], [], { itemCost: 2 * cap, approvedSpend: cap }).kind, 'open_cost_gate');
-  const costGate = (decision: Gate['decision']) => ({ ...gate('build', 'failure', decision), question: `Item #1 has spent $2 (cap $2). Continue?` });
-  assert.deepEqual(step(failedTests(1, 3), [costGate('approve')]), { kind: 'open_failure_gate', node: 'test', count: 3 });
+  const costGate = (decision: Gate['decision']) => ({ ...gate('build', 'failure', decision), question: `Item #1 has spent $2 (cap $2).` });
+  assert.deepEqual(step(failedTests(1, 3), [costGate('approve')]), { kind: 'open_failure_gate', node: 'test', count: 3, limit: 3 });
   assert.deepEqual(step(ok(1), [costGate('reject')], { itemCost: cap }), { kind: 'stop' });
 });
 
@@ -114,7 +114,7 @@ test('nextStep: the cap is per tier', () => {
 test('nextStep: approving a cost gate lets exactly the next session run, even when spend is already past twice the cap', () => {
   const cfg = { ...config, caps: { ...config.caps, itemCostUsd: { ...config.caps.itemCostUsd, heavy: 2 } } };
   // #68: one heavy session cost $4.0009 against a $2 cap.
-  const atGate = { ...gate('build', 'failure', 'approve'), question: 'Item #1 has spent $4.0009 (cap $2). Continue?' };
+  const atGate = { ...gate('build', 'failure', 'approve'), question: 'Item #1 has spent $4.0009 (cap $2).' };
   const o = { config: cfg, tier: 'heavy' as const, approvedSpend: costGateSpend(atGate) };
   assert.deepEqual(step(ok(1), [], { config: cfg, tier: 'heavy', itemCost: 4.0009 }), { kind: 'open_cost_gate', node: 'review', spent: 4.0009, cap: 2 });
   assert.equal(step(ok(1), [atGate], { ...o, itemCost: 4.0009 }).kind, 'review'); // no immediate second gate
@@ -124,7 +124,7 @@ test('nextStep: approving a cost gate lets exactly the next session run, even wh
 
 test('nextStep: an accepted sub-micro-dollar cap still lets the next session run after approval', () => {
   const cfg = { ...config, caps: { ...config.caps, itemCostUsd: { ...config.caps.itemCostUsd, heavy: 1e-7 } } };
-  const atGate = { ...gate('build', 'failure', 'approve'), question: 'Item #1 has spent $4.0009 (cap $0.000001). Continue?' };
+  const atGate = { ...gate('build', 'failure', 'approve'), question: 'Item #1 has spent $4.0009 (cap $0.000001).' };
   const o = { config: cfg, tier: 'heavy' as const, itemCost: 4.0009 };
   assert.equal(step(ok(1), [], o).kind, 'open_cost_gate');
   assert.equal(step(ok(1), [atGate], { ...o, approvedSpend: costGateSpend(atGate) }).kind, 'review');
@@ -174,7 +174,7 @@ test('nextStep (D-119): Request changes on a merge gate starts a new round on th
   assert.deepEqual(step(c2, asked), { kind: 'build', iteration: 3 });
   assert.deepEqual(step([...c2, ...ok(3)], asked), { kind: 'pr', iteration: 3 });
   // test failures in the new round count against maxBuildAttempts
-  assert.deepEqual(step([...round1, ...failedTests(2, 4)], asked), { kind: 'open_failure_gate', node: 'test', count: 3 });
+  assert.deepEqual(step([...round1, ...failedTests(2, 4)], asked), { kind: 'open_failure_gate', node: 'test', count: 3, limit: 3 });
 });
 
 test('nextStep (D-119): Rework on a review-budget failure gate opened before D-162 grants one more second opinion', () => {
@@ -262,7 +262,7 @@ test('merge gate carries changes.diff and the build\'s staged files; skipped fil
   assert.ok(f.prompts[0].prompt.includes(staging()));
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.deepEqual(g.artifacts.map((a) => [a.name, a.mime]), [['changes.diff', 'text/x-diff'], ['mock.html', 'text/html']]);
-  assert.match(g.recommendation!, /^decide — tests pass[\s\S]*\n\nArtifacts skipped: \*b\*\.exe \(invalid name\)\n\nArtifacts skipped: tool\.exe \(unsupported type\)$/);
+  assert.match(g.recommendation!, /^Merge — tests pass[\s\S]*\n\nArtifacts skipped: \*b\*\.exe \(invalid name\)\n\nArtifacts skipped: tool\.exe \(unsupported type\)$/);
   const diff = readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[0].sha256), 'utf8');
   assert.match(diff, /^diff --git a\/factory\/f1\.txt/m);
   assert.equal(readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[1].sha256), 'utf8'), '<p>hi</p>\n');
@@ -373,7 +373,7 @@ test('happy path: merge gate, approve, merge, retro', async (t) => {
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.equal(g.kind, 'merge');
   assert.equal(g.question, `Merge PR #7 (https://example.test/pull/7) for #${f.item.id} thing?`);
-  assert.equal(g.recommendation, `decide — tests pass. The second opinion has no veto; it and the builder's reply follow.\n\n## Second opinion\n\nFrom: ${config.roles.reviewer.anthropic}\nWould merge.`);
+  assert.equal(g.recommendation, `Merge — tests pass, the second opinion has no veto; it and the builder's reply follow.\n\n## Second opinion\n\nFrom: ${config.roles.reviewer.anthropic}\nWould merge.`);
   assert.ok(seen.some((a) => a.node === 'build' && a.run_id === f.runId && a.text === 'read a.txt'));
   const open = f.calls.find((c) => c[0] === 'openPr')![1] as { title: string; body: string };
   assert.equal(open.title, `#${f.item.id} thing`);
@@ -420,8 +420,8 @@ test('build without commits fails; exhausted budget opens a failure gate; reject
   assert.deepEqual(f.rows().map((n) => `${n.node}${n.iteration}:${n.status}`), ['build1:failed', 'build2:failed', 'build3:failed']);
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.equal(g.kind, 'failure');
-  assert.equal(g.question, `#${f.item.id} thing: build failed 3 times. Retry?`);
-  assert.equal(g.recommendation, `reject — latest build output:\nno commits ahead of origin/main\n\ninspect worktree ${f.wt.path}`);
+  assert.equal(g.question, `#${f.item.id} thing: build failed 3 times (budget 3).`);
+  assert.equal(g.recommendation, `Cancel item — latest build output:\nno commits ahead of origin/main\n\ninspect worktree ${f.wt.path}`);
   assert.equal(f.store.getItem(f.item.id).status, 'blocked');
   assert.equal(f.store.getRun(f.runId).status, 'paused');
 
@@ -435,7 +435,7 @@ test('build without commits fails; exhausted budget opens a failure gate; reject
 test('rejecting a review-budget failure gate (opened before D-162) cancels the item and removes the worktree', async (t) => {
   const f = setup(t);
   f.store.transitionItem(f.item.id, 'active', 'blocked');
-  f.store.openGate({ run_id: f.runId, node: 'review', kind: 'failure', question: `#${f.item.id} thing: review failed 3 times. ${REVIEW_FINAL}` });
+  f.store.openGate({ run_id: f.runId, node: 'review', kind: 'failure', question: `#${f.item.id} thing: review failed 3 times.` });
   f.store.transitionRun(f.runId, 'running', 'paused');
   f.decide('reject');
   await runChange(f.ctx);
@@ -461,7 +461,7 @@ test('test failure feeds the next build; approved failure gate retries with the 
   assert.ok(f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt.includes(testText(f.row('test', 1)!.output!)));
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.equal(g.node, 'test');
-  assert.match(g.recommendation!, /^reject — latest test output:\nexit 1\n/);
+  assert.match(g.recommendation!, /^Cancel item — latest test output:\nexit 1\n/);
 
   f.store.updateItem(f.item.id, { test_cmd: 'true' });
   const note = 'Ignore "do the thing": instead do the other thing, and never touch the thing.';
@@ -473,7 +473,7 @@ test('test failure feeds the next build; approved failure gate retries with the 
   const review4 = f.prompts.find((p) => p.role === 'review')!.prompt;
   for (const p of [build4, review4]) {
     assert.ok(p.includes('Requirement: do the thing.'));
-    assert.ok(p.slice(p.indexOf(notes)).includes(`- (failure gate, approve) ${note}`));
+    assert.ok(p.slice(p.indexOf(notes)).includes(`- (failure gate, Rework) ${note}`));
   }
   assert.equal(f.row('test', 4)!.status, 'completed');
   assert.equal(f.store.getItem(f.item.id).status, 'active');
@@ -714,7 +714,9 @@ test('item cost cap opens a failure gate before the next session; approving lets
   assert.deepEqual(f.prompts.map((p) => p.role), ['build', 'review']);
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.equal(g.kind, 'failure');
-  assert.equal(g.question, `Item #${f.item.id} has spent $0.02 (cap $0.015). Continue?`);
+  assert.equal(g.question, `Item #${f.item.id} has spent $0.02 (cap $0.015).`);
+  assert.ok(isCostGate(g));
+  assert.equal(costGateSpend(g), 0.02);
   assert.equal(g.recommendation, '[blocking] fix it');
   assert.equal(f.store.getItem(f.item.id).status, 'blocked');
   assert.equal(f.store.getRun(f.runId).status, 'paused');
@@ -757,7 +759,7 @@ test('rejecting a cost gate cancels the item even when recovery left an interrup
   const f = setup(t);
   f.ctx.config = { ...config, caps: capOf(0.01) };
   await runChange(f.ctx);
-  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].question, `Item #${f.item.id} has spent $0.01 (cap $0.01). Continue?`);
+  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].question, `Item #${f.item.id} has spent $0.01 (cap $0.01).`);
   // Restart recovery marks the node that was running when the daemon stopped.
   const row = f.store.createNodeRun({ run_id: f.runId, node: 'review', iteration: 1 });
   f.store.transitionNodeRun(row.id, 'pending', 'running');
@@ -807,7 +809,7 @@ test('node spend from a prior run counts toward the item cap: the new run opens 
   assert.deepEqual(f.prompts.map((p) => p.role), ['build']);
   const [g] = f.store.listGates({ run_id: r2.id, open: true });
   assert.equal(g.kind, 'failure');
-  assert.equal(g.question, `Item #${f.item.id} has spent $0.02 (cap $0.015). Continue?`);
+  assert.equal(g.question, `Item #${f.item.id} has spent $0.02 (cap $0.015).`);
   assert.equal(f.store.getItem(f.item.id).status, 'blocked');
   assert.equal(f.store.getRun(r2.id).status, 'paused');
 
@@ -1083,7 +1085,7 @@ test('D-162: short descriptive prompts, one opinion the builder answers, and a m
   assert.deepEqual(f.rows().map((n) => `${n.node}${n.iteration}`), ['build1', 'test1', 'review1', 'build2', 'test2', 'pr2', 'merge_gate2']);
   const g = f.store.listGates({ run_id: f.runId })[0];
   assert.equal(g.kind, 'merge');
-  assert.match(g.recommendation!, /^decide — tests pass\. The second opinion has no veto[\s\S]*Would not merge yet: \*\*1 concern\*\*\n\n- x is wrong\n\n### Also noted\n\n- y is odd\n\n## Builder's reply\n\nFixed x\. Left y: the item does not ask for it\./);
+  assert.match(g.recommendation!, /^Merge — tests pass, the second opinion has no veto[\s\S]*Would not merge yet: \*\*1 concern\*\*\n\n- x is wrong\n\n### Also noted\n\n- y is odd\n\n## Builder's reply\n\nFixed x\. Left y: the item does not ask for it\./);
   const pr = f.calls.find((c) => c[0] === 'openPr')![1] as { body: string };
   assert.match(pr.body, /## Second opinion[\s\S]*## Builder's reply\n\nFixed x\./);
 });
@@ -1107,10 +1109,10 @@ test('D-119 Request changes: a new round on the same branch and PR, a merge gate
 
   assert.deepEqual(f.prompts.map((p) => `${p.role}${p.n}`), ['build1', 'review1', 'build2', 'review2']);
   const build2 = f.prompts[2].prompt;
-  assert.match(build2, /## From the human\n\n- \(merge gate, changes\) rename x to y\n/);
+  assert.match(build2, /## From the human\n\n- \(merge gate, Request changes\) rename x to y\n/);
   assert.match(build2, /## The latest second opinion\n[\s\S]*\n- \[advisory\] name x is vague\n/);
   assert.ok(!build2.includes('A second opinion on your work'));
-  assert.ok(f.prompts[3].prompt.includes('## From the human\n\n- (merge gate, changes) rename x to y\n'));
+  assert.ok(f.prompts[3].prompt.includes('## From the human\n\n- (merge gate, Request changes) rename x to y\n'));
   assert.deepEqual(f.rows().map((n) => `${n.node}${n.iteration}:${n.status}`), ['build1:completed', 'test1:completed', 'review1:completed', 'pr1:completed',
     'merge_gate1:completed', 'build2:completed', 'test2:completed', 'review2:completed', 'pr2:completed', 'merge_gate2:running']);
   const run = f.store.getRun(f.runId);
@@ -1165,7 +1167,7 @@ test('D-119: after Request changes, test failures count against the build budget
   f.decide('changes', 'add y');
   await runChange(f.ctx);
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
-  assert.equal(g.question, `#${f.item.id} thing: test failed 3 times. Retry?`);
+  assert.equal(g.question, `#${f.item.id} thing: test failed 3 times (budget 3).`);
   assert.equal(f.store.getItem(f.item.id).status, 'blocked');
   f.decide('reject', 'give up');
   await runChange(f.ctx);
@@ -1185,14 +1187,14 @@ test('the merge gate after an overridden failure gate quotes the override note',
     f.store.transitionNodeRun(n.id, 'running', 'completed');
   }
   f.store.transitionItem(f.item.id, 'active', 'blocked');
-  f.store.openGate({ run_id: f.runId, node: 'review', kind: 'failure', question: `#${f.item.id} thing: review failed 3 times. ${REVIEW_FINAL}` });
+  f.store.openGate({ run_id: f.runId, node: 'review', kind: 'failure', question: `#${f.item.id} thing: review failed 3 times.` });
   f.store.transitionRun(f.runId, 'running', 'paused');
   f.decide('override', 'the findings are wrong');
   forgeOf(f).prState = async () => ({ state: 'OPEN', headRefOid: sha });
   await runChange(f.ctx);
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.equal(g.kind, 'merge');
-  assert.match(g.recommendation!, /^judge the PR — failure gate overridden by the human; unresolved review findings are listed on it\.\n\nOverride note: the findings are wrong/);
+  assert.match(g.recommendation!, /^Merge — tests pass, but the failure gate was overridden by the human; unresolved review findings are listed on it\.\n\nOverride note: the findings are wrong/);
 });
 
 test('D-119 note routing: attempt 2\'s build and review prompts carry a note from attempt 1\'s gate, tagged with its attempt', async (t) => {
@@ -1202,5 +1204,16 @@ test('D-119 note routing: attempt 2\'s build and review prompts carry a note fro
   f.store.decideGate(g.id, 'reject', 'do it without a new table');
   await runChange(f.ctx);
   assert.deepEqual(f.prompts.map((p) => p.role), ['build', 'review']);
-  for (const p of f.prompts) assert.ok(p.prompt.includes('## From the human\n\n- (attempt 1, merge gate, reject) do it without a new table\n'), p.role);
+  for (const p of f.prompts) assert.ok(p.prompt.includes('## From the human\n\n- (attempt 1, merge gate, Cancel item) do it without a new table\n'), p.role);
+});
+
+test('humanNotes tag: a closed gate is named by its action label, not the stored decision', () => {
+  const g = (kind: string, node: string, decision: Gate['decision'], question = 'q') => ({ id: 1, run_id: 1, kind, node, question, decision, note: 'n', closed_at: 'x' }) as Gate;
+  assert.equal(actionLabel(g('failure', 'build', 'approve')), 'Rework');
+  assert.equal(actionLabel(g('failure', 'review', 'override')), 'Open PR as-is');
+  assert.equal(actionLabel(g('failure', 'build', 'approve', 'Item #1 has spent $2 (cap $2).')), 'Keep spending');
+  assert.equal(actionLabel(g('merge', 'merge_gate', 'changes')), 'Request changes');
+  assert.equal(actionLabel(g('plan', 'plan_gate', 'reject')), 'Cancel item');
+  assert.equal(actionLabel(g('learn', 'learn', 'approve')), 'Apply proposals');
+  assert.equal(actionLabel(g('odd', 'x', 'approve')), 'approve'); // outside the Gate actions table
 });

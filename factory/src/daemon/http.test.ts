@@ -176,9 +176,9 @@ test('a review failure gate takes Rework (approve, D-119) and reject; cost and b
   const review = store.openGate({ run_id: run.id, node: 'review', kind: 'failure', question: '#1 g: review failed 3 times.' });
   assert.equal((await call('POST', `/api/gates/${review.id}/decision`, { decision: 'reject', note: 'landed by hand' })).json.decision, 'reject');
   // A cost gate on the review node and a build failure gate keep their approve.
-  const cost = store.openGate({ run_id: run.id, node: 'review', kind: 'failure', question: `Item #${item.id} has spent $2 (cap $2). Continue?` });
+  const cost = store.openGate({ run_id: run.id, node: 'review', kind: 'failure', question: `Item #${item.id} has spent $2 (cap $2).` });
   assert.equal((await call('POST', `/api/gates/${cost.id}/decision`, { decision: 'approve' })).json.decision, 'approve');
-  const build = store.openGate({ run_id: run.id, node: 'build', kind: 'failure', question: '#1 g: build failed 3 times. Retry?' });
+  const build = store.openGate({ run_id: run.id, node: 'build', kind: 'failure', question: '#1 g: build failed 3 times (budget 3).' });
   assert.equal((await call('POST', `/api/gates/${build.id}/decision`, { decision: 'approve' })).json.decision, 'approve');
 });
 
@@ -191,7 +191,7 @@ test('override is a 400 on a cost gate and on a plan gate', async (t) => {
   assert.deepEqual([p.status, p.json.error.code], [400, 'bad_request']);
   assert.equal(store.getGate(plan.id).decision, null);
   store.decideGate(plan.id, 'reject');
-  const gate = store.openGate({ run_id: run.id, node: 'build', kind: 'failure', question: `Item #${item.id} has spent $2 (cap $2). Continue?` });
+  const gate = store.openGate({ run_id: run.id, node: 'build', kind: 'failure', question: `Item #${item.id} has spent $2 (cap $2).` });
   const res = await call('POST', `/api/gates/${gate.id}/decision`, { decision: 'override' });
   assert.deepEqual([res.status, res.json.error.code], [400, 'bad_request']);
   assert.equal((await call('GET', '/api/gates?open=1')).json.length, 1);
@@ -283,16 +283,16 @@ test('override is a 400 on a build- or test-node gate even when the branch is at
   store.updateNodeRun(test.id, { output: JSON.stringify({ head_sha: sha }) });
   store.transitionNodeRun(test.id, 'pending', 'running');
   store.transitionNodeRun(test.id, 'running', 'completed');
-  const build = store.openGate({ run_id: run.id, node: 'build', kind: 'failure', question: 'Build failed 3 times. Continue?' });
+  const build = store.openGate({ run_id: run.id, node: 'build', kind: 'failure', question: 'Build failed  3 times.' });
   const res = await call('POST', `/api/gates/${build.id}/decision`, { decision: 'override' });
   assert.deepEqual([res.status, res.json.error.code], [400, 'bad_request']);
   assert.equal(store.getGate(build.id).decision, null);
-  const testGate = store.openGate({ run_id: run.id, node: 'test', kind: 'failure', question: 'Tests failed 3 times. Continue?' });
+  const testGate = store.openGate({ run_id: run.id, node: 'test', kind: 'failure', question: 'Tests failed  3 times.' });
   const res2 = await call('POST', `/api/gates/${testGate.id}/decision`, { decision: 'override' });
   assert.deepEqual([res2.status, res2.json.error.code], [400, 'bad_request']);
   assert.match(res2.json.error.message, /allowed: approve, reject/);
   assert.equal(store.getGate(testGate.id).decision, null);
-  const review = store.openGate({ run_id: run.id, node: 'review', kind: 'failure', question: 'Review changes 3 times. Continue?' });
+  const review = store.openGate({ run_id: run.id, node: 'review', kind: 'failure', question: 'Review changes  3 times.' });
   assert.equal((await call('POST', `/api/gates/${review.id}/decision`, { decision: 'override' })).status, 200);
 });
 
@@ -301,7 +301,7 @@ test('changes is a 400 outside a merge or plan gate, needs a note there, and is 
   const item = store.createItem({ title: 'g' });
   const run = store.createRun({ item_id: item.id, template: 't' });
   const open = (node: string, kind: string, question = 'q') => store.openGate({ run_id: run.id, node, kind, question });
-  for (const g of [open('build', 'failure'), open('review', 'failure'), open('build', 'failure', `Item #${item.id} has spent $2 (cap $2). Continue?`)]) {
+  for (const g of [open('build', 'failure'), open('review', 'failure'), open('build', 'failure', `Item #${item.id} has spent $2 (cap $2).`)]) {
     const res = await call('POST', `/api/gates/${g.id}/decision`, { decision: 'changes', note: 'redo' });
     assert.deepEqual([res.status, res.json.error.code], [400, 'bad_request']);
     assert.match(res.json.error.message, /^changes does not apply to a \w+ gate; allowed: /);
