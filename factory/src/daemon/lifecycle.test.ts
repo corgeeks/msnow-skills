@@ -117,7 +117,7 @@ test('personal mode: milestone and shutdown flushes publish nothing and write no
   const before = git(origin, ['rev-parse', 'main']);
   const { child, base } = await startDaemon(root);
   const res = await fetch(`${base}/api/gates/${gate.id}/decision`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ decision: 'approve' }),
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'forward' }),
   });
   assert.equal(res.status, 200); // gate.closed is a milestone
   await new Promise((r) => setTimeout(r, 400)); // past the debounce

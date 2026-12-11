@@ -6,7 +6,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { formatTime } from '@/lib/format';
 import { TONE } from '@/components/status-badge';
 import { Markdown } from '@/components/markdown';
-import { decideGate, isCostGate, type GateWithPr } from '@/lib/api';
+import { decideGate, directionOf, isCostGate, type GateWithPr } from '@/lib/api';
 
 const DECISION = { approve: TONE.normal, reject: TONE.normal, override: TONE.normal, changes: TONE.normal, open: TONE.attention };
 
@@ -23,7 +23,7 @@ function DecisionForm({ gate }: { gate: GateWithPr }) {
     setPending(true);
     setError(undefined);
     try {
-      await decideGate(gate.id, decision, note.trim());
+      await decideGate(gate, decision, note.trim());
       setConfirmReject(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e)); // the card itself closes via the SSE refetch
@@ -55,8 +55,8 @@ function DecisionForm({ gate }: { gate: GateWithPr }) {
       <details className="text-muted-foreground">
         <summary className="cursor-pointer">or from the CLI</summary>
         <div className="mt-1 flex flex-col gap-1">
-          <code className="select-all bg-muted rounded px-2 py-1 font-mono">factory {canApprove ? 'approve' : 'override'} {gate.id}</code>
-          <code className="select-all bg-muted rounded px-2 py-1 font-mono">factory reject {gate.id}</code>
+          <code className="select-all bg-muted rounded px-2 py-1 font-mono">factory {directionOf(gate, canApprove ? 'approve' : 'override')} {gate.id}</code>
+          <code className="select-all bg-muted rounded px-2 py-1 font-mono">factory stop {gate.id}</code>
         </div>
       </details>
     </div>

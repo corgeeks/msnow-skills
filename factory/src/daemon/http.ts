@@ -271,16 +271,9 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         const b = await body();
         const id = Number(m[1]);
         opt(b, 'note', isStr, 'a string');
-        if (b.action !== undefined && b.decision !== undefined) bad('send action or decision, not both');
-        let decision: GateDecision;
-        if (b.action !== undefined) {
-          if (!DIRECTIONS.includes(b.action as Direction)) bad(`action must be ${DIRECTIONS.join('|')}`);
-          decision = decisionFor(store.getGate(id), b.action as Direction);
-        } else { // legacy body, until the CLI sends actions
-          const decisions: GateDecision[] = ['approve', 'reject', 'override', 'changes'];
-          if (!decisions.includes(b.decision as GateDecision)) bad(`decision must be ${decisions.join('|')}`);
-          decision = b.decision as GateDecision;
-        }
+        if (b.action === undefined) bad('action is required: forward|back|stop');
+        if (!DIRECTIONS.includes(b.action as Direction)) bad(`action must be ${DIRECTIONS.join('|')}`);
+        const decision = decisionFor(store.getGate(id), b.action as Direction);
         const note = b.note as string | undefined;
         checkAction(store, id, decision, note); // these checks run before decideGate's closed-gate 409
         if (decision === 'override') { const why = overrideReason(store, root, id); if (why) bad(why); }

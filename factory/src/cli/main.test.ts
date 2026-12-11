@@ -106,26 +106,76 @@ test('start leaf, container, --all, draft conflict', async () => {
   assert.equal(store.getItem(sub).status, 'ready');
 });
 
-test('approve/reject gates; second decision conflicts', async () => {
-  const item = await add('--title', 'G');
-  const r = store.createRun({ item_id: item, template: 't' });
-  const g1 = store.openGate({ run_id: r.id, node: 'n', kind: 'plan', question: 'ok?' });
-  const g2 = store.openGate({ run_id: r.id, node: 'n', kind: 'plan', question: 'ok?' });
-  assert.equal(await run('approve', String(g1.id), '--note', 'fine'), 0);
-  assert.equal(stdout.trim(), `gate ${g1.id} approved`);
-  assert.equal(await run('reject', String(g2.id)), 0);
-  assert.equal(stdout.trim(), `gate ${g2.id} rejected`);
-  assert.ok(store.listGates({ run_id: r.id }).every((g) => g.closed_at));
-  assert.equal(await run('approve', String(g1.id)), 1);
+const openGate = async (title: string, node: string, kind: string, question = 'ok?') => {
+  const item = await add('--title', title);
+  const r = store.createRun({ item_id: item, template: 'change' });
+  return { item, gate: store.openGate({ run_id: r.id, node, kind, question }) };
+};
+
+test('forward, back and stop store the decision their gate class maps them to; a second decision conflicts', async () => {
+  const review = (await openGate('FB1', 'review', 'failure')).gate;
+  assert.equal(await run('back', String(review.id)), 0, stderr);
+  assert.equal(stdout.trim(), `gate ${review.id}: Rework (back)`);
+  assert.equal(store.getGate(review.id).decision, 'approve');
+
+  const merge = (await openGate('FB2', 'merge_gate', 'merge')).gate;
+  assert.equal(await run('forward', String(merge.id), '--note', 'ok'), 0, stderr);
+  assert.equal(stdout.trim(), `gate ${merge.id}: Merge (forward)`);
+  assert.deepEqual([store.getGate(merge.id).decision, store.getGate(merge.id).note], ['approve', 'ok']);
+  assert.equal(await run('forward', String(merge.id)), 1);
   assert.match(stderr, /^conflict:/);
+
+  const changes = (await openGate('FB3', 'merge_gate', 'merge')).gate;
+  assert.equal(await run('back', String(changes.id)), 1);
+  assert.match(stderr, /needs a note/);
+  assert.equal(await run('back', String(changes.id), '--note', 'x'), 0, stderr);
+  assert.equal(stdout.trim(), `gate ${changes.id}: Request changes (back)`);
+  assert.deepEqual([store.getGate(changes.id).decision, store.getGate(changes.id).note], ['changes', 'x']);
+
+  const stop = (await openGate('FB4', 'merge_gate', 'merge')).gate;
+  assert.equal(await run('stop', String(stop.id)), 0, stderr);
+  assert.equal(stdout.trim(), `gate ${stop.id}: Cancel item (stop)`);
+  assert.equal(store.getGate(stop.id).decision, 'reject');
 });
 
-test('override of a merge gate is rejected by the daemon', async () => {
-  const item = await add('--title', 'OV');
-  const r = store.createRun({ item_id: item, template: 't' });
-  const g = store.openGate({ run_id: r.id, node: 'merge_gate', kind: 'merge', question: 'ok?' });
-  assert.equal(await run('override', String(g.id), '--note', 'n'), 1);
-  assert.match(stderr, /^bad_request: override does not apply to a merge gate; allowed: approve, changes, reject/);
+test('a direction the gate class lacks exits 1 with the API message listing what it has', async () => {
+  const { gate } = await openGate('FB5', 'build', 'failure', `Item #1 has spent $2 (cap $2).`);
+  assert.equal(await run('back', String(gate.id)), 1);
+  assert.equal(stderr.trim(), 'bad_request: back does not apply to a cost gate; available actions: forward (Keep spending), stop (Cancel item)');
+  assert.equal(store.getGate(gate.id).decision, null);
+});
+
+test('approve, reject and override are unknown commands', async () => {
+  for (const cmd of ['approve', 'reject', 'override']) {
+    assert.equal(await run(cmd, '1'), 64);
+    assert.match(stderr, new RegExp(`unknown command ${cmd}`));
+  }
+  assert.equal(await cli(['--help']), 0);
+  assert.doesNotMatch(stdout, /approve|reject|override/);
+});
+
+test('status and show list each open gate\'s actions with consequences; an ineligible forward says why', async () => {
+  const { item, gate: merge } = await openGate('AC1', 'merge_gate', 'merge');
+  const review = store.openGate({ run_id: merge.run_id, node: 'review', kind: 'failure', question: 'review?' });
+  for (const args of [['status'], ['show', String(item)]]) {
+    assert.equal(await run(...args), 0, stderr);
+    const lines = stdout.split('\n');
+    const at = (id: number) => lines.slice(lines.findIndex((l) => l.includes(`gate #${id} `)) + 1);
+    const m = at(merge.id).filter((l) => l.startsWith('    ') && !l.includes('pr:')).slice(0, 3);
+    assert.match(m[0], /^    forward  Merge: Squash merge .* \(note → A PR comment, posted before the merge\.\)$/);
+    assert.match(m[1], /^    back  Request changes: .*\d+ build\/test attempts? allowed after this\. \(note → .*\)$/);
+    assert.match(m[2], /^    stop  Cancel item: .*\(note → /);
+    const r = at(review.id).slice(0, 3);
+    assert.match(r[0], /^    forward unavailable: override needs a passing latest test/);
+    assert.match(r[1], /^    back  Rework: /);
+    assert.match(r[2], /^    stop  Cancel item: /);
+  }
+  stdout = '';
+  assert.equal(await run('status', '--json'), 0, stderr);
+  const g = JSON.parse(stdout).gates.find((x: { id: number }) => x.id === review.id);
+  assert.deepEqual(g.actions.map((a: { direction: string; eligible: boolean }) => [a.direction, a.eligible]), [['forward', false], ['back', true], ['stop', true]]);
+  store.decideGate(merge.id, 'approve');
+  store.decideGate(review.id, 'reject');
 });
 
 test('undep removes a dependency; missing edge exits 1', async () => {

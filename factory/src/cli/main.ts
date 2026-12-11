@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { loadConfig } from '../shared/config.ts';
 import { resolvePaths } from '../daemon/paths.ts';
-import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type RunDetail, type WorkItem } from '../shared/types.ts';
+import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type Gate, type GateView, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type RunDetail, type WorkItem } from '../shared/types.ts';
+import { takenAction } from '../shared/gate-actions.ts';
 import { ApiError, createClient, DaemonUnreachableError, eventPages, latestSeq, retryTransient, type Client, type Frame } from './client.ts';
 import { buildImportBatch } from './import.ts';
 import { deriveStatus, statusSequence, type ReportedState, type StatusSnapshot } from './herdr-status.ts';
@@ -25,9 +26,10 @@ commands:
   undep <id> <depends-on-id>              remove a dependency
   import <prd-dir> [--dry-run]            import a PRD directory
   start <id...> | --all                   queue ready leaves (ready -> queued)
-  approve <gate-id> [--note N]
-  reject <gate-id> [--note N]
-  override <gate-id> [--note N]           failure gate only: skip to the merge gate with the last tested commit
+  forward <gate-id> [--note N]            accept the gate and move on (merge, open the PR as-is, keep spending, create children)
+  back <gate-id> [--note N]               do more work on the item (request changes, rework, re-plan; a note is required on merge and plan gates)
+  stop <gate-id> [--note N]               cancel the item
+                                          which of the three a gate offers, and what each does: factory status
   watch [id...] [--activity] [--json] [--report-status]  follow events live (of the items and their descendants, or all); Ctrl-C exits 0; --report-status shows the scope's status in herdr (on a terminal)
   wait <id> [--timeout sec]               block until the item (or a descendant) needs you or is finished
 
@@ -58,9 +60,9 @@ const COMMANDS: Record<string, Opts> = {
   undep: {},
   import: { 'dry-run': { type: 'boolean' } },
   start: { all: { type: 'boolean' } },
-  approve: { note: { type: 'string' } },
-  reject: { note: { type: 'string' } },
-  override: { note: { type: 'string' } },
+  forward: { note: { type: 'string' } },
+  back: { note: { type: 'string' } },
+  stop: { note: { type: 'string' } },
   watch: { activity: { type: 'boolean' }, json: { type: 'boolean' }, 'report-status': { type: 'boolean' } },
   wait: { timeout: { type: 'string' } },
 };
@@ -118,6 +120,7 @@ export async function main(argv: string[]): Promise<number> {
           for (const g of gates.filter((g) => !g.closed_at)) {
             out(`  gate #${g.id} ${g.kind}: ${g.question}`);
             if (g.pr_url) out(`    pr: ${g.pr_url}`);
+            printActions(g);
           }
         }
         return 0;
@@ -176,10 +179,11 @@ export async function main(argv: string[]): Promise<number> {
         return 0;
       }
       case 'start': return await start(api, v.all === true, pos);
-      case 'approve': case 'reject': case 'override': {
+      case 'forward': case 'back': case 'stop': {
         const id = int(one('gate-id'), 'gate-id');
-        await api.post(`/api/gates/${id}/decision`, { decision: cmd, note: v.note });
-        out(`gate ${id} ${{ approve: 'approved', reject: 'rejected', override: 'overridden' }[cmd]}`);
+        const g: Gate = await api.post(`/api/gates/${id}/decision`, { action: cmd, note: v.note });
+        const t = takenAction(g);
+        out(`gate ${id}: ${t ? `${t.label} (${t.direction})` : cmd}`);
         return 0;
       }
       case 'watch': return await watch(api, pos.map((s) => int(s, 'id')), v.activity === true, v.json === true, v['report-status'] === true);
@@ -549,11 +553,18 @@ async function wait(api: Client, id: number, secs: number | undefined): Promise<
   function timedOut() { err(`timed out after ${secs}s`); return 4; }
 }
 
+/** One line per action an open gate offers (Gate actions, architecture.md section 5); an ineligible forward says why. */
+function printActions(g: GateView): void {
+  for (const a of g.actions ?? []) {
+    out(a.eligible ? `    ${a.direction}  ${a.label}: ${a.consequence} (note → ${a.note})` : `    ${a.direction} unavailable: ${a.reason}`);
+  }
+}
+
 async function status(api: Client, json: boolean, pos: string[]): Promise<number> {
   if (pos.length) throw new UsageError('status takes no positional arguments');
   const { main }: { main: MainHealth | null } = await api.get('/api/health');
   const items: ItemSummary[] = await api.get('/api/items');
-  const gates: GateWithPr[] = await api.get('/api/gates?open=1');
+  const gates: GateView[] = await api.get('/api/gates?open=1');
   const counts: Record<string, number> = {};
   for (const i of items) counts[i.status] = (counts[i.status] ?? 0) + 1;
   const active = [];
@@ -581,6 +592,7 @@ async function status(api: Client, json: boolean, pos: string[]): Promise<number
     const itemId = runItem.get(g.run_id)!;
     out(`  gate #${g.id} item ${byId.has(itemId) ? ref(byId.get(itemId)!) : `#${itemId}`} ${g.kind}: ${g.question}`);
     if (g.pr_url) out(`    pr: ${g.pr_url}`);
+    printActions(g);
   }
   if (waiting.length) out('waiting on deps:');
   for (const w of waiting) out(`  ${ref(w)} ${w.title} (${w.open_deps} open)`);

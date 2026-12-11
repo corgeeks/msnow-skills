@@ -1,5 +1,6 @@
 import type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateWithPr, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, ActiveRun, ProjectSummary } from '../../../src/shared/types.ts';
 export { isCostGate } from '../../../src/shared/types.ts';
+import { GATE_ACTIONS, gateClass, type Direction } from '../../../src/shared/gate-actions.ts';
 export type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateWithPr, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, ActiveRun, ProjectSummary };
 
 export type Path<T> = string & { readonly __response: T }; // phantom: ties a URL to its response type
@@ -46,5 +47,12 @@ export async function postJson<T>(url: string, body: unknown): Promise<T> {
   return data as T;
 }
 
-export const decideGate = (id: number, decision: 'approve' | 'reject' | 'override', note?: string) =>
-  postJson<Gate>(`/api/gates/${id}/decision`, { decision, note: note || undefined });
+/** The direction the gate's class maps a stored decision from (Gate actions, D-119); a learn gate approves forward and rejects as a stop. */
+export function directionOf(gate: Gate, decision: 'approve' | 'reject' | 'override'): Direction {
+  const cls = gateClass(gate);
+  const row: Partial<Record<Direction, { decision: string }>> = cls ? GATE_ACTIONS[cls] : { forward: { decision: 'approve' }, stop: { decision: 'reject' } };
+  return (Object.entries(row).find(([, a]) => a!.decision === decision)?.[0] ?? decision) as Direction; // unmapped: sent as is, the daemon refuses it
+}
+
+export const decideGate = (gate: Gate, decision: 'approve' | 'reject' | 'override', note?: string) =>
+  postJson<Gate>(`/api/gates/${gate.id}/decision`, { action: directionOf(gate, decision), note: note || undefined });

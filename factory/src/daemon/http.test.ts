@@ -125,8 +125,8 @@ test('runs and gates; deciding twice → 409', async (t) => {
   assert.equal(rd.json.gates[0].id, gate.id);
   assert.deepEqual(rd.json.node_runs, []);
   assert.equal((await call('GET', '/api/gates?open=1')).json.length, 1);
-  assert.equal((await call('POST', `/api/gates/${gate.id}/decision`, { decision: 'approve' })).json.decision, 'approve');
-  const again = await call('POST', `/api/gates/${gate.id}/decision`, { decision: 'reject' });
+  assert.equal((await call('POST', `/api/gates/${gate.id}/decision`, { action: 'forward' })).json.decision, 'approve');
+  const again = await call('POST', `/api/gates/${gate.id}/decision`, { action: 'stop' });
   assert.deepEqual([again.status, again.json.error.code], [409, 'conflict']);
   assert.equal((await call('GET', '/api/gates?open=1')).json.length, 0);
   assert.ok((await call('GET', '/api/events?after=0&limit=2')).json.length === 2);
@@ -172,32 +172,17 @@ test('a review failure gate takes Rework (approve, D-119) and reject; cost and b
   const item = store.createItem({ title: 'g' });
   const run = store.createRun({ item_id: item.id, template: 'change' });
   const rework = store.openGate({ run_id: run.id, node: 'review', kind: 'failure', question: '#1 g: review failed 3 times.' });
-  assert.equal((await call('POST', `/api/gates/${rework.id}/decision`, { decision: 'approve', note: 'one more opinion' })).json.decision, 'approve');
+  assert.equal((await call('POST', `/api/gates/${rework.id}/decision`, { action: 'back', note: 'one more opinion' })).json.decision, 'approve');
   const review = store.openGate({ run_id: run.id, node: 'review', kind: 'failure', question: '#1 g: review failed 3 times.' });
-  assert.equal((await call('POST', `/api/gates/${review.id}/decision`, { decision: 'reject', note: 'landed by hand' })).json.decision, 'reject');
+  assert.equal((await call('POST', `/api/gates/${review.id}/decision`, { action: 'stop', note: 'landed by hand' })).json.decision, 'reject');
   // A cost gate on the review node and a build failure gate keep their approve.
   const cost = store.openGate({ run_id: run.id, node: 'review', kind: 'failure', question: `Item #${item.id} has spent $2 (cap $2).` });
-  assert.equal((await call('POST', `/api/gates/${cost.id}/decision`, { decision: 'approve' })).json.decision, 'approve');
+  assert.equal((await call('POST', `/api/gates/${cost.id}/decision`, { action: 'forward' })).json.decision, 'approve');
   const build = store.openGate({ run_id: run.id, node: 'build', kind: 'failure', question: '#1 g: build failed 3 times (budget 3).' });
-  assert.equal((await call('POST', `/api/gates/${build.id}/decision`, { decision: 'approve' })).json.decision, 'approve');
+  assert.equal((await call('POST', `/api/gates/${build.id}/decision`, { action: 'back' })).json.decision, 'approve');
 });
 
-test('override is a 400 on a cost gate and on a plan gate', async (t) => {
-  const { call, store } = await setup(t);
-  const item = store.createItem({ title: 'g' });
-  const run = store.createRun({ item_id: item.id, template: 't' });
-  const plan = store.openGate({ run_id: run.id, node: 'plan_gate', kind: 'plan', question: 'Approve plan?' });
-  const p = await call('POST', `/api/gates/${plan.id}/decision`, { decision: 'override' });
-  assert.deepEqual([p.status, p.json.error.code], [400, 'bad_request']);
-  assert.equal(store.getGate(plan.id).decision, null);
-  store.decideGate(plan.id, 'reject');
-  const gate = store.openGate({ run_id: run.id, node: 'build', kind: 'failure', question: `Item #${item.id} has spent $2 (cap $2).` });
-  const res = await call('POST', `/api/gates/${gate.id}/decision`, { decision: 'override' });
-  assert.deepEqual([res.status, res.json.error.code], [400, 'bad_request']);
-  assert.equal((await call('GET', '/api/gates?open=1')).json.length, 1);
-});
-
-test('learn gate: an unresolved ask, a bad number, committed without targets and override are 400; approve with route lines is 200', async (t) => {
+test('learn gate: an unresolved ask, a bad number, committed without targets and back are 400; approve with route lines is 200', async (t) => {
   const { call, store } = await setup(t);
   const item = store.createItem({ title: 'g', template: 'learn' });
   const run = store.createRun({ item_id: item.id, template: 'learn' });
@@ -214,18 +199,18 @@ test('learn gate: an unresolved ask, a bad number, committed without targets and
   store.transitionNodeRun(challenge.id, 'running', 'completed');
   const gate = store.openGate({ run_id: run.id, node: 'learn_gate', kind: 'learn', question: 'Apply learnings?' });
   const decide = (body: object) => call('POST', `/api/gates/${gate.id}/decision`, body);
-  const ask = await decide({ decision: 'approve', note: 'route 2 skip' });
+  const ask = await decide({ action: 'forward', note: 'route 2 skip' });
   assert.deepEqual([ask.status, ask.json.error.code], [400, 'unresolved_route']);
   assert.match(ask.json.error.message, /proposal 3\b/);
-  assert.match((await decide({ decision: 'approve' })).json.error.message, /proposal 2, 3:/);
+  assert.match((await decide({ action: 'forward' })).json.error.message, /proposal 2, 3:/);
   for (const note of ['route 4 skip', 'route 2 skip\nroute 3 committed']) {
-    const r = await decide({ decision: 'approve', note });
+    const r = await decide({ action: 'forward', note });
     assert.deepEqual([r.status, r.json.error.code], [400, 'bad_request'], note);
   }
-  const o = await decide({ decision: 'override' });
+  const o = await decide({ action: 'back' });
   assert.deepEqual([o.status, o.json.error.code], [400, 'bad_request']);
   assert.equal(store.getGate(gate.id).decision, null);
-  const ok = await decide({ decision: 'approve', note: 'fine\nROUTE 2 personal\nroute 3 skip' });
+  const ok = await decide({ action: 'forward', note: 'fine\nROUTE 2 personal\nroute 3 skip' });
   assert.equal(ok.status, 200);
   assert.equal(store.getGate(gate.id).decision, 'approve');
 });
@@ -241,10 +226,10 @@ test('learn gate opened before the challenge existed: no challenge row, approve 
   store.transitionNodeRun(node.id, 'running', 'completed');
   const gate = store.openGate({ run_id: run.id, node: 'learn_gate', kind: 'learn', question: 'Apply learnings?' });
   const decide = (body: object) => call('POST', `/api/gates/${gate.id}/decision`, body);
-  const ask = await decide({ decision: 'approve' });
+  const ask = await decide({ action: 'forward' });
   assert.deepEqual([ask.status, ask.json.error.code], [400, 'unresolved_route']);
   assert.match(ask.json.error.message, /proposal 2:/);
-  assert.equal((await decide({ decision: 'approve', note: 'route 2 skip' })).status, 200);
+  assert.equal((await decide({ action: 'forward', note: 'route 2 skip' })).status, 200);
   assert.equal(store.getGate(gate.id).decision, 'approve');
 });
 
@@ -261,15 +246,15 @@ test('learn gate: approving a project whose key exists is 400 project_exists and
   store.createProject({ key: 'ABC', name: 'Existing' });
   const gate = store.openGate({ run_id: run.id, node: 'learn_gate', kind: 'learn', question: 'Apply learnings?' });
   const decide = (body: object) => call('POST', `/api/gates/${gate.id}/decision`, body);
-  const dup = await decide({ decision: 'approve' });
+  const dup = await decide({ action: 'forward' });
   assert.deepEqual([dup.status, dup.json.error.code], [400, 'project_exists']);
   assert.match(dup.json.error.message, /ABC/);
   assert.equal(store.getGate(gate.id).decision, null);
   assert.equal(store.getItem(a.id).project_key, null);
-  assert.equal((await decide({ decision: 'approve', note: 'route 1 skip' })).status, 200); // skipped: the key is not used
+  assert.equal((await decide({ action: 'forward', note: 'route 1 skip' })).status, 200); // skipped: the key is not used
 });
 
-test('override is a 400 on a build- or test-node gate even when the branch is at the tested SHA', async (t) => {
+test('forward is a 400 on a build- or test-node gate even when the branch is at the tested SHA', async (t) => {
   const { call, store, dir } = await setup(t);
   const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { cwd: dir, encoding: 'utf8' }).trim();
   git('init', '-q');
@@ -284,45 +269,41 @@ test('override is a 400 on a build- or test-node gate even when the branch is at
   store.transitionNodeRun(test.id, 'pending', 'running');
   store.transitionNodeRun(test.id, 'running', 'completed');
   const build = store.openGate({ run_id: run.id, node: 'build', kind: 'failure', question: 'Build failed  3 times.' });
-  const res = await call('POST', `/api/gates/${build.id}/decision`, { decision: 'override' });
+  const res = await call('POST', `/api/gates/${build.id}/decision`, { action: 'forward' });
   assert.deepEqual([res.status, res.json.error.code], [400, 'bad_request']);
   assert.equal(store.getGate(build.id).decision, null);
   const testGate = store.openGate({ run_id: run.id, node: 'test', kind: 'failure', question: 'Tests failed  3 times.' });
-  const res2 = await call('POST', `/api/gates/${testGate.id}/decision`, { decision: 'override' });
+  const res2 = await call('POST', `/api/gates/${testGate.id}/decision`, { action: 'forward' });
   assert.deepEqual([res2.status, res2.json.error.code], [400, 'bad_request']);
-  assert.match(res2.json.error.message, /allowed: approve, reject/);
+  assert.match(res2.json.error.message, /available actions: back \(Rework\), stop \(Cancel item\)/);
   assert.equal(store.getGate(testGate.id).decision, null);
   const review = store.openGate({ run_id: run.id, node: 'review', kind: 'failure', question: 'Review changes  3 times.' });
-  assert.equal((await call('POST', `/api/gates/${review.id}/decision`, { decision: 'override' })).status, 200);
+  assert.equal((await call('POST', `/api/gates/${review.id}/decision`, { action: 'forward' })).status, 200);
 });
 
-test('changes is a 400 outside a merge or plan gate, needs a note there, and is checked before the closed-gate 409', async (t) => {
+test('back on a merge or plan gate needs a note, and is checked before the closed-gate 409', async (t) => {
   const { call, store } = await setup(t);
   const item = store.createItem({ title: 'g' });
   const run = store.createRun({ item_id: item.id, template: 't' });
   const open = (node: string, kind: string, question = 'q') => store.openGate({ run_id: run.id, node, kind, question });
-  for (const g of [open('build', 'failure'), open('review', 'failure'), open('build', 'failure', `Item #${item.id} has spent $2 (cap $2).`)]) {
-    const res = await call('POST', `/api/gates/${g.id}/decision`, { decision: 'changes', note: 'redo' });
-    assert.deepEqual([res.status, res.json.error.code], [400, 'bad_request']);
-    assert.match(res.json.error.message, /^changes does not apply to a \w+ gate; allowed: /);
-    assert.equal(store.getGate(g.id).decision, null);
-  }
   for (const [node, kind, note] of [['merge_gate', 'merge', 'rename x'], ['plan_gate', 'plan', 'fewer children']]) {
     const g = open(node, kind);
-    for (const body of [{ decision: 'changes' }, { decision: 'changes', note: '  \n' }]) {
+    for (const body of [{ action: 'back' }, { action: 'back', note: '  \n' }]) {
       const res = await call('POST', `/api/gates/${g.id}/decision`, body);
       assert.deepEqual([res.status, res.json.error.code], [400, 'bad_request']);
       assert.match(res.json.error.message, /needs a note/);
     }
     assert.equal(store.getGate(g.id).decision, null);
-    const ok = await call('POST', `/api/gates/${g.id}/decision`, { decision: 'changes', note });
+    const ok = await call('POST', `/api/gates/${g.id}/decision`, { action: 'back', note });
     assert.equal(ok.status, 200);
     assert.deepEqual([store.getGate(g.id).decision, store.getGate(g.id).note], ['changes', note]);
   }
   const plan = store.listGates({ run_id: run.id }).find((g) => g.kind === 'plan')!;
-  assert.equal((await call('POST', `/api/gates/${plan.id}/decision`, { decision: 'changes' })).status, 400); // before the 409
-  assert.equal((await call('POST', `/api/gates/${plan.id}/decision`, { decision: 'changes', note: 'again' })).status, 409);
-  assert.equal((await call('POST', `/api/gates/${plan.id}/decision`, { decision: 'bogus' })).json.error.message, 'decision must be approve|reject|override|changes');
+  assert.equal((await call('POST', `/api/gates/${plan.id}/decision`, { action: 'back' })).status, 400); // before the 409
+  assert.equal((await call('POST', `/api/gates/${plan.id}/decision`, { action: 'back', note: 'again' })).status, 409);
+  assert.equal((await call('POST', `/api/gates/${plan.id}/decision`, { action: 'bogus' })).json.error.message, 'action must be forward|back|stop');
+  const legacy = await call('POST', `/api/gates/${plan.id}/decision`, { decision: 'approve' });
+  assert.deepEqual([legacy.status, legacy.json.error.message], [400, 'action is required: forward|back|stop']);
 });
 
 test('SSE: live frames, activity without id, replay from Last-Event-ID', async (t) => {
@@ -598,7 +579,7 @@ test('forward on a review gate is eligible only while the latest test passed on 
   assert.match(f.reason, /passing latest test/);
 });
 
-test('decision by action maps through the table; a missing direction or note is a 400; both bodies is a 400; legacy decision still works', async (t) => {
+test('decision by action maps through the table; a missing direction or note is a 400; the legacy decision body is a 400', async (t) => {
   const { call, store, dir } = await setup(t);
   const { run } = testedRun(store, dir);
   const open = (node: string, kind: string, question = 'q') => store.openGate({ run_id: run.id, node, kind, question });
@@ -624,7 +605,6 @@ test('decision by action maps through the table; a missing direction or note is 
   assert.equal((await post(learn.id, { action: 'back' })).status, 400);
   assert.equal((await post(open('plan_gate', 'plan').id, { action: 'sideways' })).status, 400);
   const g = open('plan_gate', 'plan');
-  assert.equal((await post(g.id, { action: 'stop', decision: 'reject' })).status, 400);
+  assert.equal((await post(g.id, { decision: 'reject' })).status, 400);
   assert.equal(store.getGate(g.id).decision, null);
-  assert.equal((await post(g.id, { decision: 'reject' })).json.decision, 'reject');
 });
