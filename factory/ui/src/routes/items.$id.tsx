@@ -73,9 +73,7 @@ function Page() {
         </dl>
       </Surface>
 
-      <Surface title="Description">
-        <Markdown text={item.body} acceptance />
-      </Surface>
+      <Markdown text={item.body} acceptance />
 
       {outputs && (
         <Surface title="Outputs">
