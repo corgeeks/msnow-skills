@@ -39,7 +39,7 @@ function StepNode({ data }: NodeProps<Node<Data>>) {
   const body = (
     <>
       <span className="truncate font-medium">{label}</span>
-      <span className="truncate text-xs text-muted-foreground" title={detail}>{detail}</span>
+      <span className="truncate text-xs" title={detail}>{detail}</span>
     </>
   );
   const cls = cn('flex flex-col justify-center rounded-md border-2 px-3 text-sm text-foreground', statusCard(status ?? 'pending'));

@@ -29,6 +29,6 @@ export const TONE_OF: Record<ItemStatus | RunStatus | NodeStatus, Tone> = {
   skipped: 'normal',
 };
 
-export function StatusBadge({ status }: { status: ItemStatus | RunStatus | NodeStatus }) {
-  return <Badge variant="outline" className={cn('border-transparent', TONE[TONE_OF[status]])}>{status}</Badge>;
+export function StatusBadge({ status, tone = TONE_OF[status] }: { status: ItemStatus | RunStatus | NodeStatus; tone?: Tone }) {
+  return <Badge variant="outline" className={cn('border-transparent', TONE[tone])}>{status}</Badge>;
 }

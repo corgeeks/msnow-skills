@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import { formatCost, formatDuration } from '@/lib/format';
 import { StatusBadge } from '@/components/status-badge';
-import { statusBar } from '@/lib/status-colors';
-import type { NodeRun, Run } from '@/lib/api';
+import { flowTone, statusBar, type FlowStatus } from '@/lib/status-colors';
+import type { Gate, NodeRun, Run } from '@/lib/api';
+import { awaitingNodes } from '@/lib/templates';
 
 /** Re-renders every second while `active`. */
 function useTick(active: boolean): number {
@@ -17,8 +18,11 @@ function useTick(active: boolean): number {
 }
 
 /** Waterfall: one row per node run, bar spans its start..end on the run's start..end (or now) axis. */
-export function Trace({ run, nodes }: { run: Run; nodes: NodeRun[] }) {
+export function Trace({ run, nodes, gates }: { run: Run; nodes: NodeRun[]; gates: Gate[] }) {
   const rows = [...nodes].sort((a, b) => a.id - b.id);
+  const open = awaitingNodes(gates);
+  // An open gate sits on a node name; like the graph, it marks that node's latest row.
+  const latest = new Map(rows.map((n) => [n.node, n.id] as const));
   const live = !run.ended_at;
   const now = useTick(live);
   if (rows.length === 0) return <p className="text-sm text-muted-foreground">No nodes yet</p>;
@@ -35,6 +39,7 @@ export function Trace({ run, nodes }: { run: Run; nodes: NodeRun[] }) {
         <span>Node</span><span>Timeline</span><span>Model</span><span>Cost</span><span>Time</span>
       </div>
       {rows.map((n) => {
+        const flow: FlowStatus = open.has(n.node) && latest.get(n.node) === n.id ? 'awaiting' : n.status;
         const start = n.started_at ? Date.parse(n.started_at) : null;
         // A node resumed in place can be running with a stale ended_at; running means open-ended.
         const running = n.status === 'running';
@@ -45,12 +50,12 @@ export function Trace({ run, nodes }: { run: Run; nodes: NodeRun[] }) {
               <span className="order-1 flex min-w-0 flex-wrap items-center gap-x-2 lg:order-none">
                 <span className="truncate font-medium">{n.node}</span>
                 <span className="text-muted-foreground">#{n.iteration}</span>
-                <StatusBadge status={n.status} />
+                <StatusBadge status={n.status} tone={flowTone(flow)} />
               </span>
               <div className="relative order-5 col-span-3 h-5 rounded bg-muted lg:order-none lg:col-span-1" title={`${n.node} #${n.iteration}: ${n.status}`}>
                 {start !== null && end !== null && (
                   <div
-                    className={`absolute inset-y-0 min-w-0.5 rounded ${statusBar(n.status)}`}
+                    className={`absolute inset-y-0 min-w-0.5 rounded ${statusBar(flow)}`}
                     style={{ left: `${pct(start)}%`, width: `${Math.max(0, pct(end) - pct(start))}%` }}
                   />
                 )}

@@ -6,10 +6,10 @@ export type FlowStatus = NodeStatus | 'awaiting';
 
 // Same tones as StatusBadge (`TONE`): solid fills for trace bars, tinted cards for graph nodes.
 const BAR: Record<Tone, string> = {
-  normal: 'bg-slate-400',
+  normal: 'bg-slate-500 dark:bg-slate-400',
   progress: 'bg-[oklch(0.6_0.06_250)]',
-  attention: 'bg-amber-500',
-  abnormal: 'bg-red-700',
+  attention: 'bg-amber-700 dark:bg-amber-500',
+  abnormal: 'bg-red-700 dark:bg-red-500',
 };
 const CARD: Record<Tone, string> = {
   normal: 'border-slate-300 bg-slate-100 dark:border-slate-600 dark:bg-slate-800',
@@ -18,6 +18,6 @@ const CARD: Record<Tone, string> = {
   abnormal: 'border-red-700 bg-red-200 dark:border-red-500 dark:bg-red-900',
 };
 
-const FLOW_TONE: Record<FlowStatus, Tone> = { ...TONE_OF, awaiting: 'attention' };
-export const statusBar = (status: FlowStatus): string => BAR[FLOW_TONE[status]];
-export const statusCard = (status: FlowStatus): string => CARD[FLOW_TONE[status]];
+export const flowTone = (status: FlowStatus): Tone => (status === 'awaiting' ? 'attention' : TONE_OF[status]);
+export const statusBar = (status: FlowStatus): string => BAR[flowTone(status)];
+export const statusCard = (status: FlowStatus): string => CARD[flowTone(status)];
