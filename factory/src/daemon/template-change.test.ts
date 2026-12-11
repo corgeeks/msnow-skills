@@ -521,6 +521,15 @@ test('research (D-121): the artifact check replaces the default test; its reason
   assert.ok(pr.body.includes(`\`artifact check of ${dir}/\`: exit 0`));
 });
 
+test('research (D-121): the check reads committed regular files at the tested head, and paths untrimmed', async (t) => {
+  const headings = `printf '## Question\\n## Findings\\n## Options and implications\\n## Confidence and unknowns\\n## Recommendation\\n'`;
+  // README.md is a committed symlink to a valid file, and " <dir>/x.md" (leading space) is outside the folder.
+  const f = setup(t, { script: () => ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p ${dir} " ${dir}" && ${headings} > ${dir}/real.md && ln -sf real.md ${dir}/README.md && echo x > " ${dir}/x.md"`] });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, RESEARCH);
+  assert.equal(JSON.parse(f.row('test', 1)!.output!).tail, `${dir}/README.md is missing or not a regular file\n ${dir}/x.md is outside ${dir}/`);
+});
+
 test('reviewer containment reverts commits and dirt but keeps the verdict', async (t) => {
   const edit = 'echo r > r.txt && git add -A && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm rev && echo d > dirty.txt';
   const f = setup(t, { script: (c) => c.role === 'review' ? ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=${edit}`, `FAKE_OMP_TEXT=${approve}`] : defaultScript(c) });

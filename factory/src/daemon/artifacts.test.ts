@@ -238,8 +238,12 @@ test('RESEARCH.checkArtifact: a missing README, a missing heading, a file outsid
   const valid = '# Q\n\n## Question\nq\n## Findings\nf `a.ts:1`\n## Options and implications\n## Confidence and unknowns\r\n## Recommendation  \n';
   const check = (files: Record<string, string>, changed = Object.keys(files)) => RESEARCH.checkArtifact(changed, (p) => files[p], dir);
   assert.deepEqual(check({ [`${dir}/README.md`]: valid, [`${dir}/data/x.csv`]: '1' }), []);
-  assert.deepEqual(check({ [`${dir}/notes.md`]: 'n' }), [`${dir}/README.md is missing`]);
+  assert.deepEqual(check({ [`${dir}/notes.md`]: 'n' }), [`${dir}/README.md is missing or not a regular file`]);
   assert.deepEqual(check({ [`${dir}/README.md`]: valid.replace('## Findings', '### Findings') }), [`${dir}/README.md has no \`## Findings\` heading`]);
+  // a heading quoted in a code fence is not a heading; one after the fence closes is
+  const fenced = valid.replace('## Findings\n', '````md\n## Findings\n```\n````\n');
+  assert.deepEqual(check({ [`${dir}/README.md`]: fenced }), [`${dir}/README.md has no \`## Findings\` heading`]);
+  assert.deepEqual(check({ [`${dir}/README.md`]: `~~~\nx\n~~~\n   ${valid}` }), []);
   assert.deepEqual(check({ [`${dir}/README.md`]: valid, 'factory/x.ts': '', [`${dir}-other/a.md`]: '' }), [`factory/x.ts is outside ${dir}/`, `${dir}-other/a.md is outside ${dir}/`]);
 });
 
