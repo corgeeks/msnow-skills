@@ -18,6 +18,8 @@ const MIME: Record<string, string> = {
 };
 
 export interface IngestedFile { name: string; mime: string; size: number; sha256: string }
+/** A file stored from memory; `data` null: larger than MAX_FILE, so it was not read. */
+export interface Generated { name: string; data: Buffer | null }
 export interface Ingested { files: IngestedFile[]; skipped: { name: string; reason: string }[] }
 
 /** Reads at most `limit` bytes of a regular file without following a final symlink; undefined if it is not one (or changed since lstat). */
@@ -63,8 +65,9 @@ function storeBlob(blobsDir: string, sha256: string, data: Buffer): string | und
 /** The first of `paths` that is a symlink. The store root and its directories (`runs`, `blobs`) must be real: a write or recursive delete through a link would leave the store. */
 export const symlinked = (...paths: string[]): string | undefined => paths.find((p) => lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink());
 
-/** Copies the staging dir's top-level regular files with an allowed name, type and size into `blobsDir/<sha256>`. `generated` (the merge gate's diff) is stored from memory, first and independent of the staging dir, so it always gets a slot and survives an unusable staging dir; a staged file of that name is ignored. A missing staging dir yields nothing; a symlinked staging dir, store root, `runs` or `blobs` dir is refused; an unreadable staging dir is reported as skipped. */
-export function ingest(stagingDir: string, blobsDir: string, generated?: { name: string; data: Buffer }): Ingested {
+/** Copies the staging dir's top-level regular files with an allowed name, type and size into `blobsDir/<sha256>`. `generated` (the merge gate's diff, a design or decision gate's committed draft files) is stored from memory, first and independent of the staging dir, so it gets the first slots and survives an unusable staging dir; a staged file of such a name is ignored. Generated files pass the same name, type, size and count rules. A missing staging dir yields nothing; a symlinked staging dir, store root, `runs` or `blobs` dir is refused; an unreadable staging dir is reported as skipped. */
+export function ingest(stagingDir: string, blobsDir: string, generated: Generated | Generated[] = []): Ingested {
+  const gen = [generated].flat();
   const out: Ingested = { files: [], skipped: [] };
   try {
     const storeLink = symlinked(dirname(blobsDir), blobsDir);
@@ -82,8 +85,11 @@ export function ingest(stagingDir: string, blobsDir: string, generated?: { name:
     total += data.length;
     out.files.push({ name, mime, size: data.length, sha256 });
   };
-  if (generated) {
-    try { add(generated.name, generated.data); } catch (e) { out.skipped.push({ name: generated.name, reason: `unreadable: ${(e as NodeJS.ErrnoException).code ?? 'error'}` }); }
+  for (const { name, data } of gen) {
+    const reason = !NAME.test(name) ? 'invalid name' : !MIME[extname(name).toLowerCase()] ? 'unsupported type' : !data || data.length > MAX_FILE ? 'over 20 MiB'
+      : out.files.length >= MAX_FILES ? 'over 50 files' : total + data.length > MAX_TOTAL ? 'over 100 MiB total' : undefined;
+    if (reason || !data) { out.skipped.push({ name, reason: reason! }); continue; }
+    try { add(name, data); } catch (e) { out.skipped.push({ name, reason: `unreadable: ${(e as NodeJS.ErrnoException).code ?? 'error'}` }); }
   }
   let names: string[];
   try {
@@ -99,7 +105,7 @@ export function ingest(stagingDir: string, blobsDir: string, generated?: { name:
     return out;
   }
   for (const name of names) {
-    if (name === generated?.name) continue;
+    if (gen.some((g) => g.name === name)) continue;
     const skip = (reason: string) => out.skipped.push({ name, reason });
     if (!NAME.test(name)) { skip('invalid name'); continue; }
     try {
@@ -284,7 +290,7 @@ export const DESIGN: ArtifactProfile = {
     },
     gate: {
       kind: 'design', question: (id, title) => `Choose a design for #${id} ${title}`,
-      recommendation: (readme, files, dir) => `${readme}\n\n## Wireframes\n\n${files.filter((f) => WIREFRAME.test(f)).sort().map((f) => `- ${dir}/${f}`).join('\n')}`,
+      recommendation: (readme, files, dir) => `${readme}\n\n## Wireframes\n\n${files.filter((f) => WIREFRAME.test(f)).sort().map((f) => `- \`${dir}/${f}\``).join('\n')}`,
     },
   },
 };

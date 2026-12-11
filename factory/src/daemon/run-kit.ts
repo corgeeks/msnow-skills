@@ -3,7 +3,7 @@ import { accessSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync, statS
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { ingest, symlinked } from './artifacts.ts';
+import { ingest, symlinked, type Generated } from './artifacts.ts';
 import { git } from './git.ts';
 import { resolveProfiles } from './profiles.ts';
 import { computeRetro } from './retro.ts';
@@ -153,7 +153,7 @@ export function runKit(ctx: ChangeContext) {
     return `${fence} ${t} ${fence}`;
   };
   /** Ingests the staging dir; the result spreads into `store.openGate`, with skipped files appended to the recommendation. `generated` is stored independently of the staging dir. */
-  const attach = (recommendation: string, o: { markdown?: boolean; generated?: { name: string; data: Buffer } } = {}) => {
+  const attach = (recommendation: string, o: { markdown?: boolean; generated?: Generated | Generated[] } = {}) => {
     const { files, skipped } = ingest(stagingDir, resolve(paths.artifactsDir, 'blobs'), o.generated);
     return { artifacts: files, recommendation: [recommendation, ...skipped.map((s) => `Artifacts skipped: ${literal(s.name, !!o.markdown)} (${s.reason})`)].join('\n\n') };
   };

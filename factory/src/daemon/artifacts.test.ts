@@ -123,6 +123,19 @@ test('`generated` is stored first, ahead of the caps; a staged file of that name
   assert.deepEqual(b.skipped, [{ name: 'a4.mp4', reason: 'over 100 MiB total' }]);
 });
 
+test('several `generated` files are stored in order under the staged-file rules; one that breaks a rule is skipped', (t) => {
+  const d = dirs(t);
+  writeFileSync(join(d.staging, 'option-1.svg'), 'planted');
+  writeFileSync(join(d.staging, 'shot.png'), 'png');
+  const r = ingest(d.staging, d.blobs, [
+    { name: 'option-1.svg', data: Buffer.from('<svg/>') }, { name: 'option-2.html', data: Buffer.from('<p>2</p>') },
+    { name: 'notes.exe', data: Buffer.from('x') }, { name: 'a b.txt', data: Buffer.from('x') }, { name: 'big.mp4', data: null },
+  ]);
+  assert.deepEqual(r.files.map((f) => [f.name, f.mime, f.size]), [['option-1.svg', 'image/svg+xml', 6], ['option-2.html', 'text/html', 8], ['shot.png', 'image/png', 3]]);
+  assert.deepEqual(r.skipped, [{ name: 'notes.exe', reason: 'unsupported type' }, { name: 'a b.txt', reason: 'invalid name' }, { name: 'big.mp4', reason: 'over 20 MiB' }]);
+  assert.equal(readFileSync(join(d.blobs, r.files[0].sha256), 'utf8'), '<svg/>');
+});
+
 test('`generated` survives a missing, unreadable or unwritable staging dir', { skip: process.getuid?.() === 0 }, (t) => {
   const d = dirs(t);
   const gen = { name: 'changes.diff', data: Buffer.from('diff') };
@@ -298,7 +311,7 @@ test('DESIGN.options.gate: the question names the item; the recommendation is th
   const g = DESIGN.options!.gate;
   assert.equal(g.kind, 'design');
   assert.equal(g.question(7, 'Settings page'), 'Choose a design for #7 Settings page');
-  assert.equal(g.recommendation('# R\n', ['README.md', 'option-2.svg', 'notes.txt', 'option-1.html'], 'd'), '# R\n\n\n## Wireframes\n\n- d/option-1.html\n- d/option-2.svg');
+  assert.equal(g.recommendation('# R\n', ['README.md', 'option-2.svg', 'notes.txt', 'option-1.html'], 'd'), '# R\n\n\n## Wireframes\n\n- `d/option-1.html`\n- `d/option-2.svg`');
 });
 
 test('DESIGN.checkArtifact: the final folder needs the four headings and a wireframe, and nothing changes outside it', () => {

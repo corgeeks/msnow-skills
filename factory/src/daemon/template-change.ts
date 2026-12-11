@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { git, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
-import { artifactDir, oneLine, siblingOutputs, type ArtifactProfile } from './artifacts.ts';
+import { git, gitBlob, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
+import { artifactDir, MAX_FILE, oneLine, siblingOutputs, type ArtifactProfile } from './artifacts.ts';
 import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, render, templateBrief, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
 import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
@@ -366,12 +366,15 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         // The validated draft commit, never the worktree: an ignored or edited file is not what the build is told the human chose from.
         const { artifact_dir: dir, draft_sha } = art(i);
         const gate = profile!.options!.gate;
-        const files = git(w, ['ls-tree', '-z', draft_sha, '--', `${dir}/`], raw).split('\0').filter(Boolean) // regular files directly in dir
-          .flatMap((e) => /^100\d{3} blob [0-9a-f]+\t(.*)$/.exec(e)?.[1].slice(dir.length + 1) ?? []);
+        const blobs = git(w, ['ls-tree', '-z', draft_sha, '--', `${dir}/`], raw).split('\0').filter(Boolean) // regular files directly in dir
+          .flatMap((e) => { const m = /^100\d{3} blob ([0-9a-f]+)\t(.*)$/.exec(e); return m ? [{ sha: m[1], name: m[2].slice(dir.length + 1) }] : []; });
+        const files = blobs.map((b) => b.name);
         const rec = gate.recommendation(readAt(w, draft_sha)(`${dir}/README.md`) ?? '', files, dir);
+        // The draft's files beside the README become gate artifacts, so the gate can show and serve them (the README is the recommendation).
+        const generated = blobs.filter((b) => b.name !== 'README.md').map((b) => ({ name: b.name, data: gitBlob(w, b.sha, MAX_FILE) ?? null }));
         atomic(() => {
           setItem('active', 'blocked');
-          store.openGate({ run_id: runId, node: 'decision_gate', kind: gate.kind, question: gate.question(i.id, i.title), ...k.attach(rec, { markdown: true }) });
+          store.openGate({ run_id: runId, node: 'decision_gate', kind: gate.kind, question: gate.question(i.id, i.title), ...k.attach(rec, { markdown: true, generated }) });
           setRun('running', 'paused');
         });
         k.cur = undefined; // stays running until the gate is decided
