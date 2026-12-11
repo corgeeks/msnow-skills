@@ -5,7 +5,7 @@ import { ItemsView } from '@/components/items/items-view';
 import { Stack } from '@/components/layout';
 import { validateItemsSearch, type ItemsSearch } from '@/lib/items-search';
 
-export const Route = createFileRoute('/projects/$key')({
+export const Route = createFileRoute('/projects_/$key')({
   validateSearch: (s: Record<string, unknown>): ItemsSearch => ({ ...validateItemsSearch(s), project: undefined }), // the project is the path
   component: Page,
 });
@@ -13,6 +13,7 @@ export const Route = createFileRoute('/projects/$key')({
 function Page() {
   const { key } = Route.useParams();
   const navigate = Route.useNavigate();
+  const search = Route.useSearch();
   const { data: projects, error } = useResource(api.projects(), { refetchOn: ['project.created'] });
   const project = projects?.find((p) => p.key === key);
   const set = (patch: Partial<ItemsSearch>) => navigate({ search: (prev) => ({ ...prev, ...patch }), replace: true });
@@ -31,7 +32,7 @@ function Page() {
         {project?.description && <p className="text-muted-foreground">{project.description}</p>}
         <Link to="/projects" className="text-sm underline">All projects</Link>
       </Stack>
-      <ItemsView search={Route.useSearch()} set={set} project={key} />
+      <ItemsView search={search} set={set} project={key} />
     </Stack>
   );
 }

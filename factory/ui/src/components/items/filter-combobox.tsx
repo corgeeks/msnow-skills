@@ -6,7 +6,7 @@ export function FilterCombobox<T extends string>({ label, options, value, onChan
   return (
     <Stack space="050" className="text-sm">
       <span>{label}</span>
-      <Combobox multiple items={options} value={value} onValueChange={onChange}>
+      <Combobox multiple items={options} itemToStringLabel={display} value={value} onValueChange={onChange}>
         <ComboboxChips ref={anchor} className="w-64">
           <ComboboxValue>
             {(vals: T[]) => (
