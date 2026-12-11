@@ -6,7 +6,7 @@ import { main } from '../cli/main.ts';
 import { killAllSessions } from './omp.ts';
 import { testText } from './retro.ts';
 import { INTERRUPTED, RESTART_HINT } from './template-change.ts';
-import { APPROVE, defaultScript, gitOut, setupFactory, waitFor, type Script } from '../../test/e2e-harness.ts';
+import { APPROVE, defaultScript, gitOut, outputDir, proposes, setupFactory, waitFor, writes, type Script } from '../../test/e2e-harness.ts';
 
 type F = Awaited<ReturnType<typeof setupFactory>>;
 const runOf = (f: F, itemId: number) => waitFor(() => f.store.listRuns({ item_id: itemId })[0]);
@@ -258,5 +258,55 @@ test('e2e', { concurrency: 1 }, async (t) => {
     assert.match(f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt, /An earlier session on it was cut off/);
     await f.decide(gate.id, 'approve');
     await waitFor(() => f.store.getItem(item.id).status === 'done');
+  });
+
+  await t.test('composition: a plan item splits into research, decision and change; each reaches the next through Finished sibling outputs', async (t) => {
+    const child = (title: string, template: string, depends_on: number[]) => ({ title, body: `**Do:** ${title}`, tier: 'light', template, depends_on });
+    const plan = { summary: 'research, decide, build', children: [child('Survey the options', 'research', []), child('Pick an approach', 'decision', [0]), child('Build the approach', 'change', [1])] };
+    const README = (...parts: string[]) => parts.join('\n\n') + '\n';
+    const script: Script = (c) => {
+      if (c.role === 'plan') return proposes(plan);
+      if (c.role === 'review') return defaultScript(c);
+      const dir = outputDir(c.prompt);
+      switch (c.n) {
+        case 1: return writes({ [`${dir}/README.md`]: README('# Survey', '## Question', 'q', '## Findings', 'f', '## Options and implications', 'o', '## Confidence and unknowns', 'u', '## Recommendation', 'r') });
+        case 2: return writes({ [`${dir}/README.md`]: README('# ADR', 'Status: Proposed', '## Context', 'c', '## Options', '### Option 1: a', 'a', '### Option 2: b', 'b', '## Recommendation', 'a') });
+        case 3: return writes({ [`${dir}/README.md`]: README('# ADR', 'Status: Accepted', '## Context', 'c', '## Options', '### Option 1: a', 'a', '### Option 2: b', 'b', '## Decision', 'b', '## Consequences', 'x') });
+        default: return defaultScript(c);
+      }
+    };
+    const f = await setupFactory(t, { script });
+    const parent = f.store.createItem({ title: 'compose', body: 'b', template: 'plan' });
+    f.store.transitionItem(parent.id, 'draft', 'ready');
+    f.store.transitionItem(parent.id, 'ready', 'queued');
+    await f.decide((await openGate(f)).id, 'approve');
+    const kids = await waitFor(() => { const k = f.store.getChildren(parent.id); return k.length === 3 ? k : null; });
+    assert.deepEqual(kids.map((k) => k.template), ['research', 'decision', 'change']);
+    assert.deepEqual(kids.map((k) => f.store.getDeps(k.id).map((d) => d.id)), [[], [kids[0].id], [kids[1].id]]);
+    assert.equal(await main(['start', String(parent.id), '--port', String(f.port)]), 0);
+
+    const nextGate = (kind: string) => waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === kind));
+    const inMain = () => { f.git(['fetch', '-q', 'origin']); return f.git(['ls-tree', '-r', '--name-only', 'origin/main']); };
+    const build = async (n: number) => (await waitFor(() => f.prompts.find((p) => p.role === 'build' && p.n === n))).prompt;
+
+    await f.decide((await nextGate('merge')).id, 'approve'); // research
+    const research = outputDir(await build(1));
+    await waitFor(() => inMain().includes(`${research}/README.md`));
+
+    const dg = await nextGate('decision');
+    assert.ok(dg.recommendation!.includes('### Option 2: b'));
+    await f.decide(dg.id, 'approve', 'Option 2');
+    await f.decide((await nextGate('merge')).id, 'approve'); // decision
+    const decisionPrompt = await build(3);
+    const decision = outputDir(decisionPrompt);
+    assert.ok(decisionPrompt.includes(`outputs: ${research}/`), 'the research output is listed');
+    assert.ok(decisionPrompt.includes('Option 2'), 'the note reaches the build');
+    await waitFor(() => inMain().includes(`${decision}/README.md`));
+
+    await f.decide((await nextGate('merge')).id, 'approve'); // change
+    const changePrompt = await build(4);
+    for (const dir of [research, decision]) assert.ok(changePrompt.includes(`outputs: ${dir}/`), dir);
+    await waitFor(() => f.store.getItem(parent.id).status === 'done');
+    assert.deepEqual(f.store.getChildren(parent.id).map((k) => k.status), ['done', 'done', 'done']);
   });
 });

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { humanNotes } from './run-kit.ts';
-import type { Gate } from '../shared/types.ts';
+import { TEMPLATES, type Gate } from '../shared/types.ts';
 import { buildExecutorPrompt, buildPlannerPrompt, buildReviewerPrompt, parseVerdict, render, NO_VERDICT_FINDING, type ExecutorVars, type ReviewerVars } from './prompts.ts';
 
 const exec: ExecutorVars = {
@@ -100,9 +100,15 @@ test('## Finished sibling outputs renders in the executor, reviewer and planner 
   const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', architecture_doc: null, previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/a' };
   for (const build of [(v: string) => buildExecutorPrompt({ ...exec, sibling_outputs: v }), (v: string) => buildReviewerPrompt({ ...rev, sibling_outputs: v }), (v: string) => buildPlannerPrompt({ ...plan, sibling_outputs: v })]) {
     assert.match(build(sib), /\n## Finished sibling outputs\n\nThese siblings are merged[^\n]*\n\n- #3 Survey \(template change\) — PR none\n/);
-    assert.doesNotMatch(build(''), /Finished sibling outputs/);
+    assert.doesNotMatch(build(''), /\n## Finished sibling outputs\n/);
   }
   assert.match(buildPlannerPrompt({ ...plan, sibling_outputs: sib }), /existing siblings' outputs gets its path/);
   assert.match(buildPlannerPrompt({ ...plan, sibling_outputs: '' }), /must list it/); // the depends_on rule is not conditional
   assert.match(buildExecutorPrompt(exec), /committed instead, in `docs\/factory\/artifacts\/7-do-thing\/`/);
+});
+
+test('planner prompt lists every template, so a new one cannot be left out of the guidance', () => {
+  const plan = buildPlannerPrompt({ item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', sibling_outputs: '', architecture_doc: null, previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/a' });
+  for (const t of TEMPLATES) assert.ok(plan.includes(`\n- \`${t}\`:`), t);
+  assert.match(plan, /\n## Composing\n/);
 });
