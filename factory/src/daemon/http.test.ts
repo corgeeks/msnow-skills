@@ -18,7 +18,7 @@ async function setup(t: { after: (fn: () => unknown) => void }, withIndex = true
   if (withIndex) writeFileSync(join(uiDir, 'index.html'), '<p>INDEX</p>');
   const bus = createBus();
   const store = createStore(openDb(join(dir, 'f.db')), bus);
-  const server = createApiServer({ store, bus, uiDir, root: dir, maxParallel: 3, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts') });
+  const server = createApiServer({ store, bus, uiDir, root: dir, maxParallel: 3, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts'), mainDir: join(dir, 'main') });
   assert.equal(server.listening, false);
   server.listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
@@ -347,6 +347,7 @@ test('an unknown template is a 400 on POST, batch and PATCH; a known one is stor
   const p = await call('PATCH', `/api/items/${a.json.id}`, { template: 'nope' });
   assert.deepEqual([p.status, p.json.error.code], [400, 'bad_request']);
   assert.equal((await call('PATCH', `/api/items/${a.json.id}`, { template: 'change' })).json.template, 'change');
+  assert.equal((await call('POST', '/api/items', { title: 'r', template: 'research' })).json.template, 'research');
 });
 
 test('mutation guard: cross-origin 403, non-JSON 415, same-origin and Origin-less JSON pass', async (t) => {
@@ -508,6 +509,19 @@ function testedRun(store: any, dir: string, testStatus: 'completed' | 'failed' =
   return { git, sha, item, run };
 }
 
+test('D-124: an external run\'s merge gate says Request changes opens another human step; its human gate offers Collect files', async (t) => {
+  const { call, store } = await setup(t);
+  const item = store.createItem({ title: 'mock', template: 'external' });
+  const run = store.createRun({ item_id: item.id, template: 'external' });
+  const merge = store.openGate({ run_id: run.id, node: 'merge_gate', kind: 'merge', question: 'q' });
+  const human = store.openGate({ run_id: run.id, node: 'human_gate', kind: 'human', question: 'q' });
+  const listed = (await call('GET', '/api/gates?open=1')).json as any[];
+  const act = (id: number, d: string) => listed.find((g) => g.id === id).actions.find((a: any) => a.direction === d);
+  assert.match(act(merge.id, 'back').consequence, /new human gate.*no build, test or model opinion/);
+  assert.doesNotMatch(act(merge.id, 'back').consequence, /attempts? allowed/);
+  assert.deepEqual(listed.find((g) => g.id === human.id).actions.map((a: any) => [a.label, a.decision]), [['Collect files', 'approve'], ['Cancel item', 'reject']]);
+});
+
 test('open gates carry actions for all six classes; closed gates carry taken', async (t) => {
   const { call, store, dir } = await setup(t);
   const { item, run } = testedRun(store, dir);
@@ -611,4 +625,38 @@ test('decision by action maps through the table; a missing direction or note is 
   const both = await post(g.id, { action: 'stop', decision: 'approve' }); // contradictory: never resolved silently
   assert.deepEqual([both.status, both.json.error.code], [400, 'bad_request']);
   assert.equal(store.getGate(g.id).decision, null);
+});
+
+test('GET /api/items/:id: outputs is the item\'s committed folder on main, null without one', async (t) => {
+  const { call, dir, store } = await setup(t);
+  const a = store.createItem({ title: 'Icon options' });
+  const b = store.createItem({ title: 'Other' });
+  const folder = join(dir, 'main', 'docs/factory/artifacts', `${a.id}-icon-options`);
+  mkdirSync(join(folder, 'sub'), { recursive: true });
+  writeFileSync(join(folder, 'README.md'), '# Hi\n\n- one\n');
+  writeFileSync(join(folder, 'sub', 'option-1.svg'), '<svg/>');
+  assert.deepEqual((await call('GET', `/api/items/${a.id}`)).json.outputs, {
+    dir: `docs/factory/artifacts/${a.id}-icon-options`, files: ['README.md', 'sub/option-1.svg'], readme: '# Hi\n\n- one\n',
+  });
+  assert.equal((await call('GET', `/api/items/${b.id}`)).json.outputs, null);
+  writeFileSync(join(folder, 'README.md'), 'x'.repeat(300 << 10));
+  assert.equal((await call('GET', `/api/items/${a.id}`)).json.outputs.readme.length, 256 << 10);
+});
+
+test('GET /api/items/:id: outputs are not read through a symlinked artifacts root; a FIFO README is not read', async (t) => {
+  const { call, dir, store } = await setup(t);
+  const a = store.createItem({ title: 'Linked' });
+  const outside = join(dir, 'outside');
+  mkdirSync(join(outside, `${a.id}-linked`), { recursive: true });
+  writeFileSync(join(outside, `${a.id}-linked`, 'README.md'), 'secret');
+  mkdirSync(join(dir, 'main/docs/factory'), { recursive: true });
+  const root = join(dir, 'main/docs/factory/artifacts');
+  symlinkSync(outside, root);
+  assert.equal((await call('GET', `/api/items/${a.id}`)).json.outputs, null);
+
+  rmSync(root);
+  const b = store.createItem({ title: 'Fifo' });
+  mkdirSync(join(root, `${b.id}-fifo`), { recursive: true });
+  execFileSync('mkfifo', [join(root, `${b.id}-fifo`, 'README.md')]);
+  assert.equal((await call('GET', `/api/items/${b.id}`)).json.outputs.readme, null);
 });

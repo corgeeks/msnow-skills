@@ -1,6 +1,6 @@
 // Dev seed server for UI browser checks: node factory/test/ui-seed.ts [--port 7317] [--activity-ms 250] [--main-red]
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -27,7 +27,7 @@ const sh = (...args: string[]) => execFileSync('git', args, { cwd: repo, encodin
 execFileSync('git', ['init', '-q', repo]);
 sh('commit', '-q', '--allow-empty', '-m', 'seed');
 const tipSha = sh('rev-parse', 'HEAD');
-const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), root: repo, maxParallel: 2, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts'), mainHealth });
+const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), root: repo, maxParallel: 2, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts'), mainDir: join(dir, 'main'), mainHealth });
 await new Promise<void>((r) => server.listen(port, '127.0.0.1', r));
 const base = `http://127.0.0.1:${port}`;
 
@@ -50,6 +50,7 @@ const items: BatchItem[] = [
   { ref: 'tlb', parent_ref: 'tl', type: 'learning', title: 'Learn: Run docs-only changes without the full suite', status: 'ready' },
   { ref: 'rv', parent_ref: 'grp', type: 'task', title: 'Search box', status: 'blocked', depends_on_refs: ['t1'] },
   { ref: 'cg', parent_ref: 'grp', type: 'task', title: 'Export CSV', status: 'blocked', depends_on_refs: ['t1'] },
+  { ref: 'rs', title: 'Icon options', status: 'done', template: 'research', body: 'Compare icon directions for the app.' },
   { ref: 'b1', type: 'bug', title: 'Sidebar flickers on resize', status: 'draft',
     body: 'Steps:\n\n    1. open the UI\n    2. resize the window\n\nExpected: no flicker.\n\n  Actual: the sidebar redraws twice.' },
 ];
@@ -213,6 +214,13 @@ const R9 = run(ids.t1, 'paused', { branch: `factory/${ids.t1}-2` });
 node(R9, 'build', 'completed');
 
 console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, g1, g3, g4, g5, g6, g7, g8, g10, g11 }));
+
+// A done research item with a committed artifact folder on "main" (D-120) and a completed run with a PR.
+run(ids.rs, 'completed', { ...pr(15), branch: `factory/${ids.rs}-1` }, 'research');
+const artifacts = join(dir, 'main', 'docs/factory/artifacts', `${ids.rs}-icon-options`);
+mkdirSync(artifacts, { recursive: true });
+writeFileSync(join(artifacts, 'README.md'), '# Icon options\n\nTwo directions were compared:\n\n- **option 1**: a rounded outline\n- option 2: a filled glyph\n');
+writeFileSync(join(artifacts, 'option-1.svg'), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><circle cx="4" cy="4" r="3" fill="none" stroke="black"/></svg>\n');
 
 let n = 0;
 const timer = setInterval(() => {

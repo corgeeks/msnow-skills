@@ -40,17 +40,11 @@ Revise this proposal in light of the decision and notes instead of starting over
 
 Put material that helps the human review the plan in `{{artifacts_dir}}` (outside the worktree): screenshots, recordings as `.gif`/`.webm`/`.mp4`, mockups, single-file self-contained HTML prototypes, mermaid `.mmd` diagrams, markdown. Use plain file names (letters, digits, `.`, `_`, `-`), directly in that directory. Never commit it; it is attached to the next gate.
 
-## Templates
-
-- `change`: a code or doc change built, tested and reviewed by models. The default.
-- `plan`: a child too broad for one PR; it is planned again when it starts.
-- `external`: a step only a human with an outside tool can do, such as Claude Design mockups. The human puts the files in the item's worktree and approves; they are committed and merged like any output, and reach later siblings (list the item in their `depends_on`).
-
 ## Task
 
 1. Read {{#architecture_doc}}{{architecture_doc}}, then {{/architecture_doc}}the code this item touches. Ground the plan in what exists.
 2. Propose children for **this item only, one level deep**. Do not plan grandchildren.
-3. Prefer few children, each the size of one pull request. Mark a child `plan` only when it is itself too broad for one PR; otherwise `change` (or `external`, see Templates).
+3. Prefer few children, each the size of one pull request. Pick each child's `template` from **Templates** below.
 4. Each child body is a complete task spec that an executor can follow without this conversation. Use these sections:
    - **Do:** the concrete changes.
    - **Out of scope:** what this child must not do.
@@ -60,6 +54,15 @@ Put material that helps the human review the plan in `{{artifacts_dir}}` (outsid
 7. Set `test_cmd` only if the child needs a test command other than the repository default.
 8. If the plan changes data flow or system structure, add one small mermaid flowchart (a ` ```mermaid ` fenced block) in `summary` or in the relevant child body, showing only the components the plan touches. Inside the JSON, write it as a string with `\n` escapes.
 
+## Templates
+
+- `change`: the child changes code, docs or config in one pull request. The default.
+- `plan`: the child is itself too broad for one pull request and must be split again.
+- `research`: the child answers a question with a committed, sourced research document (`README.md` in its artifact folder), not code; later siblings read it.
+- `decision`: the child is a choice with lasting consequences (system structure, data model, a dependency, a public interface). An agent drafts the options as an ADR, the human picks one at a decision gate, and the ADR is committed in its artifact folder; later siblings read it.
+- `design`: the child is UI/UX work that needs a look before it is built. An agent draws wireframe options, the human picks one at a design gate, and the final design (README and wireframe) is committed in its artifact folder; later siblings read it. Use it before a `change` child that builds the UI.
+- `external`: the child is a step only a human with an outside tool can do, such as Claude Design mockups. There is no model session: the human puts the files in the item's worktree and approves, they are committed and merged without a model review, and later siblings read them like any other artifact. List it in `depends_on` of the children that need its files.
+
 ## Output
 
 End your reply with exactly one fenced `json` block, and nothing after it:
@@ -68,7 +71,7 @@ End your reply with exactly one fenced `json` block, and nothing after it:
 {
   "summary": "what the plan does and why it is split this way",
   "children": [
-    { "title": "...", "body": "**Do:** ...\n\n**Out of scope:** ...\n\n**Done when:** ...", "tier": "heavy" | "standard" | "light", "template": "change" | "plan" | "external", "depends_on": [] }
+    { "title": "...", "body": "**Do:** ...\n\n**Out of scope:** ...\n\n**Done when:** ...", "tier": "heavy" | "standard" | "light", "template": "change" | "plan" | "research" | "decision" | "design" | "external", "depends_on": [] }
   ]
 }
 ```

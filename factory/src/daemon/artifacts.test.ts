@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ingest, MAX_FILE, MAX_FILES, slug, artifactDir, findArtifactDir, listArtifactFiles, siblingOutputs } from './artifacts.ts';
+import { ingest, MAX_FILE, MAX_FILES, slug, artifactDir, findArtifactDir, listArtifactFiles, siblingOutputs, RESEARCH, DECISION, DESIGN } from './artifacts.ts';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
 import { createStore } from './store.ts';
@@ -231,6 +231,85 @@ test('an unsearchable store root is reported, not thrown', { skip: process.getui
   chmodSync(d.root, 0);
   try { assert.deepEqual(ingest(d.staging, d.blobs, { name: 'changes.diff', data: Buffer.from('x') }), { files: [], skipped: [{ name: '(artifact store)', reason: 'unreadable: EACCES' }] }); }
   finally { chmodSync(d.root, 0o755); }
+});
+
+test('RESEARCH.checkArtifact: a missing README, a missing heading, a file outside the folder each fail with a reason; a valid folder passes', () => {
+  const dir = 'docs/factory/artifacts/7-q';
+  const valid = '# Q\n\n## Question\nq\n## Findings\nf `a.ts:1`\n## Options and implications\n## Confidence and unknowns\r\n## Recommendation  \n';
+  const check = (files: Record<string, string>, changed = Object.keys(files)) => RESEARCH.checkArtifact(changed, (p) => files[p], dir);
+  assert.deepEqual(check({ [`${dir}/README.md`]: valid, [`${dir}/data/x.csv`]: '1' }), []);
+  assert.deepEqual(check({ [`${dir}/notes.md`]: 'n' }), [`${dir}/README.md is missing or not a regular file`]);
+  assert.deepEqual(check({ [`${dir}/README.md`]: valid.replace('## Findings', '### Findings') }), [`${dir}/README.md has no \`## Findings\` heading`]);
+  // a heading quoted in a code fence is not a heading; one after the fence closes is
+  const fenced = valid.replace('## Findings\n', '````md\n## Findings\n```\n````\n');
+  assert.deepEqual(check({ [`${dir}/README.md`]: fenced }), [`${dir}/README.md has no \`## Findings\` heading`]);
+  assert.deepEqual(check({ [`${dir}/README.md`]: `~~~\nx\n~~~\n   ${valid}` }), []);
+  assert.deepEqual(check({ [`${dir}/README.md`]: valid, 'factory/x.ts': '', [`${dir}-other/a.md`]: '' }), [`factory/x.ts is outside ${dir}/`, `${dir}-other/a.md is outside ${dir}/`]);
+});
+
+const DRAFT = '# Use X\n\nStatus: Proposed\n\n## Context\nc `a.ts:1`\n## Options\n### Option 1: X\npros, cons\n### Option 2: Y\npros, cons\n## Recommendation\nX\n';
+const FINAL = DRAFT.replace('Status: Proposed', 'Status: Accepted').replace('## Recommendation\nX\n', '## Decision\nOption 1: X.\n## Consequences\nc\n');
+
+test('DECISION.options.check: a draft passes with two `### Option N: <name>` headings outside code; fewer or a missing README fail', () => {
+  const dir = 'docs/factory/artifacts/7-d';
+  const check = (readme?: string) => DECISION.options!.check([], (p) => p === `${dir}/README.md` ? readme : undefined, dir);
+  assert.deepEqual(check(DRAFT), []);
+  assert.deepEqual(check(undefined), [`${dir}/README.md is missing or not a regular file`]);
+  assert.deepEqual(check(DRAFT.replace('### Option 2: Y', '### Option two')), [`${dir}/README.md has 1 \`### Option N: <name>\` heading, at least 2 are needed`]);
+  assert.deepEqual(check(DRAFT.replace('### Option 2: Y\n', '```\n### Option 2: Y\n```\n')), [`${dir}/README.md has 1 \`### Option N: <name>\` heading, at least 2 are needed`]);
+});
+
+test('DECISION.checkArtifact: a draft fails on status, Decision and Consequences; the accepted record passes, beside the architecture doc only', () => {
+  const dir = 'docs/factory/artifacts/7-d';
+  const check = (files: Record<string, string>, changed = Object.keys(files)) => DECISION.checkArtifact(changed, (p) => files[p], dir);
+  assert.deepEqual(check({ [`${dir}/README.md`]: DRAFT }), [
+    `${dir}/README.md has no \`Status: Accepted\` line`, `${dir}/README.md has no \`## Decision\` heading`, `${dir}/README.md has no \`## Consequences\` heading`,
+  ]);
+  assert.deepEqual(check({ [`${dir}/README.md`]: FINAL, 'docs/factory/architecture.md': '' }), []);
+  assert.deepEqual(check({ [`${dir}/README.md`]: FINAL.replace('Status: Accepted', '    Status: Accepted'), 'docs/factory/x.md': '' }),
+    [`${dir}/README.md has no \`Status: Accepted\` line`, `docs/factory/x.md is outside ${dir}/`]);
+  assert.deepEqual(check({ [`${dir}/README.md`]: FINAL.replace('## Options\n', '') }), [`${dir}/README.md has no \`## Options\` heading`]);
+});
+
+const D_README = '# UI\n\n### Option 1: Tabs\nx\n### Option 2: List\ny\n## Recommendation\n1\n';
+const D_FINAL = '# UI\n\n## Chosen design\nx\n## Routes and components\nx\n## States\nx\n## Accessibility\nx\n';
+
+test('DESIGN.options.check: two options each with a wireframe pass; one option, a missing wireframe or a README fail', () => {
+  const dir = 'docs/factory/artifacts/7-d';
+  const check = (files: Record<string, string>) => DESIGN.options!.check(Object.keys(files), (p) => files[p], dir);
+  const two = { [`${dir}/README.md`]: D_README, [`${dir}/option-1.svg`]: '<svg/>', [`${dir}/option-2.md`]: '```mermaid\ngraph TD\n```' };
+  assert.deepEqual(check(two), []);
+  assert.deepEqual(check({ ...two, [`${dir}/option-2.md`]: undefined as never, [`${dir}/option-2.html`]: '<p>' }), []);
+  assert.deepEqual(check({ [`${dir}/option-1.svg`]: '<svg/>' }), [`${dir}/README.md is missing or not a regular file`]);
+  assert.deepEqual(check({ ...two, [`${dir}/README.md`]: D_README.replace('### Option 2: List', '### Option two') }),
+    [`${dir}/README.md has 1 distinct \`### Option N: <name>\` heading, at least 2 are needed`, `${dir}/option-2.* has no \`### Option 2\` heading`]);
+  const { [`${dir}/option-2.md`]: _, ...one } = two;
+  assert.deepEqual(check(one), [`${dir}/option-2.svg, option-2.html or option-2.md is missing for \`### Option 2\``]);
+  assert.deepEqual(check({ [`${dir}/README.md`]: D_README.replace('### Option 2: List', ''), [`${dir}/option-1.svg`]: '<svg/>' }),
+    [`${dir}/README.md has 1 distinct \`### Option N: <name>\` heading, at least 2 are needed`]);
+  // two headings sharing a number resolve to one wireframe file: that is one option
+  assert.deepEqual(check({ ...two, [`${dir}/README.md`]: D_README.replace('### Option 2: List', '### Option 1: List'), [`${dir}/option-2.md`]: undefined as never }),
+    [`${dir}/README.md has 1 distinct \`### Option N: <name>\` heading, at least 2 are needed`, `${dir}/README.md repeats an option number`]);
+  assert.deepEqual(check({ ...two, [`${dir}/option-2.svg`]: '<svg/>' }), [`${dir}/option-2 has more than one wireframe file`]);
+  assert.deepEqual(check({ ...two, [`${dir}/option-3.svg`]: '<svg/>' }), [`${dir}/option-3.* has no \`### Option 3\` heading`]);
+});
+
+test('DESIGN.options.gate: the question names the item; the recommendation is the README then the wireframe paths only', () => {
+  const g = DESIGN.options!.gate;
+  assert.equal(g.kind, 'design');
+  assert.equal(g.question(7, 'Settings page'), 'Choose a design for #7 Settings page');
+  assert.equal(g.recommendation('# R\n', ['README.md', 'option-2.svg', 'notes.txt', 'option-1.html'], 'd'), '# R\n\n\n## Wireframes\n\n- d/option-1.html\n- d/option-2.svg');
+});
+
+test('DESIGN.checkArtifact: the final folder needs the four headings and a wireframe, and nothing changes outside it', () => {
+  const dir = 'docs/factory/artifacts/7-d';
+  const check = (files: Record<string, string>, changed = Object.keys(files)) => DESIGN.checkArtifact(changed, (p) => files[p], dir);
+  const ok = { [`${dir}/README.md`]: D_FINAL, [`${dir}/wireframe.svg`]: '<svg/>', [`${dir}/option-1.svg`]: '<svg/>' };
+  assert.deepEqual(check(ok), []);
+  assert.deepEqual(check({ ...ok, [`${dir}/wireframe.svg`]: undefined as never, [`${dir}/wireframe.md`]: 'm' }), []);
+  assert.deepEqual(check({ [`${dir}/README.md`]: D_FINAL, [`${dir}/option-1.svg`]: '<svg/>' }), [`${dir}/wireframe.svg, wireframe.html or wireframe.md is missing or not a regular file`]);
+  assert.deepEqual(check({ ...ok, [`${dir}/README.md`]: D_FINAL.replace('## States\nx\n', '') }), [`${dir}/README.md has no \`## States\` heading`]);
+  assert.deepEqual(check(ok, [...Object.keys(ok), 'src/a.ts']), [`src/a.ts is outside ${dir}/`]);
 });
 
 test('slug: punctuation collapses, unicode is dropped, at most 40 chars with no trailing dash', () => {

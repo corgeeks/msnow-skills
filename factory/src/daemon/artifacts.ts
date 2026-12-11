@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
 import type { Store } from './store.ts';
-import type { WorkItem } from '../shared/types.ts';
+import type { ItemOutputs, WorkItem } from '../shared/types.ts';
 
 // D-112: review material an agent stages in `runs/<run_id>/` is copied into a content-addressed blob store when a gate opens.
 
@@ -156,3 +156,135 @@ export function siblingOutputs(store: Store, cwd: string, item: WorkItem): strin
     return `- #${s.id} ${oneLine(s.title)} (template ${s.template}) — PR ${pr}` + (dir ? `\n  outputs: ${literal(`${dir}/`)} — ${listArtifactFiles(cwd, dir).map(literal).join(', ')}` : '');
   }).join('\n');
 }
+
+const MAX_README = 256 << 10;
+
+/** Item `id`'s committed folder under `mainDir` with its files and README.md (regular file only, first 256 KiB), or null when it has no folder or a path component of it is a symlink (D-126). */
+export function itemOutputs(mainDir: string, id: number): ItemOutputs | null {
+  const dir = findArtifactDir(mainDir, id);
+  if (!dir) return null;
+  const parts = dir.split('/');
+  if (symlinked(...parts.map((_, i) => join(mainDir, ...parts.slice(0, i + 1))))) return null; // never list or read outside the worktree
+  let readme: string | null = null;
+  try {
+    const fd = openSync(join(mainDir, dir, 'README.md'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); // O_NONBLOCK: a FIFO must not block the daemon
+    try {
+      if (fstatSync(fd).isFile()) {
+        const buf = Buffer.alloc(MAX_README);
+        readme = buf.toString('utf8', 0, readSync(fd, buf, 0, MAX_README, 0));
+      }
+    } finally { closeSync(fd); }
+  } catch { /* no README, a symlink or a FIFO: none */ }
+  return { dir, files: listArtifactFiles(mainDir, dir), readme };
+}
+
+// D-121: an artifact template is the `change` loop whose deliverable is the committed folder `artifactDir(item)`, not code.
+export interface ArtifactProfile {
+  /** `prompts/templates/<brief>.md`: the executor's `## Output` section, rendered with `artifact_dir`. */
+  brief: string;
+  /** The reviewer's `## Focus` section, rendered with `artifact_dir`. */
+  reviewFocus: string;
+  /** Pure: why the branch fails the check, [] if it passes. `changedFiles` are repo-relative; `readFile` returns undefined for a file that is missing or not a regular file. */
+  checkArtifact(changedFiles: string[], readFile: (path: string) => string | undefined, dir: string): string[];
+  /**
+   * D-122: an options phase ahead of the loop (options draft → decision gate): the session's brief, the check its committed draft must pass,
+   * and the gate: its `kind`, its question, and its recommendation from the draft README and the names of the files beside it.
+   */
+  options?: {
+    brief: string; check: ArtifactProfile['checkArtifact'];
+    gate: { kind: string; question(id: number, title: string): string; recommendation(readme: string, files: string[], dir: string): string };
+  };
+}
+
+/** The lines of a Markdown document outside fenced code blocks and indented code (up to 3 spaces of indent), trimmed. */
+function blockLines(md: string): Set<string> {
+  const out = new Set<string>();
+  let fence: string | undefined; // the opening run of ` or ~ while inside a fence
+  for (const line of md.split('\n')) {
+    const f = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.trimEnd());
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = undefined;
+    } else if (f && !(f[1][0] === '`' && f[2].includes('`'))) fence = f[1];
+    else if (/^ {0,3}\S/.test(line)) out.add(line.trim());
+  }
+  return out;
+}
+
+const readmeOf = (readFile: (path: string) => string | undefined, dir: string) => {
+  const readme = readFile(`${dir}/README.md`);
+  return readme === undefined ? undefined : blockLines(readme);
+};
+const MISSING = (dir: string) => `${dir}/README.md is missing or not a regular file`;
+
+/** A check that `dir/README.md` is a regular file with every line of `lines` (headings, a status line) outside code, and that no changed file is outside `dir/` except the `also` paths. */
+const folderCheck = (lines: string[], also: string[] = []): ArtifactProfile['checkArtifact'] => (changedFiles, readFile, dir) => {
+  const found = readmeOf(readFile, dir);
+  return [
+    ...(!found ? [MISSING(dir)] : lines.filter((h) => !found.has(h)).map((h) => `${dir}/README.md has no \`${h}\` ${h.startsWith('#') ? 'heading' : 'line'}`)),
+    ...changedFiles.filter((f) => !f.startsWith(`${dir}/`) && !also.includes(f)).map((f) => `${f} is outside ${dir}/`),
+  ];
+};
+
+export const RESEARCH: ArtifactProfile = {
+  brief: 'research',
+  reviewFocus: 'This is a research item. Its deliverable is the document `{{artifact_dir}}/README.md`, with any supporting files beside it, not code: do not review code. Read it against its sources: open the `path:line`s and URLs; read a cited command before running it, rerun it only if it is a safe read-only check, and otherwise say you could not verify it. Tell the human about claims that cite no source or a source that does not say what is claimed, citations you could not verify, findings the question needs but the document lacks, confidence stated higher than the evidence supports, a recommendation that does not follow from the findings, and changes outside `{{artifact_dir}}/` or beyond the question.',
+  checkArtifact: folderCheck(['## Question', '## Findings', '## Options and implications', '## Confidence and unknowns', '## Recommendation']),
+};
+
+/** D-122: the decision log a decision ADR may add its entry to. */
+const ARCHITECTURE = 'docs/factory/architecture.md';
+const OPTION = /^### Option \d+: \S/;
+
+export const DECISION: ArtifactProfile = {
+  brief: 'decision',
+  reviewFocus: 'This is a decision item. Its deliverable is the architecture decision record `{{artifact_dir}}/README.md` and, if present, its entry in `docs/factory/architecture.md`, not code: do not review code. The human decided at the decision gate on the draft committed in `{{draft_sha}}` (`git show {{draft_sha}}:{{artifact_dir}}/README.md`). Their choice is their note from the decision gate under the human\'s notes; with no such note, the draft\'s Recommendation stands. Tell the human if `## Decision` records anything other than that choice, if a rejected option was dropped, if `## Consequences` does not follow from the decision or leaves out its costs, if a claim in Context or Options cites no source or a source that does not say what is claimed, if the architecture entry does not match the record or does not link it, and about changes outside `{{artifact_dir}}/` and `docs/factory/architecture.md`.',
+  checkArtifact: folderCheck(['Status: Accepted', '## Context', '## Options', '## Decision', '## Consequences'], [ARCHITECTURE]),
+  options: {
+    brief: 'decision-options',
+    gate: { kind: 'decision', question: (id, title) => `Decide #${id} ${title}: which option?`, recommendation: (readme) => readme },
+    check: (_changed, readFile, dir) => {
+      const found = readmeOf(readFile, dir);
+      if (!found) return [MISSING(dir)];
+      const n = [...found].filter((l) => OPTION.test(l)).length;
+      return n >= 2 ? [] : [`${dir}/README.md has ${n} \`### Option N: <name>\` heading${n === 1 ? '' : 's'}, at least 2 are needed`];
+    },
+  },
+};
+
+/** D-123: `design`. A wireframe is an SVG, a static HTML page or a mermaid Markdown file; options are `option-<n>`, the final one is `wireframe`. */
+const WIREFRAME = /^option-(\d+)\.(?:svg|html|md)$/;
+const EXTS = ['svg', 'html', 'md'];
+
+export const DESIGN: ArtifactProfile = {
+  brief: 'design',
+  reviewFocus: 'This is a design item. Its deliverable is the folder `{{artifact_dir}}/`: `README.md`, a `wireframe.svg`, `wireframe.html` or `wireframe.md` (a mermaid diagram), and the option wireframes, not code: do not review code. The human chose at the design gate among the options in the draft committed in `{{draft_sha}}` (`git show {{draft_sha}}:{{artifact_dir}}/README.md`). Their choice is their note from the design gate under the human\'s notes; with no such note, the draft\'s recommendation stands. Open the wireframes. Tell the human if `## Chosen design` is not that choice or the wireframe does not show it, if the routes and components do not match the wireframe or the repository\'s existing UI conventions, if `## States` leaves out empty, loading or error, if `## Accessibility` is generic and names no concrete keyboard, focus, label or contrast decision, if an option file was dropped, if an HTML wireframe has a script, an event handler attribute or any external request (a `src`, `href`, `@import` or `url()` to another origin), and for changes outside `{{artifact_dir}}/`.',
+  checkArtifact: (changed, readFile, dir) => [
+    ...folderCheck(['## Chosen design', '## Routes and components', '## States', '## Accessibility'])(changed, readFile, dir),
+    ...(EXTS.some((x) => readFile(`${dir}/wireframe.${x}`) !== undefined) ? [] : [`${dir}/wireframe.svg, wireframe.html or wireframe.md is missing or not a regular file`]),
+  ],
+  options: {
+    brief: 'design-options',
+    check: (changed, readFile, dir) => {
+      const found = readmeOf(readFile, dir);
+      if (!found) return [MISSING(dir)];
+      const heads = [...found].flatMap((l) => /^### Option (\d+): \S/.exec(l)?.[1] ?? []);
+      const files = new Map<string, number>(); // option number → regular-file wireframes
+      for (const f of changed) {
+        const n = f.startsWith(`${dir}/`) && WIREFRAME.exec(f.slice(dir.length + 1))?.[1];
+        if (n && readFile(f) !== undefined) files.set(n, (files.get(n) ?? 0) + 1);
+      }
+      const nums = new Set(heads);
+      return [
+        ...(nums.size >= 2 ? [] : [`${dir}/README.md has ${nums.size} distinct \`### Option N: <name>\` heading${nums.size === 1 ? '' : 's'}, at least 2 are needed`]),
+        ...(nums.size === heads.length ? [] : [`${dir}/README.md repeats an option number`]),
+        ...[...nums].filter((n) => !files.has(n)).map((n) => `${dir}/option-${n}.svg, option-${n}.html or option-${n}.md is missing for \`### Option ${n}\``),
+        ...[...files].filter(([n, c]) => c > 1 && nums.has(n)).map(([n]) => `${dir}/option-${n} has more than one wireframe file`),
+        ...[...files.keys()].filter((n) => !nums.has(n)).map((n) => `${dir}/option-${n}.* has no \`### Option ${n}\` heading`),
+      ];
+    },
+    gate: {
+      kind: 'design', question: (id, title) => `Choose a design for #${id} ${title}`,
+      recommendation: (readme, files, dir) => `${readme}\n\n## Wireframes\n\n${files.filter((f) => WIREFRAME.test(f)).sort().map((f) => `- ${dir}/${f}`).join('\n')}`,
+    },
+  },
+};

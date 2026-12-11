@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
@@ -33,7 +33,7 @@ test('nextExternalStep: human gate, collect, pr, merge gate', () => {
   assert.deepEqual(step([hg]), { kind: 'open_human_gate', iteration: 1, row: hg }); // crashed between the row and its gate
   assert.deepEqual(step([hg], [gate('human_gate', 'human')]), { kind: 'wait' });
   assert.deepEqual(step([hg], [gate('human_gate', 'human', 'approve')]), { kind: 'collect', iteration: 1 });
-  assert.deepEqual(step([hg], [gate('human_gate', 'human', 'reject')]), { kind: 'reject', iteration: 1 });
+  assert.deepEqual(step([hg], [gate('human_gate', 'human', 'reject')]), { kind: 'reject' });
   const done = nr('human_gate', 1, 'completed');
   const g1 = gate('human_gate', 'human', 'approve');
   assert.deepEqual(step([done, nr('collect', 1, 'failed', JSON.stringify({ exit: 1, tail: 'x' }))], [g1]), { kind: 'open_human_gate', iteration: 2 });
@@ -71,9 +71,10 @@ function setup(t: TestContext) {
   store.transitionRun(run.id, 'pending', 'running');
   const calls: unknown[][] = [];
   const rec = (name: string, ret?: () => unknown) => async (...a: unknown[]) => { calls.push([name, ...a]); return ret?.(); };
+  let prState = 'OPEN';
   const forge = {
     pushBranch: rec('pushBranch'), openPr: rec('openPr', () => ({ number: 7, url: 'https://example.test/pull/7' })), commentPr: rec('commentPr'),
-    prState: async () => ({ state: 'OPEN' }), closePr: rec('closePr'), mergePr: rec('mergePr'), syncMain: rec('syncMain'), deleteRemoteBranch: rec('deleteRemoteBranch'),
+    prState: async () => ({ state: prState }), closePr: rec('closePr', () => { prState = 'CLOSED'; }), mergePr: rec('mergePr'), syncMain: rec('syncMain'), deleteRemoteBranch: rec('deleteRemoteBranch'),
   } as unknown as Forge;
   const ctx: ChangeContext = {
     runId: run.id, stopped: () => false, store, bus, config: { ...structuredClone(DEFAULT_CONFIG), defaultTestCmd: 'true' },
@@ -86,11 +87,11 @@ function setup(t: TestContext) {
     ...repos, store, item, wt, calls, ctx, dir, runId: run.id,
     put: (path: string) => { mkdirSync(join(wt.path, path, '..'), { recursive: true }); writeFileSync(join(wt.path, path), 'x'); },
     open: () => store.listGates({ run_id: run.id, open: true })[0],
-    decide: (d: 'approve' | 'reject', note?: string) => store.decideGate(store.listGates({ run_id: run.id, open: true })[0].id, d, note),
+    decide: (d: 'approve' | 'reject' | 'changes', note?: string) => store.decideGate(store.listGates({ run_id: run.id, open: true })[0].id, d, note),
   };
 }
 
-test('external run: files put in the worktree, approve → commit, PR, merge gate; nothing attached → a second gate naming the reason', async (t) => {
+test('external run: nothing attached, then a stray file, are refused without a commit; the accepted commit has the folder only', async (t) => {
   const f = setup(t);
   await runExternal(f.ctx);
   const g1 = f.open();
@@ -100,6 +101,7 @@ test('external run: files put in the worktree, approve → commit, PR, merge gat
   assert.equal(f.store.getItem(f.item.id).status, 'blocked');
   assert.equal(f.store.getRun(f.runId).status, 'paused');
   assert.equal(f.store.listNodeRuns(f.runId)[0].status, 'running');
+  const main = git(f.wt.path, ['rev-parse', 'HEAD']);
 
   f.decide('approve'); // nothing attached
   await runExternal(f.ctx);
@@ -110,12 +112,14 @@ test('external run: files put in the worktree, approve → commit, PR, merge gat
   assert.equal(f.calls.length, 0);
 
   f.put(`${f.dir}/home.html`);
-  f.put('stray.txt'); // outside the folder
+  f.put(' stray.txt'); // outside the folder, leading space: must not be trimmed into looking like something else
   f.decide('approve');
   await runExternal(f.ctx);
-  assert.match(f.open().question, /changes outside docs\/factory\/artifacts\/\d+-mockups\/: stray\.txt/);
-  // the refused attempt's commit holds stray.txt; deleting it nets out against main
-  rmSync(join(f.wt.path, 'stray.txt'));
+  assert.equal(f.open().question.split('\n\n')[1], `The previous attempt was refused: changes outside ${f.dir}/: " stray.txt"`);
+  assert.equal(git(f.wt.path, ['rev-parse', 'HEAD']), main); // the refused attempt committed nothing
+  assert.ok(existsSync(join(f.wt.path, f.dir, 'home.html'))); // and kept the files for correction
+
+  rmSync(join(f.wt.path, ' stray.txt'));
   f.decide('approve');
   await runExternal(f.ctx);
 
@@ -126,10 +130,68 @@ test('external run: files put in the worktree, approve → commit, PR, merge gat
   assert.equal(pr.title, `#${f.item.id} mockups`);
   assert.equal(pr.body, `make mockups\n\n## Files\n\n- ${f.dir}/home.html\n\nHuman-performed step; no model review`);
   assert.match(g.recommendation!, /Human-performed step; no model review/);
-  assert.equal(git(f.wt.path, ['log', '-1', '--format=%s']), `factory: #${f.item.id} mockups`);
-  assert.equal(f.store.getRun(f.runId).head_sha, worktrees.headSha(f.wt.path));
+  const head = f.store.getRun(f.runId).head_sha!;
+  assert.equal(head, worktrees.headSha(f.wt.path));
+  assert.equal(git(f.wt.path, ['rev-list', '--count', `${main}..${head}`]), '1'); // the history the push sends
+  assert.equal(git(f.wt.path, ['log', '--format=%s', `${main}..${head}`]), `factory: #${f.item.id} mockups`);
+  assert.equal(git(f.wt.path, ['log', '--format=', '--name-only', `${main}..${head}`]), `${f.dir}/home.html`);
   assert.deepEqual(f.store.listNodeRuns(f.runId).map((n) => `${n.node}:${n.iteration}:${n.status}`),
     ['human_gate:1:completed', 'collect:1:failed', 'human_gate:2:completed', 'collect:2:failed', 'human_gate:3:completed', 'collect:3:completed', 'pr:3:completed', 'merge_gate:3:running']);
+});
+
+test('external run: a symlink, a deletion or only an ignored file is not a delivered file', async (t) => {
+  const f = setup(t);
+  await runExternal(f.ctx);
+  const reason = async () => {
+    f.decide('approve');
+    await runExternal(f.ctx);
+    return f.open().question.split('The previous attempt was refused: ')[1];
+  };
+  mkdirSync(join(f.wt.path, f.dir), { recursive: true });
+  symlinkSync('/etc/hostname', join(f.wt.path, f.dir, 'link.png'));
+  assert.equal(await reason(), `no files in ${f.dir}/\n"${f.dir}/link.png" is not a regular file`);
+  rmSync(join(f.wt.path, f.dir, 'link.png'));
+  writeFileSync(join(f.wt.path, '.gitignore'), 'ignored.png\n'); // outside the folder too
+  f.put(`${f.dir}/ignored.png`);
+  assert.match(await reason(), /^no files in .*\nchanges outside/);
+  assert.equal(f.calls.length, 0);
+});
+
+test('external run: renaming the item while the gate is open does not move the folder it asked for', async (t) => {
+  const f = setup(t);
+  await runExternal(f.ctx);
+  f.store.updateItem(f.item.id, { title: 'renamed' });
+  f.put(`${f.dir}/home.html`);
+  f.decide('approve');
+  await runExternal(f.ctx);
+  assert.equal(f.open().kind, 'merge');
+  assert.match((f.calls.find((c) => c[0] === 'openPr')![1] as { body: string }).body, new RegExp(`- ${f.dir}/home.html`));
+  assert.equal(git(f.wt.path, ['log', '-1', '--format=%s']), `factory: #${f.item.id} renamed`);
+});
+
+test('external run: Request changes opens another human gate on the same PR; rejecting it closes the PR and readies the item', async (t) => {
+  const f = setup(t);
+  await runExternal(f.ctx);
+  f.put(`${f.dir}/home.html`);
+  f.decide('approve');
+  await runExternal(f.ctx);
+  assert.equal(f.open().kind, 'merge');
+
+  f.decide('changes', 'make it blue');
+  await runExternal(f.ctx);
+  const g = f.open();
+  assert.equal(g.kind, 'human');
+  assert.equal(g.question, `Human step for #${f.item.id} mockups: put the results in ${f.wt.path}/${f.dir}/, then approve\n\nChanges requested at the merge gate: make it blue`);
+  assert.equal(f.store.getItem(f.item.id).status, 'blocked');
+
+  f.decide('reject', 'not worth it');
+  await runExternal(f.ctx);
+  assert.deepEqual(f.calls.filter((c) => c[0] === 'closePr'), [['closePr', 7, 'not worth it']]);
+  assert.deepEqual(f.calls.filter((c) => c[0] === 'deleteRemoteBranch').length, 1);
+  assert.equal(f.store.getRun(f.runId).status, 'cancelled');
+  assert.equal(f.store.getItem(f.item.id).status, 'ready');
+  assert.ok(f.store.getRetro(f.runId));
+  assert.equal(existsSync(f.wt.path), false);
 });
 
 test('external run: reject cancels the run, readies the item, writes the retro and removes the worktree', async (t) => {

@@ -8,17 +8,27 @@ export interface TemplateGraph {
 
 const ids = (...n: string[]) => n.map((id) => ({ id, label: id }));
 
-// Mirrors docs/factory/architecture.md sections 5 (change), 5a (plan), 5b (learn) and 5c (external); update together. Unknown templates have no graph.
+// D-162: `review` is one second opinion that the builder answers once; it does not loop.
+const CHANGE: TemplateGraph = {
+  nodes: ids('build', 'test', 'review', 'pr', 'merge_gate', 'merge', 'retro'),
+  edges: [
+    { from: 'build', to: 'test' }, { from: 'test', to: 'review' }, { from: 'review', to: 'pr' },
+    { from: 'pr', to: 'merge_gate' }, { from: 'merge_gate', to: 'merge' }, { from: 'merge', to: 'retro' },
+    { from: 'test', to: 'build', back: true }, { from: 'review', to: 'build', back: true },
+  ],
+};
+
+const OPTIONS_FIRST: TemplateGraph = {
+  nodes: [...ids('options', 'decision_gate'), ...CHANGE.nodes],
+  edges: [{ from: 'options', to: 'decision_gate' }, { from: 'decision_gate', to: 'build' }, ...CHANGE.edges],
+};
+
+// Mirrors docs/factory/architecture.md sections 5 (change), 5a (plan), 5b (learn), 5c (research: the change loop, D-121), 5d (decision: options, decision gate, then the change loop, D-122) 5e (design: the same prefix, D-123) and 5f (external, D-124); update together. Unknown templates have no graph.
 export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
-  // D-162: `review` is one second opinion that the builder answers once; it does not loop.
-  change: {
-    nodes: ids('build', 'test', 'review', 'pr', 'merge_gate', 'merge', 'retro'),
-    edges: [
-      { from: 'build', to: 'test' }, { from: 'test', to: 'review' }, { from: 'review', to: 'pr' },
-      { from: 'pr', to: 'merge_gate' }, { from: 'merge_gate', to: 'merge' }, { from: 'merge', to: 'retro' },
-      { from: 'test', to: 'build', back: true }, { from: 'review', to: 'build', back: true },
-    ],
-  },
+  change: CHANGE,
+  research: CHANGE,
+  decision: OPTIONS_FIRST,
+  design: OPTIONS_FIRST,
   plan: {
     nodes: ids('plan', 'plan_gate', 'retro'),
     edges: [{ from: 'plan', to: 'plan_gate' }, { from: 'plan_gate', to: 'retro' }],

@@ -13,6 +13,7 @@ import { cutDiff, INTERRUPTED, nextStep, RESTART_HINT, REVERTED, runChange, type
 import { actionLabel, costGateSpend, PROFILE_CLOSE, PROFILE_OPEN, type StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { testText } from './retro.ts';
+import { artifactDir, DECISION, DESIGN, RESEARCH } from './artifacts.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
 import type { Forge } from './forge.ts';
 import { isCostGate, type Activity, type Gate, type NodeRun, type Run } from '../shared/types.ts';
@@ -155,6 +156,56 @@ test('nextStep (D-162): one second opinion, one answer, then the PR; no review b
   const rows = [...ok(1), opinion('changes'), nr('build', 2, 'completed'), nr('test', 2, 'failed', 'exit 1')];
   assert.deepEqual(step(rows, [], free), { kind: 'build', iteration: 3 });
   assert.deepEqual(step([...rows, ...ok(3)], [], free), { kind: 'pr', iteration: 3 });
+});
+
+test('nextStep (D-121): a research run is the change loop; its test row is the artifact check', () => {
+  const check = (exit: number, tail: string) => JSON.stringify({ exit, head_sha: 'a', tail });
+  assert.deepEqual(step([nr('build', 1, 'completed')]), { kind: 'test', iteration: 1 });
+  assert.deepEqual(step([nr('build', 1, 'completed'), nr('test', 1, 'failed', check(1, 'd/README.md is missing'))]), { kind: 'build', iteration: 2 });
+  assert.deepEqual(step([nr('build', 1, 'completed'), nr('test', 1, 'completed', check(0, 'artifact check of d/ passed'))]), { kind: 'review', iteration: 1 });
+});
+
+test('nextStep (D-122): a decision run drafts options and waits on the decision gate; Decide continues at build 1, Cancel item rejects', () => {
+  const d = (nodeRuns: NodeRun[], gates: Gate[] = [], o: Partial<StepInput> = {}) =>
+    nextStep({ run: baseRun, nodeRuns, gates, retro: false, config, itemCost: 0, tier: null, approvedSpend: 0, ...o }, DECISION);
+  const opts = nr('options', 1, 'completed', JSON.stringify({ head_sha: 'a' }));
+  const dg = nr('decision_gate', 1, 'running');
+  const decided = (decision: Gate['decision']) => [gate('decision_gate', 'decision', decision, decision && 'Option 2')];
+  assert.deepEqual(d([]), { kind: 'options' });
+  assert.deepEqual(d([opts]), { kind: 'open_decision_gate' });
+  assert.deepEqual(d([opts, dg]), { kind: 'open_decision_gate', row: dg }); // revived, gate not yet opened
+  assert.deepEqual(d([opts, dg], decided(null)), { kind: 'wait' });
+  assert.deepEqual(d([opts, dg], decided('approve')), { kind: 'build', iteration: 1 });
+  assert.deepEqual(d([opts, dg, ...ok(1)], decided('approve')), { kind: 'review', iteration: 1 });
+  assert.deepEqual(d([opts, dg], decided('reject')), { kind: 'reject' });
+  const io = nr('options', 1, 'failed', INTERRUPTED);
+  assert.deepEqual(d([io]), { kind: 'options', row: io });
+  const idg = nr('decision_gate', 1, 'failed', INTERRUPTED);
+  assert.deepEqual(d([opts, idg]), { kind: 'revive', row: idg });
+  const cap = config.caps.itemCostUsd.standard;
+  assert.deepEqual(d([], [], { itemCost: cap }), { kind: 'open_cost_gate', node: 'options', spent: cap, cap });
+  assert.deepEqual(d([io], [], { itemCost: cap + 1 }), { kind: 'open_cost_gate', node: 'options', spent: cap + 1, cap });
+  const costGate = (decision: Gate['decision']) => ({ ...gate('options', 'failure', decision), question: `Item #1 has spent $${cap} (cap $${cap}).` });
+  assert.deepEqual(d([io], [costGate(null)], { itemCost: cap + 1 }), { kind: 'wait' }); // recovery at the cap: the open cost gate holds the interrupted row
+  assert.equal(d([], [], { itemCost: cap - 0.01 }).kind, 'options');
+  assert.deepEqual(d([], [costGate(null)], { itemCost: cap }), { kind: 'wait' });
+  assert.deepEqual(d([], [costGate('approve')], { itemCost: cap, approvedSpend: cap }), { kind: 'options' });
+  assert.deepEqual(d([], [costGate('reject')], { itemCost: cap }), { kind: 'stop' });
+  assert.deepEqual(d([opts, dg], decided('reject'), { run: { ...baseRun, status: 'cancelled' }, retro: true }), { kind: 'done' });
+  assert.deepEqual(step([]), { kind: 'build', iteration: 1 }); // the same rows without the profile are a change run
+});
+
+test('nextStep (D-123): a design run is the options-first loop; options complete a design gate, Choose continues at build 1, Cancel item rejects', () => {
+  const d = (nodeRuns: NodeRun[], gates: Gate[] = []) =>
+    nextStep({ run: baseRun, nodeRuns, gates, retro: false, config, itemCost: 0, tier: null, approvedSpend: 0 }, DESIGN);
+  const opts = nr('options', 1, 'completed', JSON.stringify({ head_sha: 'a' }));
+  const dg = nr('decision_gate', 1, 'running');
+  const decided = (decision: Gate['decision']) => [gate('decision_gate', 'design', decision, decision && 'Option 2')];
+  assert.deepEqual(d([]), { kind: 'options' });
+  assert.deepEqual(d([opts]), { kind: 'open_decision_gate' });
+  assert.deepEqual(d([opts, dg], decided(null)), { kind: 'wait' });
+  assert.deepEqual(d([opts, dg], decided('approve')), { kind: 'build', iteration: 1 });
+  assert.deepEqual(d([opts, dg], decided('reject')), { kind: 'reject' });
 });
 
 test('nextStep (D-119): Request changes on a merge gate starts a new round on the same PR; earlier pr and merge_gate rows are history', () => {
@@ -485,6 +536,149 @@ test('test failure feeds the next build; approved failure gate retries with the 
   assert.deepEqual(f.calls.find((c) => c[0] === 'deleteRemoteBranch'), ['deleteRemoteBranch', f.wt.branch]);
   assert.equal(f.row('merge_gate', 4)!.status, 'failed');
   cancelled(f);
+});
+
+test('research (D-121): the artifact check replaces the default test; its reasons feed the next build; the brief and the review focus reach the prompts', async (t) => {
+  const f = setup(t, {
+    script: ({ role, n }) => role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`]
+      : ['FAKE_OMP_SCENARIO=edit', n === 1 ? `mkdir -p ${dir} && printf '## Question\\n' > ${dir}/README.md && echo x > stray.txt`
+        : `git rm -q stray.txt && printf '## Question\\n## Findings\\n## Options and implications\\n## Confidence and unknowns\\n## Recommendation\\n' > ${dir}/README.md`].map((v, k) => k ? `FAKE_OMP_EDIT=${v}` : v),
+  });
+  const dir = artifactDir(f.item);
+  config.defaultTestCmd = 'exit 7'; // never run for research
+  t.after(() => { config.defaultTestCmd = 'true'; });
+  await runChange(f.ctx, RESEARCH);
+  const t1 = JSON.parse(f.row('test', 1)!.output!);
+  assert.equal(t1.exit, 1);
+  assert.match(t1.head_sha, /^[0-9a-f]{40}$/);
+  assert.equal(t1.tail, [`${dir}/README.md has no \`## Findings\` heading`, `${dir}/README.md has no \`## Options and implications\` heading`,
+    `${dir}/README.md has no \`## Confidence and unknowns\` heading`, `${dir}/README.md has no \`## Recommendation\` heading`, `stray.txt is outside ${dir}/`].join('\n'));
+  const build = (n: number) => f.prompts.find((p) => p.role === 'build' && p.n === n)!.prompt;
+  assert.match(build(1), new RegExp(`\\n## Output\\n\\nThis item's deliverable is a research document[^\\n]*\`${dir}/README\\.md\``));
+  assert.ok(build(2).includes(`## The last attempt did not pass\n\n\`\`\`\nexit 1\n${t1.tail}\n\`\`\``));
+  assert.deepEqual(JSON.parse(f.row('test', 2)!.output!).tail, `artifact check of ${dir}/ passed`);
+  const review = f.prompts.find((p) => p.role === 'review')!.prompt;
+  assert.match(review, new RegExp(`\\n## Focus\\n\\nThis is a research item\\. Its deliverable is the document \`${dir}/README\\.md\``));
+  assert.ok(review.includes(`## Test output (\`artifact check of ${dir}/\`)`));
+  const pr = f.calls.find((c) => c[0] === 'openPr')![1] as { body: string };
+  assert.ok(pr.body.includes(`\`artifact check of ${dir}/\`: exit 0`));
+});
+
+test('research (D-121): the check reads committed regular files at the tested head, and paths untrimmed', async (t) => {
+  const headings = `printf '## Question\\n## Findings\\n## Options and implications\\n## Confidence and unknowns\\n## Recommendation\\n'`;
+  // README.md is a committed symlink to a valid file, and " <dir>/x.md" (leading space) is outside the folder.
+  const f = setup(t, { script: () => ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p ${dir} " ${dir}" && ${headings} > ${dir}/real.md && ln -sf real.md ${dir}/README.md && echo x > " ${dir}/x.md"`] });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, RESEARCH);
+  assert.equal(JSON.parse(f.row('test', 1)!.output!).tail, `${dir}/README.md is missing or not a regular file\n ${dir}/x.md is outside ${dir}/`);
+});
+
+const ADR = '# Use X\n\nStatus: Proposed\n\n## Context\nc\n## Options\n### Option 1: X\np\n### Option 2: Y\np\n## Recommendation\nX\n';
+const ACCEPTED = ADR.replace('Proposed', 'Accepted').replace('## Recommendation\nX\n', '## Decision\nOption 2: Y\n## Consequences\nc\n');
+const writeReadme = (dir: string, text: string) => `FAKE_OMP_EDIT=mkdir -p ${dir} && printf '${text.replaceAll('\n', '\\n')}' > ${dir}/README.md`;
+
+test('decision (D-122): the options session commits a draft, the gate shows it; Cancel item cancels the run, returns the item to ready and removes the worktree', async (t) => {
+  const f = setup(t, { script: () => ['FAKE_OMP_SCENARIO=edit', writeReadme(dir, ADR)] });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, DECISION);
+  const o = f.row('options', 1)!;
+  assert.equal(o.status, 'completed');
+  assert.equal(JSON.parse(o.output!).head_sha, git(f.wt.path, ['rev-parse', 'HEAD']));
+  assert.equal(git(f.wt.path, ['show', `HEAD:${dir}/README.md`], { raw: true }), ADR);
+  assert.match(f.prompts[0].prompt, /\n## Output\n\nThis session drafts the options of an architecture decision record/);
+  const [g] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.deepEqual([g.kind, g.node, g.question, g.recommendation], ['decision', 'decision_gate', `Decide #${f.item.id} thing: which option?`, ADR]);
+  assert.deepEqual([f.store.getItem(f.item.id).status, f.store.getRun(f.runId).status, f.row('decision_gate', 1)!.status], ['blocked', 'paused', 'running']);
+  f.decide('reject', 'not now');
+  await runChange(f.ctx, DECISION);
+  assert.deepEqual([f.store.getItem(f.item.id).status, f.store.getRun(f.runId).status, f.row('decision_gate', 1)!.status], ['ready', 'cancelled', 'failed']);
+  assert.ok(f.store.getRetro(f.runId));
+  assert.equal(existsSync(f.wt.path), false);
+  assert.throws(() => git(f.root, ['rev-parse', '--verify', `refs/heads/${f.wt.branch}`]));
+  assert.deepEqual(f.calls, []); // nothing pushed, no PR
+});
+
+test('decision (D-122): Decide runs the build with the note and the decision brief; the test checks the accepted record', async (t) => {
+  const f = setup(t, {
+    script: ({ role, n }) => role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`] : ['FAKE_OMP_SCENARIO=edit', writeReadme(dir, n === 1 ? ADR : ACCEPTED)],
+  });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, DECISION);
+  f.decide('approve', 'Option 2: Y');
+  await runChange(f.ctx, DECISION);
+  assert.equal(f.row('decision_gate', 1)!.status, 'completed');
+  const build = f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt;
+  assert.ok(build.includes('\n- (decision gate, Decide) Option 2: Y\n'));
+  assert.match(build, /\n## Output\n\nThis item's deliverable is an architecture decision record/);
+  assert.equal(JSON.parse(f.row('test', 1)!.output!).tail, `artifact check of ${dir}/ passed`);
+  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].kind, 'merge');
+});
+
+test('decision (D-122): a rename while the gate is open keeps the folder; a note-free Decide points build, rework and review at the draft commit', async (t) => {
+  const f = setup(t, {
+    script: ({ role, n }) => role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`]
+      : ['FAKE_OMP_SCENARIO=edit', writeReadme(dir, n === 1 ? ADR : n === 2 ? ACCEPTED.replace('## Consequences\n', '') : ACCEPTED)],
+  });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, DECISION);
+  const draft = JSON.parse(f.row('options', 1)!.output!);
+  assert.deepEqual(draft.dir, dir);
+  f.store.updateItem(f.item.id, { title: 'renamed' });
+  assert.notEqual(artifactDir(f.store.getItem(f.item.id)), dir);
+  f.decide('approve');
+  await runChange(f.ctx, DECISION);
+  assert.equal(JSON.parse(f.row('test', 1)!.output!).tail, `${dir}/README.md has no \`## Consequences\` heading`);
+  assert.equal(JSON.parse(f.row('test', 2)!.output!).tail, `artifact check of ${dir}/ passed`);
+  const show = `git show ${draft.head_sha}:${dir}/README.md`;
+  for (const p of f.prompts.slice(1)) assert.ok(p.prompt.includes(show), `${p.role} ${p.n}`); // builds 1 and 2, and the review
+  assert.deepEqual(f.prompts.slice(1).map((p) => p.role), ['build', 'build', 'review']);
+  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].kind, 'merge');
+});
+
+test('decision (D-122): a draft with one option fails the run and hands the item back as ready', async (t) => {
+  const f = setup(t, { script: () => ['FAKE_OMP_SCENARIO=edit', writeReadme(dir, '### Option 1: X\n')] });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, DECISION);
+  assert.deepEqual([f.store.getItem(f.item.id).status, f.store.getRun(f.runId).status], ['ready', 'failed']);
+  assert.match(f.row('options', 1)!.output!, /options check failed: .*has 1 `### Option N: <name>` heading/);
+  assert.equal(f.store.listGates({ run_id: f.runId }).length, 0);
+});
+
+const WIRE = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+const wireframes = (dir: string, readme: string, ...names: string[]) =>
+  `FAKE_OMP_EDIT=mkdir -p ${dir} && printf '${readme.replaceAll('\n', '\\n')}' > ${dir}/README.md${names.map((n) => ` && echo '${WIRE}' > ${dir}/${n}`).join('')}`;
+
+test('design (D-123): the options session commits wireframes, the design gate lists them; Choose builds the final design and the test passes it', async (t) => {
+  const readme = '# UI\n\n### Option 1: A\np\n### Option 2: B\np\n## Recommendation\nA\n';
+  const final = '# UI\n\n## Chosen design\nB\n## Routes and components\nr\n## States\ns\n## Accessibility\na\n';
+  const f = setup(t, {
+    script: ({ role, n }) => role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`]
+      : ['FAKE_OMP_SCENARIO=edit', n === 1 ? `${wireframes(dir, readme, 'option-1.svg', 'option-2.svg')} && mkdir ${dir}/option-3.svg && echo x > ${dir}/option-3.svg/a` : wireframes(dir, final, 'wireframe.svg')],
+  });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, DESIGN);
+  assert.match(f.prompts[0].prompt, /\n## Output\n\nThis session proposes the designs/);
+  const [g] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.deepEqual([g.kind, g.node, g.question], ['design', 'decision_gate', `Choose a design for #${f.item.id} thing`]);
+  assert.ok(g.recommendation!.startsWith(readme));
+  assert.ok(g.recommendation!.endsWith(`\n\n## Wireframes\n\n- ${dir}/option-1.svg\n- ${dir}/option-2.svg`));
+  f.decide('approve', 'Option 2');
+  await runChange(f.ctx, DESIGN);
+  const build = f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt;
+  assert.ok(build.includes('\n- (design gate, Choose) Option 2\n'));
+  assert.match(build, /\n## Output\n\nThis item's deliverable is a design/);
+  assert.equal(JSON.parse(f.row('test', 1)!.output!).tail, `artifact check of ${dir}/ passed`);
+  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].kind, 'merge');
+});
+
+test('design (D-123): a draft with one wireframe fails the run and hands the item back as ready', async (t) => {
+  const readme = '# UI\n\n### Option 1: A\np\n### Option 2: B\np\n';
+  const f = setup(t, { script: () => ['FAKE_OMP_SCENARIO=edit', wireframes(dir, readme, 'option-1.svg')] });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, DESIGN);
+  assert.deepEqual([f.store.getItem(f.item.id).status, f.store.getRun(f.runId).status], ['ready', 'failed']);
+  assert.match(f.row('options', 1)!.output!, /options check failed: .*option-2\.svg, option-2\.html or option-2\.md is missing/);
+  assert.equal(f.store.listGates({ run_id: f.runId }).length, 0);
 });
 
 test('reviewer containment reverts commits and dirt but keeps the verdict', async (t) => {
