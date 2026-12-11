@@ -1,5 +1,5 @@
 import { buildPlannerPrompt } from './prompts.ts';
-import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
+import { costGate, drive, actionLabel, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
 import type { Store } from './store.ts';
 import { TIERS, isCostGate, type Gate, type NodeRun, type Run, type Tier } from '../shared/types.ts';
@@ -147,7 +147,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
         const prompt = buildPlannerPrompt({
           item_id: i.id, title: i.title, body: i.body, ancestors: ancestors.join('\n\n'), human_notes: humanNotes(store.listItemGates(i.id)), architecture_doc: config.architectureDoc,
           previous_proposal: prev?.markdown ?? '', previous_attempt: prev?.run.attempt ?? 0,
-          previous_decision: prev?.gate?.decision ? `${prev.gate.decision}${prev.gate.note ? `: ${prev.gate.note}` : ''}` : 'no decision recorded',
+          previous_decision: prev?.gate?.decision ? `${actionLabel(prev.gate)}${prev.gate.note ? `: ${prev.gate.note}` : ''}` : 'no decision recorded',
           artifacts_dir: k.stage(),
         });
         const o = await k.session(i, 'plan', prompt, model, w);
@@ -165,7 +165,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
           k.setItem('active', 'blocked');
           store.openGate({
             run_id: runId, node: 'plan_gate', kind: 'plan',
-            question: `Approve plan for #${i.id} ${i.title} (${plan.children.length} children)?`,
+            question: `Plan for #${i.id} ${i.title}: ${plan.children.length} children.`,
             ...k.attach(planMarkdown(plan) + (plan.reverted ? '\n\nNote: the planner modified the worktree; its changes were reverted.' : ''), { markdown: true }),
           });
           k.setRun('running', 'paused');

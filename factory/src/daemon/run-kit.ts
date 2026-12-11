@@ -10,6 +10,7 @@ import { computeRetro } from './retro.ts';
 import { ConflictError, type NodeRunPatch, type Store } from './store.ts';
 import type { Role } from './policy.ts';
 import type { ChangeContext } from './template-change.ts';
+import { takenAction } from '../shared/gate-actions.ts';
 import { costGatePrefix, isCostGate, type Config, type Gate, type ItemStatus, type NodeRun, type Run, type RunStatus, type Tier, type WorkItem } from '../shared/types.ts';
 
 // Shared by every template runner: cost cap, gate history helpers, the per-run kit, and the re-entrant driver with fail-fast (D-41).
@@ -29,11 +30,14 @@ export function errorMessage(e: unknown): string {
   try { return String(e instanceof Error ? e.message : e); } catch { return 'unknown error'; }
 }
 
+/** A closed gate's action label (`Rework`); the stored decision for gates outside the Gate actions table (learn). */
+export const actionLabel = (g: Gate) => takenAction(g)?.label ?? g.decision;
+
 export const latest = (gates: Gate[]) => gates.reduce<Gate | undefined>((m, g) => (!m || g.id > m.id ? g : m), undefined);
 /** Closed gates' notes in order with their decision; identical text goes to every prompt that carries them. Given the item's runs, a note from a run other than `runId` names that run's attempt (D-119 note routing). */
 export const humanNotes = (gates: Gate[], runs?: Pick<Run, 'id' | 'attempt'>[], runId?: number) => gates.filter((g) => g.decision && g.note)
   .sort((a, b) => a.id - b.id)
-  .map((g) => `- (${!runs || g.run_id === runId ? '' : `attempt ${runs.find((r) => r.id === g.run_id)?.attempt}, `}${g.kind} gate, ${g.decision}) ${g.note}`).join('\n');
+  .map((g) => `- (${!runs || g.run_id === runId ? '' : `attempt ${runs.find((r) => r.id === g.run_id)?.attempt}, `}${g.kind} gate, ${actionLabel(g)}) ${g.note}`).join('\n');
 
 // Spend and cap are compared in whole micro-dollars: float sums (ten $0.01 → 0.0999…) must not miss the cap, fractional-cent caps must survive.
 const micros = (usd: number) => Math.round(usd * 1e6);
@@ -270,7 +274,7 @@ export function runKit(ctx: ChangeContext) {
         setItem('active', 'blocked');
         store.openGate({
           run_id: runId, node: s.node, kind: 'failure',
-          question: `${costGatePrefix(i.id)}${spent(s.spent)} (cap $${spent(s.cap)}). Continue?`, ...attach(recommendation),
+          question: `${costGatePrefix(i.id)}${spent(s.spent)} (cap $${spent(s.cap)}).`, ...attach(recommendation),
         });
         setRun('running', 'paused');
       });

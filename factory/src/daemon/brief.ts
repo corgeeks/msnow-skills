@@ -1,4 +1,5 @@
 import type { Store } from './store.ts';
+import { actionLabel } from './run-kit.ts';
 import { lastProposal } from './template-plan.ts';
 
 /** Free text (body, proposal, gate note, retro notes or finding) as a fenced block. The fence is longer than any backtick run in the text, so nothing inside can close it, and the text stays literal: reference definitions and escapes in it are not parsed. CRLF and bare CR are line breaks to Markdown, so they are normalized to LF; nothing else changes. One string per block keeps huge inputs off the argument list. */
@@ -52,7 +53,7 @@ export function renderBrief(store: Store, itemId: number): string {
   if (gates.length) {
     out.push('', '## Gates', '');
     for (const g of gates) {
-      out.push(`- gate #${g.id} ${g.kind} (run #${g.run_id}, node ${g.node}): ${g.decision ?? 'open'}; opened ${g.opened_at}, closed ${g.closed_at ?? '-'}`);
+      out.push(`- gate #${g.id} ${g.kind} (run #${g.run_id}, node ${g.node}): ${g.decision ? actionLabel(g) : 'open'}; opened ${g.opened_at}, closed ${g.closed_at ?? '-'}`);
       if (g.note) out.push('', fence(g.note), '');
     }
   }
@@ -60,7 +61,7 @@ export function renderBrief(store: Store, itemId: number): string {
   const prop = lastProposal(store, itemId);
   if (prop) {
     const g = prop.gate;
-    out.push('', `## Latest plan proposal (run #${prop.run.id}, attempt ${prop.run.attempt})`, '', `Gate decision: ${g?.decision ?? 'none'}`);
+    out.push('', `## Latest plan proposal (run #${prop.run.id}, attempt ${prop.run.attempt})`, '', `Gate decision: ${g?.decision ? actionLabel(g) : 'none'}`);
     if (g?.decision && g.note) out.push('', fence(g.note));
     out.push('', fence(prop.markdown));
   }

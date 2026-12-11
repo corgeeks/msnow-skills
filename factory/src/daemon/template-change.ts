@@ -10,6 +10,7 @@ import type { Bus } from './bus.ts';
 import type { Forge } from './forge.ts';
 import type { runSession } from './omp.ts';
 import type * as Worktrees from './worktrees.ts';
+import { GATE_ACTIONS } from '../shared/gate-actions.ts';
 import { isCostGate, type Config, type Gate, type NodeRun, type Run, type WorkItem } from '../shared/types.ts';
 
 export interface ChangeContext {
@@ -34,15 +35,13 @@ export type Step =
   | { kind: 'build'; iteration: number; row?: NodeRun; resume?: boolean }
   | { kind: 'pr'; iteration: number; row?: NodeRun; override?: { sha: string; gate: Gate } } // override: failure gate overridden at this tested SHA
   | { kind: 'test' | 'review' | 'merge' | 'open_merge_gate'; iteration: number; row?: NodeRun }
-  | { kind: 'open_failure_gate'; node: 'build' | 'test' | 'review'; count: number } // `review`: only gates opened before D-162
+  | { kind: 'open_failure_gate'; node: 'build' | 'test' | 'review'; count: number; limit: number } // `review`: only gates opened before D-162
   | { kind: 'open_cost_gate'; node: 'build' | 'review'; spent: number; cap: number }
   | { kind: 'revive'; row: NodeRun } // interrupted merge_gate row: back to running, then re-derive
   | { kind: 'wait' | 'finalize' | 'stop' | 'retro' | 'done' };
 
 type Out = { pre_sha?: string; rules?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string };
 const parse = (s: string | null | undefined): Out => { try { return JSON.parse(s ?? '') ?? {}; } catch { return {}; } };
-/** Closing words of the question of a review failure gate opened before D-162; such a gate takes override, Rework (one more opinion, D-119) or reject. */
-export const REVIEW_FINAL = 'The review budget is final: override to go to the merge gate with the last tested commit, or reject.';
 const findingsOf = (s: string | null | undefined): Finding[] => (parse(s).findings ?? []).map(asFinding);
 /** SHA a failure gate may be overridden to: set only if the run's latest test node passed and recorded a head_sha. */
 export function testedSha(rows: NodeRun[]): string | undefined {
@@ -124,8 +123,9 @@ function derive({ run, nodeRuns, gates, retro, config }: StepInput): Step {
   if (build.status === 'failed' || test?.status === 'failed') {
     const failed = new Set(nodeRuns.filter((n) => (n.node === 'build' || n.node === 'test') && n.status === 'failed')
       .map((n) => n.iteration)).size;
-    if (failed >= config.loop.maxBuildAttempts * (1 + approved(['build', 'test']))) {
-      return { kind: 'open_failure_gate', node: test?.status === 'failed' ? 'test' : 'build', count: failed };
+    const limit = config.loop.maxBuildAttempts * (1 + approved(['build', 'test']));
+    if (failed >= limit) {
+      return { kind: 'open_failure_gate', node: test?.status === 'failed' ? 'test' : 'build', count: failed, limit };
     }
     return { kind: 'build', iteration: it + 1 };
   }
@@ -333,8 +333,8 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         try { k.writeStaged('changes.diff', diff); } catch (e) { console.error(`factory: run ${runId}: staging changes.diff failed: ${errorMessage(e)}`); }
         const last = latest(gates);
         const gate = k.attach(last?.decision === 'override'
-          ? `judge the PR — failure gate overridden by the human; unresolved review findings are listed on it.\n\nOverride note: ${last.note ?? '(none)'}`
-          : `decide — tests pass. The second opinion has no veto; it and the builder's reply follow.\n\n${opinionMarkdown(lastRow(rows, 'review')!, rows)}`, { generated: { name: 'changes.diff', data: diff } });
+          ? `Merge — tests pass, but the failure gate was overridden by the human; unresolved review findings are listed on it.\n\nOverride note: ${last.note ?? '(none)'}`
+          : `Merge — tests pass, the second opinion has no veto; it and the builder's reply follow.\n\n${opinionMarkdown(lastRow(rows, 'review')!, rows)}`, { generated: { name: 'changes.diff', data: diff } });
         atomic(() => {
           store.openGate({
             run_id: runId, node: 'merge_gate', kind: 'merge',
@@ -365,8 +365,8 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
           setItem('active', 'blocked');
           store.openGate({
             run_id: runId, node: s.node, kind: 'failure',
-            question: `#${i.id} ${i.title}: ${s.node} failed ${s.count} times. ${s.node === 'review' ? REVIEW_FINAL : 'Retry?'}`,
-            ...k.attach(`reject — latest ${s.node} ${s.node === 'review' ? 'findings' : 'output'}:\n${why.join('\n') || '(none recorded)'}\n\ninspect worktree ${w}`),
+            question: `#${i.id} ${i.title}: ${s.node === 'review' ? 'review requested changes' : `${s.node} failed`} ${s.count} times (budget ${s.limit}).`,
+            ...k.attach(`${GATE_ACTIONS[s.node === 'review' ? 'review_budget' : 'build_budget'].stop!.label} — latest ${s.node} ${s.node === 'review' ? 'findings' : 'output'}:\n${why.join('\n') || '(none recorded)'}\n\ninspect worktree ${w}`),
           });
           setRun('running', 'paused');
         });

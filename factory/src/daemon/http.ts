@@ -101,7 +101,7 @@ function guardMutation(req: http.IncomingMessage, res: http.ServerResponse): boo
 /** D-119: the decision must be in the gate's Gate actions row, with a non-blank note where that row requires one. A gate outside the table (learn) takes approve and reject. */
 function checkAction(store: Store, gateId: number, decision: GateDecision, note: string | undefined): void {
   const cls = gateClass(store.getGate(gateId));
-  const actions: GateAction[] = cls ? Object.values(GATE_ACTIONS[cls]) : [{ decision: 'approve', noteRequired: false }, { decision: 'reject', noteRequired: false }];
+  const actions: GateAction[] = cls ? Object.values(GATE_ACTIONS[cls]) : [{ decision: 'approve', label: 'Approve', noteRequired: false }, { decision: 'reject', label: 'Reject', noteRequired: false }];
   const a = actions.find((x) => x.decision === decision);
   if (!a) bad(`${decision} does not apply to ${cls ? `a ${cls} gate` : 'this gate'}; allowed: ${actions.map((x) => x.decision).join(', ')}`);
   if (a!.noteRequired && !note?.trim()) bad(`${decision} on a ${cls} gate needs a note`);
