@@ -30,7 +30,7 @@ export function errorMessage(e: unknown): string {
   try { return String(e instanceof Error ? e.message : e); } catch { return 'unknown error'; }
 }
 
-/** A closed gate's action label (`Rework`); the stored decision for gates outside the Gate actions table (learn). */
+/** A closed gate's action label (`Rework`); the stored decision for a gate outside the Gate actions table. */
 export const actionLabel = (g: Gate) => takenAction(g)?.label ?? g.decision;
 
 export const latest = (gates: Gate[]) => gates.reduce<Gate | undefined>((m, g) => (!m || g.id > m.id ? g : m), undefined);

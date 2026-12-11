@@ -41,6 +41,7 @@ export type Step =
   | { kind: 'wait' | 'finalize' | 'stop' | 'retro' | 'done' };
 
 type Out = { pre_sha?: string; rules?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string };
+const MERGE = GATE_ACTIONS.merge.forward!.label;
 const parse = (s: string | null | undefined): Out => { try { return JSON.parse(s ?? '') ?? {}; } catch { return {}; } };
 const findingsOf = (s: string | null | undefined): Finding[] => (parse(s).findings ?? []).map(asFinding);
 /** SHA a failure gate may be overridden to: set only if the run's latest test node passed and recorded a head_sha. */
@@ -333,8 +334,8 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         try { k.writeStaged('changes.diff', diff); } catch (e) { console.error(`factory: run ${runId}: staging changes.diff failed: ${errorMessage(e)}`); }
         const last = latest(gates);
         const gate = k.attach(last?.decision === 'override'
-          ? `Merge — tests pass, but the failure gate was overridden by the human; unresolved review findings are listed on it.\n\nOverride note: ${last.note ?? '(none)'}`
-          : `Merge — tests pass, the second opinion has no veto; it and the builder's reply follow.\n\n${opinionMarkdown(lastRow(rows, 'review')!, rows)}`, { generated: { name: 'changes.diff', data: diff } });
+          ? `${MERGE} — tests pass, but the failure gate was overridden by the human; unresolved review findings are listed on it.\n\nOverride note: ${last.note ?? '(none)'}`
+          : `${MERGE} — tests pass, the second opinion has no veto; it and the builder's reply follow.\n\n${opinionMarkdown(lastRow(rows, 'review')!, rows)}`, { generated: { name: 'changes.diff', data: diff } });
         atomic(() => {
           store.openGate({
             run_id: runId, node: 'merge_gate', kind: 'merge',

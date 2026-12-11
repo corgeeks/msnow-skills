@@ -1214,5 +1214,6 @@ test('humanNotes tag: a closed gate is named by its action label, not the stored
   assert.equal(actionLabel(g('failure', 'build', 'approve', 'Item #1 has spent $2 (cap $2).')), 'Keep spending');
   assert.equal(actionLabel(g('merge', 'merge_gate', 'changes')), 'Request changes');
   assert.equal(actionLabel(g('plan', 'plan_gate', 'reject')), 'Cancel item');
-  assert.equal(actionLabel(g('learn', 'learn', 'approve')), 'approve'); // outside the Gate actions table
+  assert.equal(actionLabel(g('learn', 'learn', 'approve')), 'Apply proposals');
+  assert.equal(actionLabel(g('odd', 'x', 'approve')), 'approve'); // outside the Gate actions table
 });
