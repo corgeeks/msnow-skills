@@ -10,22 +10,25 @@ export const TONE = {
   abnormal: 'bg-red-700 text-white dark:bg-red-800',
 };
 
-const COLORS: Record<ItemStatus | RunStatus | NodeStatus, string> = {
-  draft: TONE.normal,
-  pending: TONE.normal,
-  ready: TONE.normal,
-  queued: TONE.normal,
-  active: TONE.progress,
-  running: TONE.progress,
-  paused: TONE.attention,
-  blocked: TONE.attention,
-  failed: TONE.abnormal,
-  done: TONE.normal,
-  completed: TONE.normal,
-  cancelled: TONE.normal,
-  skipped: TONE.normal,
+export type Tone = keyof typeof TONE;
+
+/** The tone each status shows: StatusBadge, graph nodes and trace bars all read it. */
+export const TONE_OF: Record<ItemStatus | RunStatus | NodeStatus, Tone> = {
+  draft: 'normal',
+  pending: 'normal',
+  ready: 'normal',
+  queued: 'normal',
+  active: 'progress',
+  running: 'progress',
+  paused: 'attention',
+  blocked: 'attention',
+  failed: 'abnormal',
+  done: 'normal',
+  completed: 'normal',
+  cancelled: 'normal',
+  skipped: 'normal',
 };
 
 export function StatusBadge({ status }: { status: ItemStatus | RunStatus | NodeStatus }) {
-  return <Badge variant="outline" className={cn('border-transparent', COLORS[status])}>{status}</Badge>;
+  return <Badge variant="outline" className={cn('border-transparent', TONE[TONE_OF[status]])}>{status}</Badge>;
 }
