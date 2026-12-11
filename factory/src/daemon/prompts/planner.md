@@ -83,12 +83,12 @@ Example. Item: "show gantt-style timelines of the factory".
 {
   "summary": "Research what users need and how the data is shaped, decide the data model, design the timeline, tidy the code it builds on, then build.",
   "children": [
-    { "title": "Research: what a factory timeline must show", "body": "**Do:** ...", "tier": "standard", "template": "research", "depends_on": [] },
-    { "title": "Research: data model for run and node timings", "body": "**Do:** ...", "tier": "standard", "template": "research", "depends_on": [] },
-    { "title": "Decide the timeline data model", "body": "**Do:** ...", "tier": "heavy", "template": "decision", "depends_on": [1] },
-    { "title": "Design the timeline view", "body": "**Do:** ...", "tier": "standard", "template": "design", "depends_on": [0, 2] },
-    { "title": "Refactor timing code for quality", "body": "**Do:** ...", "tier": "standard", "template": "change", "depends_on": [2] },
-    { "title": "Build the timeline view", "body": "**Do:** ...", "tier": "heavy", "template": "plan", "depends_on": [3, 4] }
+    { "title": "Research: what a factory timeline must show", "body": "**Do:** Find what people want to see on a timeline of the factory: which items, runs and nodes, over what span, with which statuses. Read the item and run pages to see what is shown today.", "tier": "standard", "template": "research", "depends_on": [] },
+    { "title": "Research: data model for run and node timings", "body": "**Do:** Find which start and end times the store keeps for runs and nodes, what is missing for a timeline (gaps, retries, open gates), and what each way of filling it costs.", "tier": "standard", "template": "research", "depends_on": [] },
+    { "title": "Decide the timeline data model", "body": "**Do:** Choose how timeline data is stored and served, from the options the research finds.", "tier": "heavy", "template": "decision", "depends_on": [1] },
+    { "title": "Design the timeline view", "body": "**Do:** Design the timeline page. Show what the user research says matters, using the data the decision settled on.", "tier": "standard", "template": "design", "depends_on": [0, 2] },
+    { "title": "Refactor timing code for quality", "body": "**Do:** Tidy the code that reads and writes run and node timings so the chosen data model fits in. No behaviour change.", "tier": "standard", "template": "change", "depends_on": [2, 3] },
+    { "title": "Build the timeline view", "body": "**Do:** Build the timeline view as designed on the model decided, over the refactored timing code. Split by layer if it is too big for one pull request.", "tier": "heavy", "template": "plan", "depends_on": [3, 4] }
   ]
 }
 ```

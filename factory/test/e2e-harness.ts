@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { createBus } from '../src/daemon/bus.ts';
 import { openDb } from '../src/daemon/db.ts';
@@ -31,7 +31,7 @@ export type Script = (call: { role: Role; n: number; prompt: string }) => Record
 export const writes = (files: Record<string, string>): Record<string, string> => ({
   FAKE_OMP_SCENARIO: 'edit',
   FAKE_OMP_EDIT: Object.entries(files).map(([path, text]) =>
-    `mkdir -p '${path.slice(0, path.lastIndexOf('/'))}' && printf %s '${Buffer.from(text).toString('base64')}' | base64 -d > '${path}'`).join(' && ')
+    `mkdir -p '${dirname(path)}' && printf %s '${Buffer.from(text).toString('base64')}' | base64 -d > '${path}'`).join(' && ')
     + ` && git add -A && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm feat`,
 });
 /** A planner session whose final message holds `plan`. */
