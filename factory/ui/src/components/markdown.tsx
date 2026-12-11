@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
+import { useEffect, useId, useState, useSyncExternalStore, type ComponentProps } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { remarkDoneWhen } from '@/lib/done-when';
@@ -77,10 +77,12 @@ function MermaidBlock({ code }: { code: string }) {
 
 const PROSE = 'prose prose-sm dark:prose-invert max-w-none';
 
-// One part of an item body (D-85): a Surface titled by the part, a sibling of the other part in the page's Stack.
-function DocPart({ node, children }: { node?: { properties: Record<string, unknown> }; children?: ReactNode }) {
+// `acceptance`: the two parts of an item body (D-85) are Surfaces, siblings in the page's Stack. Any other section (GFM's footnotes) keeps its markup and prose styling, without a Surface.
+function DocSection({ node, children, ...props }: ComponentProps<'section'> & { node?: { properties: Record<string, unknown> } }) {
+  const part = node?.properties.dataPart;
+  if (!part) return <div className={PROSE}><section {...props}>{children}</section></div>;
   return (
-    <Surface title={node?.properties.dataPart === 'acceptance' ? 'Acceptance Criteria' : 'Description'}>
+    <Surface title={part === 'acceptance' ? 'Acceptance Criteria' : 'Description'}>
       <div className={PROSE}>{children}</div>
     </Surface>
   );
@@ -96,7 +98,7 @@ export function Markdown({ text, acceptance = false, inert = false, links }: { t
     <ReactMarkdown
       remarkPlugins={acceptance ? [remarkGfm, remarkDoneWhen] : [remarkGfm]}
       components={{
-        ...(acceptance && { section: DocPart }),
+        ...(acceptance && { section: DocSection }),
         ...(inert && { img: ({ alt, src }: { alt?: string; src?: string }) => <span>{`![${alt ?? ''}](${src ?? ''})`}</span> }),
         // Same-document links (footnote references and backlinks) stay in this tab; external links open in a new one.
         a: ({ node: _node, ...props }) => (props.href?.startsWith('#') ? <a {...props} /> : <a {...props} target="_blank" rel="noreferrer" />),
