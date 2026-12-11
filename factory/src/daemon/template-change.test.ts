@@ -185,8 +185,9 @@ test('nextStep (D-122): a decision run drafts options and waits on the decision 
   const cap = config.caps.itemCostUsd.standard;
   assert.deepEqual(d([], [], { itemCost: cap }), { kind: 'open_cost_gate', node: 'options', spent: cap, cap });
   assert.deepEqual(d([io], [], { itemCost: cap + 1 }), { kind: 'open_cost_gate', node: 'options', spent: cap + 1, cap });
-  assert.equal(d([], [], { itemCost: cap - 0.01 }).kind, 'options');
   const costGate = (decision: Gate['decision']) => ({ ...gate('options', 'failure', decision), question: `Item #1 has spent $${cap} (cap $${cap}).` });
+  assert.deepEqual(d([io], [costGate(null)], { itemCost: cap + 1 }), { kind: 'wait' }); // recovery at the cap: the open cost gate holds the interrupted row
+  assert.equal(d([], [], { itemCost: cap - 0.01 }).kind, 'options');
   assert.deepEqual(d([], [costGate(null)], { itemCost: cap }), { kind: 'wait' });
   assert.deepEqual(d([], [costGate('approve')], { itemCost: cap, approvedSpend: cap }), { kind: 'options' });
   assert.deepEqual(d([], [costGate('reject')], { itemCost: cap }), { kind: 'stop' });
@@ -597,6 +598,27 @@ test('decision (D-122): Decide runs the build with the note and the decision bri
   assert.ok(build.includes('\n- (decision gate, Decide) Option 2: Y\n'));
   assert.match(build, /\n## Output\n\nThis item's deliverable is an architecture decision record/);
   assert.equal(JSON.parse(f.row('test', 1)!.output!).tail, `artifact check of ${dir}/ passed`);
+  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].kind, 'merge');
+});
+
+test('decision (D-122): a rename while the gate is open keeps the folder; a note-free Decide points build, rework and review at the draft commit', async (t) => {
+  const f = setup(t, {
+    script: ({ role, n }) => role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`]
+      : ['FAKE_OMP_SCENARIO=edit', writeReadme(dir, n === 1 ? ADR : n === 2 ? ACCEPTED.replace('## Consequences\n', '') : ACCEPTED)],
+  });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, DECISION);
+  const draft = JSON.parse(f.row('options', 1)!.output!);
+  assert.deepEqual(draft.dir, dir);
+  f.store.updateItem(f.item.id, { title: 'renamed' });
+  assert.notEqual(artifactDir(f.store.getItem(f.item.id)), dir);
+  f.decide('approve');
+  await runChange(f.ctx, DECISION);
+  assert.equal(JSON.parse(f.row('test', 1)!.output!).tail, `${dir}/README.md has no \`## Consequences\` heading`);
+  assert.equal(JSON.parse(f.row('test', 2)!.output!).tail, `artifact check of ${dir}/ passed`);
+  const show = `git show ${draft.head_sha}:${dir}/README.md`;
+  for (const p of f.prompts.slice(1)) assert.ok(p.prompt.includes(show), `${p.role} ${p.n}`); // builds 1 and 2, and the review
+  assert.deepEqual(f.prompts.slice(1).map((p) => p.role), ['build', 'build', 'review']);
   assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].kind, 'merge');
 });
 

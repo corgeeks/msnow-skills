@@ -42,7 +42,7 @@ export type Step =
   | { kind: 'revive'; row: NodeRun } // interrupted merge_gate or decision_gate row: back to running, then re-derive
   | { kind: 'wait' | 'finalize' | 'stop' | 'retro' | 'done' | 'reject' }; // reject: a rejected decision gate
 
-type Out = { pre_sha?: string; rules?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string };
+type Out = { pre_sha?: string; rules?: string; head_sha?: string; dir?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string };
 const MERGE = GATE_ACTIONS.merge.forward!.label;
 const parse = (s: string | null | undefined): Out => { try { return JSON.parse(s ?? '') ?? {}; } catch { return {}; } };
 const findingsOf = (s: string | null | undefined): Finding[] => (parse(s).findings ?? []).map(asFinding);
@@ -80,7 +80,7 @@ function optionsStep({ run, nodeRuns, gates }: StepInput): Step | undefined {
   const last = latest(gates);
   if (last && isCostGate(last) && last.decision === 'reject') return undefined;
   const interrupted = nodeRuns.find((n) => n.status === 'failed' && n.output === INTERRUPTED);
-  if (interrupted?.node === 'options') return { kind: 'options', row: interrupted };
+  if (interrupted?.node === 'options') return last && last.closed_at === null ? { kind: 'wait' } : { kind: 'options', row: interrupted }; // e.g. a cost gate opened on it
   if (interrupted?.node === 'decision_gate') return { kind: 'revive', row: interrupted };
   if (interrupted || (last && last.closed_at === null)) return undefined;
   const g = latest(gates.filter((x) => x.node === 'decision_gate'));
@@ -234,9 +234,14 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
       throw e;
     }
   };
+  // D-122: the folder is pinned by a completed options node (a rename while the decision gate is open must not move it), with the draft commit the human decided on.
+  const art = (i: WorkItem) => {
+    const o = parse(lastRow(store.listNodeRuns(runId), 'options')?.output);
+    return { artifact_dir: o.dir ?? artifactDir(i), draft_sha: o.head_sha ?? '' };
+  };
   // What the test node runs, as the prompts and the PR name it.
   const testCmd = (i: WorkItem) => !profile ? i.test_cmd ?? config.defaultTestCmd
-    : `artifact check of ${artifactDir(i)}/${i.test_cmd ? `, then ${i.test_cmd}` : ''}`;
+    : `artifact check of ${art(i).artifact_dir}/${i.test_cmd ? `, then ${i.test_cmd}` : ''}`;
   // D-121: an artifact check over the commit `head` (never the worktree: an ignored or uncommitted file is not in the PR); the reasons it fails, [] if it passes.
   const reasonsAt = (check: ArtifactProfile['checkArtifact'], i: WorkItem, w: string, head: string): string[] => {
     const raw = { raw: true, maxBuffer: 64 << 20 };
@@ -245,13 +250,13 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
       const m = /^100\d{3} blob ([0-9a-f]+)\t/.exec(git(w, ['ls-tree', '-z', head, '--', f], raw));
       return m ? git(w, ['cat-file', 'blob', m[1]], raw) : undefined;
     };
-    return check(changed, read, artifactDir(i));
+    return check(changed, read, art(i).artifact_dir);
   };
   // The test node of an artifact template: the check, then the item's own test_cmd if set; same result shape as runTest.
   const checkArtifact = async (p: ArtifactProfile, i: WorkItem, w: string, head: string): Promise<{ code: number | string; tail: string }> => {
     const reasons = reasonsAt(p.checkArtifact, i, w, head);
     if (reasons.length) return { code: 1, tail: reasons.join('\n') };
-    return i.test_cmd ? runTest(i.test_cmd, w) : { code: 0, tail: `artifact check of ${artifactDir(i)}/ passed` };
+    return i.test_cmd ? runTest(i.test_cmd, w) : { code: 0, tail: `artifact check of ${art(i).artifact_dir}/ passed` };
   };
   const common = (i: WorkItem, cwd: string) => ({
     item_id: i.id, title: i.title, body: i.body,
@@ -270,10 +275,10 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
         const i = item();
         const model = config.roles.executor[i.tier ?? 'standard'];
         begin('options', 1, s.row, model);
-        const dir = artifactDir(i);
+        const dir = artifactDir(i); // pinned for the rest of the run by this node's output
         const prompt = buildExecutorPrompt({
           ...common(i, w), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId), failure_output: '', sibling_outputs: siblingOutputs(store, w, i),
-          artifacts_dir: k.stage(), output_dir: dir, interrupted: s.row !== undefined, output: templateBrief(profile!.options!.brief, dir), opinion: '', review_findings: '',
+          artifacts_dir: k.stage(), output_dir: dir, interrupted: s.row !== undefined, output: templateBrief(profile!.options!.brief, { artifact_dir: dir }), opinion: '', review_findings: '',
           spent: r.cost_usd.toFixed(2), cap: String(config.caps.itemCostUsd[i.tier ?? 'standard']),
         });
         const o = await session(i, 'build', prompt, model, w);
@@ -282,13 +287,13 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
         const head_sha = wt.headSha(w);
         const reasons = reasonsAt(profile!.options!.check, i, w, head_sha);
         if (reasons.length) throw new Error(`options check failed: ${reasons.join('; ')}`);
-        end('completed', { output: JSON.stringify({ head_sha }) });
+        end('completed', { output: JSON.stringify({ head_sha, dir }) });
         return;
       }
       case 'open_decision_gate': {
         const i = item();
         k.cur = s.row ?? begin('decision_gate', 1);
-        const draft = readFileSync(join(w, artifactDir(i), 'README.md'), 'utf8');
+        const draft = readFileSync(join(w, art(i).artifact_dir, 'README.md'), 'utf8');
         atomic(() => {
           setItem('active', 'blocked');
           store.openGate({ run_id: runId, node: 'decision_gate', kind: 'decision', question: `Decide #${i.id} ${i.title}: which option?`, ...k.attach(draft, { markdown: true }) });
@@ -331,8 +336,8 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
         const continued = opinion.length > 0 && !s.row && before?.status === 'completed' && before.model === model && before.session_file && existsSync(before.session_file)
           ? { file: before.session_file, costUsd: parse(before.output).session_cost_usd ?? before.cost_usd } : undefined;
         const prompt = buildExecutorPrompt({
-          ...common(i, w), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId), failure_output: failureOutput, sibling_outputs: siblingOutputs(store, w, i), artifacts_dir: k.stage(), output_dir: artifactDir(i), interrupted: s.resume === true,
-          output: profile ? templateBrief(profile.brief, artifactDir(i)) : '',
+          ...common(i, w), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId), failure_output: failureOutput, sibling_outputs: siblingOutputs(store, w, i), artifacts_dir: k.stage(), output_dir: art(i).artifact_dir, interrupted: s.resume === true,
+          output: profile ? templateBrief(profile.brief, art(i)) : '',
           opinion: opinion.map((f) => `- ${f.severity === 'blocking' ? 'Would not merge until this is dealt with: ' : ''}${f.text}`).join('\n'),
           review_findings: latestReview ? reviewFindings([latestReview]).map((f) => `- ${f}`).join('\n') : '',
           spent: r.cost_usd.toFixed(2), cap: String(config.caps.itemCostUsd[i.tier ?? 'standard']),
@@ -371,7 +376,7 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
         const prompt = buildReviewerPrompt({
           ...common(i, w), diff: git(w, ['diff', 'origin/main...HEAD'], { maxBuffer: 256 << 20 }) /* node's 1 MiB default fails a large diff */,
           test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId),
-          sibling_outputs: siblingOutputs(store, w, i), focus: profile ? render(profile.reviewFocus, { artifact_dir: artifactDir(i) }) : '',
+          sibling_outputs: siblingOutputs(store, w, i), focus: profile ? render(profile.reviewFocus, art(i)) : '',
         });
         const o = await session(i, 'review', prompt, model, w);
         // No opinion is not a reason to hold the work: the human is told there was none.

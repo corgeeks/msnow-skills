@@ -1,4 +1,4 @@
-This item's deliverable is an architecture decision record (ADR), not code. `{{artifact_dir}}/README.md` holds its options draft (`Status: Proposed`), and the human has decided at the decision gate: the option they chose and any feedback are their note in **From the human** above. With no note, the draft's Recommendation stands.
+This item's deliverable is an architecture decision record (ADR), not code. `{{artifact_dir}}/README.md` holds its options draft (`Status: Proposed`), and the human has decided at the decision gate on the draft as committed in `{{draft_sha}}` (`git show {{draft_sha}}:{{artifact_dir}}/README.md`, even after you have changed the file). The option they chose and any feedback are their note in **From the human** above. With no note from the decision gate, the draft's Recommendation stands.
 
 Turn the draft into the decision:
 
