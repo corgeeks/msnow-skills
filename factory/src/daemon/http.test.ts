@@ -18,7 +18,7 @@ async function setup(t: { after: (fn: () => unknown) => void }, withIndex = true
   if (withIndex) writeFileSync(join(uiDir, 'index.html'), '<p>INDEX</p>');
   const bus = createBus();
   const store = createStore(openDb(join(dir, 'f.db')), bus);
-  const server = createApiServer({ store, bus, uiDir, root: dir, maxParallel: 3, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts') });
+  const server = createApiServer({ store, bus, uiDir, root: dir, maxParallel: 3, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts'), mainDir: join(dir, 'main') });
   assert.equal(server.listening, false);
   server.listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
@@ -611,4 +611,20 @@ test('decision by action maps through the table; a missing direction or note is 
   const both = await post(g.id, { action: 'stop', decision: 'approve' }); // contradictory: never resolved silently
   assert.deepEqual([both.status, both.json.error.code], [400, 'bad_request']);
   assert.equal(store.getGate(g.id).decision, null);
+});
+
+test('GET /api/items/:id: outputs is the item\'s committed folder on main, null without one', async (t) => {
+  const { call, dir, store } = await setup(t);
+  const a = store.createItem({ title: 'Icon options' });
+  const b = store.createItem({ title: 'Other' });
+  const folder = join(dir, 'main', 'docs/factory/artifacts', `${a.id}-icon-options`);
+  mkdirSync(join(folder, 'sub'), { recursive: true });
+  writeFileSync(join(folder, 'README.md'), '# Hi\n\n- one\n');
+  writeFileSync(join(folder, 'sub', 'option-1.svg'), '<svg/>');
+  assert.deepEqual((await call('GET', `/api/items/${a.id}`)).json.outputs, {
+    dir: `docs/factory/artifacts/${a.id}-icon-options`, files: ['README.md', 'sub/option-1.svg'], readme: '# Hi\n\n- one\n',
+  });
+  assert.equal((await call('GET', `/api/items/${b.id}`)).json.outputs, null);
+  writeFileSync(join(folder, 'README.md'), 'x'.repeat(300 << 10));
+  assert.equal((await call('GET', `/api/items/${a.id}`)).json.outputs.readme.length, 256 << 10);
 });

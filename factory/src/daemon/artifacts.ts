@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
 import type { Store } from './store.ts';
-import type { WorkItem } from '../shared/types.ts';
+import type { ItemOutputs, WorkItem } from '../shared/types.ts';
 
 // D-112: review material an agent stages in `runs/<run_id>/` is copied into a content-addressed blob store when a gate opens.
 
@@ -155,4 +155,23 @@ export function siblingOutputs(store: Store, cwd: string, item: WorkItem): strin
     const dir = findArtifactDir(cwd, s.id);
     return `- #${s.id} ${oneLine(s.title)} (template ${s.template}) — PR ${pr}` + (dir ? `\n  outputs: ${literal(`${dir}/`)} — ${listArtifactFiles(cwd, dir).map(literal).join(', ')}` : '');
   }).join('\n');
+}
+
+const MAX_README = 256 << 10;
+
+/** Item `id`'s committed folder under `mainDir` with its files and README.md (regular file only, first 256 KiB), or null when it has no folder. */
+export function itemOutputs(mainDir: string, id: number): ItemOutputs | null {
+  const dir = findArtifactDir(mainDir, id);
+  if (!dir) return null;
+  let readme: string | null = null;
+  try {
+    const fd = openSync(join(mainDir, dir, 'README.md'), constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      if (fstatSync(fd).isFile()) {
+        const buf = Buffer.alloc(MAX_README);
+        readme = buf.toString('utf8', 0, readSync(fd, buf, 0, MAX_README, 0));
+      }
+    } finally { closeSync(fd); }
+  } catch { /* no README, or a symlink: none */ }
+  return { dir, files: listArtifactFiles(mainDir, dir), readme };
 }
