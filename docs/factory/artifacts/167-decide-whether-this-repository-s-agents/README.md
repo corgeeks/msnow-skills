@@ -1,6 +1,6 @@
 # ADR: Which optional code-intelligence tools do msnow-skills factory sessions use? (#167)
 
-Status: Proposed
+Status: Accepted
 
 ## Context
 
@@ -109,3 +109,26 @@ Evidence it rests on:
 If the human prefers to keep trying one: **Option 2 with a per-user profile (`.factory/config.local.json`) only**, builder node only, nothing committed, `graphify-out/` ignored first. It is installed, rebuilds in 1.5 s, and a missing graphify binary changes nothing for other clones. It would need the sessions to work unchanged when `graphify` is absent, since D-129 profile text is only an instruction.
 
 Open question for the human: is the goal to save tokens on this repository, or to try the tools on a larger target repository? If the latter, this ADR's evidence does not apply (repository size is the deciding factor).
+
+## Decision
+
+**Option 1: neither, for now.** Factory sessions (planner, builder, reviewer) use omp's language servers, `grep`, `read` and `docs/factory/architecture.md`. graphify and codebase-memory-mcp are not wired in. This supersedes D-16.
+
+Human's note at the decision gate: "1, neither for now".
+
+## Consequences
+
+Good
+- Nothing to install, no MCP entry, no new session text, nothing for `git add -A` (`worktrees.ts:56-61`) to commit by accident.
+- The policy's `default:` branch (`policy.ts:844-851`) is not exposed to tool writes from read-only roles.
+- Sessions and clones behave as they do today.
+
+Bad
+- D-16's intent (deterministic tooling for planner context and reviewer impact analysis) stays unmet, and no experiment will say whether a graph helps on factory work.
+- `README.md:50-51`, `DEPENDENCIES.md:68-74` and `skills/prd/workflows/PlanPRD.md:148-149` still say to use graphify "if available"; that stays optional and per user.
+
+Rules out
+- A committed `.mcp.json` entry, a `.factory/config.json` profile, or prompt text for either tool. Users may still run graphify themselves outside the factory profiles; nothing here wires it in.
+- The next sibling (installing tools, editing `.mcp.json`, `.factory/config.json`, `.gitignore`) has nothing to do for this decision.
+
+Reopen if a measured need appears (for example a much larger target repository, where the size argument above no longer holds). A new ADR then supersedes this one and must cover the `graphify-out/` / `.codebase-memory/` ignore entries and MCP write policy first.
