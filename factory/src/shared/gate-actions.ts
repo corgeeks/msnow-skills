@@ -16,11 +16,10 @@ export function gateClass(g: Gate): GateClass | undefined {
 
 const act = (decision: GateDecision, noteRequired = false): GateAction => ({ decision, noteRequired });
 
-/** Class → direction → stored decision; a missing direction has no action. Two target cells (D-119) wait for their template support:
- *  merge back (Request changes), and review-budget back (Rework), which the D-154 final review budget still refuses. */
+/** Class → direction → stored decision; a missing direction has no action. */
 export const GATE_ACTIONS: Record<GateClass, Partial<Record<Direction, GateAction>>> = {
-  merge: { forward: act('approve'), stop: act('reject') },
-  review_budget: { forward: act('override'), stop: act('reject') },
+  merge: { forward: act('approve'), back: act('changes', true), stop: act('reject') },
+  review_budget: { forward: act('override'), back: act('approve'), stop: act('reject') },
   build_budget: { back: act('approve'), stop: act('reject') },
   cost: { forward: act('approve'), stop: act('reject') },
   plan: { forward: act('approve'), back: act('changes', true), stop: act('reject') },
