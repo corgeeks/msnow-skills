@@ -72,3 +72,5 @@ Palette (`TONE` in `status-badge.tsx`):
 Text contrast must be at least WCAG AA (4.5:1) in light and dark mode; `--muted-foreground` and `--destructive` (API error text) are tuned for it on `surface-sunken`.
 
 The main-health indicator (`main-health.tsx`) appears only while `origin/main` is red, because red main blocks all dispatch (D-46) and would otherwise look like an idle factory. It uses the abnormal tone with a text label and refreshes on `main.red`/`main.green` events.
+
+Progress bars (Work items sections, `item-section.tsx`, D-165) are neutral, not a status: a `muted-foreground` fill on a `muted-foreground`-bordered track (at least 3:1 against `surface`), with no tone for complete or stalled. The text label (`3/8 done`) is always beside the bar, so the bar is never the only carrier of the number; a `0/0` bar is decoration (`aria-hidden`) and only the text is read.

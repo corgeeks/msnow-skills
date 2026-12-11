@@ -1,7 +1,8 @@
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { api } from '@/lib/api';
 import { useResource } from '@/lib/events';
-import { ITEM_STATUSES, StatusBadge } from '@/components/status-badge';
+import { StatusBadge } from '@/components/status-badge';
+import { ITEM_STATUSES } from '@/lib/items-search';
 import { Inline, Stack } from '@/components/layout';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';

@@ -2,9 +2,6 @@ import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import type { ItemStatus, NodeStatus, RunStatus } from '@/lib/api';
 
-const ITEM: Record<ItemStatus, true> = { draft: true, ready: true, queued: true, active: true, blocked: true, done: true, cancelled: true };
-export const ITEM_STATUSES = Object.keys(ITEM) as ItemStatus[];
-
 // HMI palette: grey is normal, blue-grey is in progress, amber needs a human, red is abnormal.
 export const TONE = {
   normal: 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-100',
