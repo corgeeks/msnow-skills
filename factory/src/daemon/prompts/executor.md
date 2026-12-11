@@ -31,6 +31,14 @@ A model from another family read your diff. This is what it would tell the human
 
 Your final message goes to the human beside this opinion. Say what you changed, and what you left and why.
 {{/opinion}}
+{{#review_findings}}
+
+## The latest second opinion
+
+The human has seen the pull request and asked for changes (above). Before that, a model from another family said this about the branch:
+
+{{review_findings}}
+{{/review_findings}}
 
 ## Where you are
 

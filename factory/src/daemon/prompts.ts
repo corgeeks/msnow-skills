@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 
-/** opinion: the second opinion's findings, '' before there is one; spent/cap: the item's cost meter in dollars; interrupted: an earlier session on this build was cut off. */
+/** opinion: the second opinion's findings, '' before there is one; review_findings: after a Request changes, every finding of the latest completed review, else ''; spent/cap: the item's cost meter in dollars; interrupted: an earlier session on this build was cut off. */
 export interface ExecutorVars {
   item_id: number; title: string; body: string; spec: string; spec_path: string; test_cmd: string; interrupted: boolean;
-  human_notes: string; failure_output: string; opinion: string; architecture_doc: string | null; artifacts_dir: string; spent: string; cap: string;
+  human_notes: string; failure_output: string; opinion: string; review_findings: string; architecture_doc: string | null; artifacts_dir: string; spent: string; cap: string;
 }
 export interface ReviewerVars {
   item_id: number; title: string; body: string; spec: string; spec_path: string; test_cmd: string;
