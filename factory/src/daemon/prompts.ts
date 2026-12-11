@@ -64,8 +64,8 @@ export const buildPlannerPrompt = (v: PlannerVars): string => render(PLANNER, { 
 export const buildLearnerPrompt = (v: LearnerVars): string => render(LEARNER, { ...v, architecture_doc: v.architecture_doc ?? '' });
 export const buildChallengerPrompt = (v: ChallengerVars): string => render(CHALLENGER, { ...v, architecture_doc: v.architecture_doc ?? '' });
 export const buildReviewerPrompt = (v: ReviewerVars): string => render(REVIEWER, { ...v, architecture_doc: v.architecture_doc ?? '' });
-/** An artifact template's executor brief, `prompts/templates/<name>.md`, rendered with the item's artifact folder. */
-export const templateBrief = (name: string, artifact_dir: string): string => render(load(`templates/${name}`), { artifact_dir });
+/** An artifact template's executor brief, `prompts/templates/<name>.md`, rendered with the item's artifact folder (`artifact_dir`) and, for `decision`, the draft commit (`draft_sha`). */
+export const templateBrief = (name: string, vars: { artifact_dir: string; draft_sha?: string }): string => render(load(`templates/${name}`), vars);
 
 export function parseVerdict(finalText: string): Verdict {
   const blocks = [...finalText.matchAll(/^```json[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gim)];

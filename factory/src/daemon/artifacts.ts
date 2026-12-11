@@ -165,10 +165,12 @@ export interface ArtifactProfile {
   reviewFocus: string;
   /** Pure: why the branch fails the check, [] if it passes. `changedFiles` are repo-relative; `readFile` returns undefined for a file that is missing or not a regular file. */
   checkArtifact(changedFiles: string[], readFile: (path: string) => string | undefined, dir: string): string[];
+  /** D-122: an options phase ahead of the loop (options draft → decision gate): the session's brief, and the check its committed draft must pass. */
+  options?: { brief: string; check: ArtifactProfile['checkArtifact'] };
 }
 
-/** The heading lines of a Markdown document (indent of up to 3 spaces and trailing whitespace dropped), outside fenced code blocks. */
-function headingLines(md: string): Set<string> {
+/** The lines of a Markdown document outside fenced code blocks and indented code (up to 3 spaces of indent), trimmed. */
+function blockLines(md: string): Set<string> {
   const out = new Set<string>();
   let fence: string | undefined; // the opening run of ` or ~ while inside a fence
   for (const line of md.split('\n')) {
@@ -176,18 +178,23 @@ function headingLines(md: string): Set<string> {
     if (fence) {
       if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = undefined;
     } else if (f && !(f[1][0] === '`' && f[2].includes('`'))) fence = f[1];
-    else if (/^ {0,3}#/.test(line)) out.add(line.trim());
+    else if (/^ {0,3}\S/.test(line)) out.add(line.trim());
   }
   return out;
 }
 
-/** A check that `dir/README.md` is a regular file with every heading (outside code fences), and that no changed file is outside `dir/`. */
-const folderCheck = (headings: string[]): ArtifactProfile['checkArtifact'] => (changedFiles, readFile, dir) => {
+const readmeOf = (readFile: (path: string) => string | undefined, dir: string) => {
   const readme = readFile(`${dir}/README.md`);
-  const found = readme === undefined ? undefined : headingLines(readme);
+  return readme === undefined ? undefined : blockLines(readme);
+};
+const MISSING = (dir: string) => `${dir}/README.md is missing or not a regular file`;
+
+/** A check that `dir/README.md` is a regular file with every line of `lines` (headings, a status line) outside code, and that no changed file is outside `dir/` except the `also` paths. */
+const folderCheck = (lines: string[], also: string[] = []): ArtifactProfile['checkArtifact'] => (changedFiles, readFile, dir) => {
+  const found = readmeOf(readFile, dir);
   return [
-    ...(!found ? [`${dir}/README.md is missing or not a regular file`] : headings.filter((h) => !found.has(h)).map((h) => `${dir}/README.md has no \`${h}\` heading`)),
-    ...changedFiles.filter((f) => !f.startsWith(`${dir}/`)).map((f) => `${f} is outside ${dir}/`),
+    ...(!found ? [MISSING(dir)] : lines.filter((h) => !found.has(h)).map((h) => `${dir}/README.md has no \`${h}\` ${h.startsWith('#') ? 'heading' : 'line'}`)),
+    ...changedFiles.filter((f) => !f.startsWith(`${dir}/`) && !also.includes(f)).map((f) => `${f} is outside ${dir}/`),
   ];
 };
 
@@ -195,4 +202,23 @@ export const RESEARCH: ArtifactProfile = {
   brief: 'research',
   reviewFocus: 'This is a research item. Its deliverable is the document `{{artifact_dir}}/README.md`, with any supporting files beside it, not code: do not review code. Read it against its sources: open the `path:line`s and URLs; read a cited command before running it, rerun it only if it is a safe read-only check, and otherwise say you could not verify it. Tell the human about claims that cite no source or a source that does not say what is claimed, citations you could not verify, findings the question needs but the document lacks, confidence stated higher than the evidence supports, a recommendation that does not follow from the findings, and changes outside `{{artifact_dir}}/` or beyond the question.',
   checkArtifact: folderCheck(['## Question', '## Findings', '## Options and implications', '## Confidence and unknowns', '## Recommendation']),
+};
+
+/** D-122: the decision log a decision ADR may add its entry to. */
+const ARCHITECTURE = 'docs/factory/architecture.md';
+const OPTION = /^### Option \d+: \S/;
+
+export const DECISION: ArtifactProfile = {
+  brief: 'decision',
+  reviewFocus: 'This is a decision item. Its deliverable is the architecture decision record `{{artifact_dir}}/README.md` and, if present, its entry in `docs/factory/architecture.md`, not code: do not review code. The human decided at the decision gate on the draft committed in `{{draft_sha}}` (`git show {{draft_sha}}:{{artifact_dir}}/README.md`). Their choice is their note from the decision gate under the human\'s notes; with no such note, the draft\'s Recommendation stands. Tell the human if `## Decision` records anything other than that choice, if a rejected option was dropped, if `## Consequences` does not follow from the decision or leaves out its costs, if a claim in Context or Options cites no source or a source that does not say what is claimed, if the architecture entry does not match the record or does not link it, and about changes outside `{{artifact_dir}}/` and `docs/factory/architecture.md`.',
+  checkArtifact: folderCheck(['Status: Accepted', '## Context', '## Options', '## Decision', '## Consequences'], [ARCHITECTURE]),
+  options: {
+    brief: 'decision-options',
+    check: (_changed, readFile, dir) => {
+      const found = readmeOf(readFile, dir);
+      if (!found) return [MISSING(dir)];
+      const n = [...found].filter((l) => OPTION.test(l)).length;
+      return n >= 2 ? [] : [`${dir}/README.md has ${n} \`### Option N: <name>\` heading${n === 1 ? '' : 's'}, at least 2 are needed`];
+    },
+  },
 };

@@ -154,7 +154,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     const cls = gateClass(g);
     if (!cls) return { ...g, actions: [] };
     const live: GateLive = {};
-    if (cls !== 'plan' && cls !== 'learn') {
+    if (cls !== 'plan' && cls !== 'learn' && cls !== 'decision') {
       const i = stepInput(store, config, store.getRun(g.run_id));
       if (cls === 'cost') {
         live.spend = i.itemCost;

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ingest, MAX_FILE, MAX_FILES, slug, artifactDir, findArtifactDir, listArtifactFiles, siblingOutputs, RESEARCH } from './artifacts.ts';
+import { ingest, MAX_FILE, MAX_FILES, slug, artifactDir, findArtifactDir, listArtifactFiles, siblingOutputs, RESEARCH, DECISION } from './artifacts.ts';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
 import { createStore } from './store.ts';
@@ -245,6 +245,30 @@ test('RESEARCH.checkArtifact: a missing README, a missing heading, a file outsid
   assert.deepEqual(check({ [`${dir}/README.md`]: fenced }), [`${dir}/README.md has no \`## Findings\` heading`]);
   assert.deepEqual(check({ [`${dir}/README.md`]: `~~~\nx\n~~~\n   ${valid}` }), []);
   assert.deepEqual(check({ [`${dir}/README.md`]: valid, 'factory/x.ts': '', [`${dir}-other/a.md`]: '' }), [`factory/x.ts is outside ${dir}/`, `${dir}-other/a.md is outside ${dir}/`]);
+});
+
+const DRAFT = '# Use X\n\nStatus: Proposed\n\n## Context\nc `a.ts:1`\n## Options\n### Option 1: X\npros, cons\n### Option 2: Y\npros, cons\n## Recommendation\nX\n';
+const FINAL = DRAFT.replace('Status: Proposed', 'Status: Accepted').replace('## Recommendation\nX\n', '## Decision\nOption 1: X.\n## Consequences\nc\n');
+
+test('DECISION.options.check: a draft passes with two `### Option N: <name>` headings outside code; fewer or a missing README fail', () => {
+  const dir = 'docs/factory/artifacts/7-d';
+  const check = (readme?: string) => DECISION.options!.check([], (p) => p === `${dir}/README.md` ? readme : undefined, dir);
+  assert.deepEqual(check(DRAFT), []);
+  assert.deepEqual(check(undefined), [`${dir}/README.md is missing or not a regular file`]);
+  assert.deepEqual(check(DRAFT.replace('### Option 2: Y', '### Option two')), [`${dir}/README.md has 1 \`### Option N: <name>\` heading, at least 2 are needed`]);
+  assert.deepEqual(check(DRAFT.replace('### Option 2: Y\n', '```\n### Option 2: Y\n```\n')), [`${dir}/README.md has 1 \`### Option N: <name>\` heading, at least 2 are needed`]);
+});
+
+test('DECISION.checkArtifact: a draft fails on status, Decision and Consequences; the accepted record passes, beside the architecture doc only', () => {
+  const dir = 'docs/factory/artifacts/7-d';
+  const check = (files: Record<string, string>, changed = Object.keys(files)) => DECISION.checkArtifact(changed, (p) => files[p], dir);
+  assert.deepEqual(check({ [`${dir}/README.md`]: DRAFT }), [
+    `${dir}/README.md has no \`Status: Accepted\` line`, `${dir}/README.md has no \`## Decision\` heading`, `${dir}/README.md has no \`## Consequences\` heading`,
+  ]);
+  assert.deepEqual(check({ [`${dir}/README.md`]: FINAL, 'docs/factory/architecture.md': '' }), []);
+  assert.deepEqual(check({ [`${dir}/README.md`]: FINAL.replace('Status: Accepted', '    Status: Accepted'), 'docs/factory/x.md': '' }),
+    [`${dir}/README.md has no \`Status: Accepted\` line`, `docs/factory/x.md is outside ${dir}/`]);
+  assert.deepEqual(check({ [`${dir}/README.md`]: FINAL.replace('## Options\n', '') }), [`${dir}/README.md has no \`## Options\` heading`]);
 });
 
 test('slug: punctuation collapses, unicode is dropped, at most 40 chars with no trailing dash', () => {

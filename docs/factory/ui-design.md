@@ -46,6 +46,7 @@ An open gate card shows one button per eligible action, labelled as below with t
 | cost | Keep spending | none | Cancel item |
 | plan | Create children | Re-plan | Cancel item |
 | learn | Apply proposals | none | Cancel item |
+| decision | Decide | none | Cancel item |
 
 The learn gate is outside the architecture table: the daemon sends it no `actions` or `taken`, so its card draws Apply proposals and Cancel item itself, without a consequence or note destination, and a closed learn gate's badge shows the stored decision (`approve`, `reject`).
 

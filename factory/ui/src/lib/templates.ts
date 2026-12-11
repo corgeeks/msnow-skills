@@ -18,10 +18,14 @@ const CHANGE: TemplateGraph = {
   ],
 };
 
-// Mirrors docs/factory/architecture.md sections 5 (change), 5a (plan), 5b (learn) and 5c (research: the change loop, D-121); update together. Unknown templates have no graph.
+// Mirrors docs/factory/architecture.md sections 5 (change), 5a (plan), 5b (learn), 5c (research: the change loop, D-121) and 5d (decision: options, decision gate, then the change loop, D-122); update together. Unknown templates have no graph.
 export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
   change: CHANGE,
   research: CHANGE,
+  decision: {
+    nodes: [...ids('options', 'decision_gate'), ...CHANGE.nodes],
+    edges: [{ from: 'options', to: 'decision_gate' }, { from: 'decision_gate', to: 'build' }, ...CHANGE.edges],
+  },
   plan: {
     nodes: ids('plan', 'plan_gate', 'retro'),
     edges: [{ from: 'plan', to: 'plan_gate' }, { from: 'plan_gate', to: 'retro' }],
