@@ -531,9 +531,16 @@ test('open gates carry actions for all five classes; closed gates carry taken', 
   const { call, store, dir } = await setup(t);
   const { item, run } = testedRun(store, dir);
   const open = (node: string, kind: string, question = 'q') => store.openGate({ run_id: run.id, node, kind, question });
+  // Two failed build iterations (limit 3 per budget) and $1.25 of spend, so the live values are not the empty-state ones.
+  for (const iteration of [1, 2]) {
+    const b = store.createNodeRun({ run_id: run.id, node: 'build', iteration });
+    store.transitionNodeRun(b.id, 'pending', 'running');
+    store.updateNodeRun(b.id, { cost_usd: iteration === 1 ? 1 : 0.25 });
+    store.transitionNodeRun(b.id, 'running', 'failed');
+  }
   const gates = {
     merge: open('merge_gate', 'merge'), review: open('review', 'failure'), build: open('build', 'failure'),
-    cost: open('build', 'failure', `Item #${item.id} has spent $0.5 (cap $0.5). Continue?`), plan: open('plan_gate', 'plan'),
+    cost: open('build', 'failure', `Item #${item.id} has spent $1.25 (cap $1). Continue?`), plan: open('plan_gate', 'plan'),
   };
   const rows = (id: number, gs: any[]) => gs.find((g) => g.id === id).actions.map((a: any) => [a.direction, a.label, a.decision, a.eligible, a.noteRequired]);
   const listed = (await call('GET', '/api/gates?open=1')).json as any[];
@@ -546,8 +553,12 @@ test('open gates carry actions for all five classes; closed gates carry taken', 
   assert.deepEqual(fromRun.map((g) => g.actions), listed.map((g) => g.actions)); // both endpoints, same view
   for (const g of listed) for (const a of g.actions) assert.ok(a.consequence && a.note && a.reason === undefined, `${g.id} ${a.direction}`);
   const live = (id: number, d: string) => listed.find((g) => g.id === id).actions.find((a: any) => a.direction === d).consequence;
-  assert.match(live(gates.build.id, 'back'), /\b6 build\/test attempts allowed after this/); // default maxBuildAttempts 3, one more budget granted
-  assert.match(live(gates.cost.id, 'forward'), /Spent \$0 so far; the cap after approval is \$\d/);
+  // limit = maxBuildAttempts (3) × (1 + approvals); 2 failed so far. Rework on a build-budget gate grants one more budget: 6 − 2.
+  assert.match(live(gates.build.id, 'back'), / 4 build\/test attempts allowed after this\.$/);
+  assert.match(live(gates.review.id, 'back'), / 1 build\/test attempt allowed after this\.$/); // no budget added: 3 − 2
+  assert.match(live(gates.merge.id, 'back'), / 1 build\/test attempt allowed after this\.$/);
+  assert.match(live(gates.cost.id, 'forward'), / Spent \$1\.25 so far; the cap after approval is \$4\.25\.$/); // spend at the gate + standard tier cap 3
+  assert.doesNotMatch(live(gates.plan.id, 'back'), /build\/test attempt/);
 
   for (const [k, d] of [['merge', 'approve'], ['review', 'override'], ['build', 'approve'], ['cost', 'reject'], ['plan', 'changes']] as const) {
     store.decideGate(gates[k].id, d, 'n');

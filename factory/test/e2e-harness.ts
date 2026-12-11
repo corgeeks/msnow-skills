@@ -129,6 +129,13 @@ export async function setupFactory(t: TestContext, opts: { script?: Script } = {
       });
       return { status: res.status, json: await res.json() as { error?: { code: string; message: string } } };
     },
+    /** Legacy `{decision}` body, still accepted until the CLI sends actions: for decisions the table has no direction for. */
+    async rawLegacyDecide(gateId: number, decision: string, note?: string) {
+      const res = await fetch(`${base}/api/gates/${gateId}/decision`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ decision, note }),
+      });
+      return { status: res.status, json: await res.json() as { error?: { code: string; message: string } } };
+    },
     gh(): { prs: Record<string, { state: string; branch: string; body: string; comments: string[] }> } {
       return existsSync(ghState) ? JSON.parse(readFileSync(ghState, 'utf8')) : { prs: {} };
     },

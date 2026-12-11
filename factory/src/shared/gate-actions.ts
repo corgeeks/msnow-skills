@@ -20,15 +20,14 @@ const act = (label: string, decision: GateDecision, consequence: string, note: s
 
 const CANCEL = 'Cancel item';
 const PR_NOTE = 'The PR close comment if a PR was open; kept on the gate record and in the brief.';
-const stop = (discards: string) => act(CANCEL, 'reject', `Closes any open PR and ends the item: run and item cancelled, retro. ${discards}`, PR_NOTE);
-const STOP_ALL = stop('Remote branch if pushed, staged artifacts, worktree and local branch are removed.');
+const STOP_ALL = act(CANCEL, 'reject', 'Closes the PR if one is open and ends the item: run and item cancelled, retro. Remote branch if pushed, staged artifacts, worktree and local branch are removed.', PR_NOTE);
 const KEPT = 'Branch, worktree and anything already pushed are kept; item active, run resumes.';
 
 /** Class → direction → action; a missing direction has none. */
 export const GATE_ACTIONS: Record<GateClass, Partial<Record<Direction, GateAction>>> = {
   merge: {
     forward: act('Merge', 'approve', 'Squash merge pinned to the run head, then retro. Item done; remote branch, worktree and local branch are removed.', 'A PR comment, posted before the merge.'),
-    back: act('Request changes', 'changes', 'A new round on the same branch: build, test, a second opinion, test, then the PR updates and a new merge gate opens. PR, branch and worktree are kept; item stays active, run resumes.', 'Builder and reviewer prompts, and a PR comment recording the request.', true),
+    back: act('Request changes', 'changes', 'A new round on the same branch: build, test, a new second opinion (the builder answers a concern, then test again), then the PR updates and a new merge gate opens. PR, branch and worktree are kept; item stays active, run resumes.', 'Builder and reviewer prompts, and a PR comment recording the request.', true),
     stop: act(CANCEL, 'reject', 'Closes the PR and ends the item: run and item cancelled, retro. Remote branch, staged artifacts, worktree and local branch are removed.', 'The PR close comment; kept on the gate record and in the brief.'),
   },
   review_budget: {
@@ -47,7 +46,7 @@ export const GATE_ACTIONS: Record<GateClass, Partial<Record<Direction, GateActio
   plan: {
     forward: act('Create children', 'approve', 'Children are created ready (not queued), then retro. Item becomes a ready container, run completed; worktree and local branch are removed.', 'Prepended to every child\'s body under a "Note from the plan gate" heading.'),
     back: act('Re-plan', 'changes', 'The next dispatch starts a new plan attempt. Run cancelled, item queued, retro; worktree and local branch are removed.', 'The new attempt\'s planner prompt, with the previous proposal.', true),
-    stop: stop('Staged artifacts, worktree and local branch are removed.'),
+    stop: act(CANCEL, 'reject', 'Ends the item: run and item cancelled, retro. Staged artifacts, worktree and local branch are removed; no PR was opened.', 'Kept on the gate record and in the brief.'),
   },
 };
 
