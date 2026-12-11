@@ -247,7 +247,7 @@ export function createStore(db: DatabaseSync, bus: Bus) {
         f.status ?? null, f.parent_id ?? null, f.type ?? null);
     },
 
-    getItemDetail(id: number): ItemDetail {
+    getItemDetail(id: number): Omit<ItemDetail, 'outputs'> {
       return {
         item: getItem(id),
         deps: all<WorkItem>(`SELECT w.* FROM item_deps d JOIN work_items w ON w.id = d.depends_on_id WHERE d.item_id = ? ORDER BY w.id`, id),

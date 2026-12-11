@@ -75,7 +75,9 @@ export interface BatchItem {          // POST /api/items/batch input (import + C
 }
 export interface BatchResult { ids: Record<string, number>; created: string[]; skipped: string[] }
 export interface ItemSummary extends WorkItem { open_deps: number }   // GET /api/items
-export interface ItemDetail { item: WorkItem; deps: WorkItem[]; dependents: WorkItem[]; children: WorkItem[]; runs: Run[] }
+/** `outputs`: a folder of committed artifacts on main (D-120) with its files and README.md text (capped at 256 KiB), or null when the item has none. */
+export interface ItemOutputs { dir: string; files: string[]; readme: string | null }
+export interface ItemDetail { item: WorkItem; deps: WorkItem[]; dependents: WorkItem[]; children: WorkItem[]; runs: Run[]; outputs: ItemOutputs | null }
 export interface RunDetail { run: Run; node_runs: NodeRun[]; gates: GateView[] }
 export type ActiveRun = RunDetail & { item: WorkItem }   // GET /api/runs/active: runs in pending|running|paused, by id
 export interface Retro {

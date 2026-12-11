@@ -98,7 +98,7 @@ export async function setupFactory(t: TestContext, opts: { script?: Script } = {
   };
   const newEngine = () => createEngine({ store, bus, config, paths, runSession: recordingRunSession, worktrees, forge, committer, tickMs: 50 });
 
-  const server = createApiServer({ store, bus, uiDir: paths.uiDir, root, maxParallel: config.loop.maxParallel, config, artifactsDir: paths.artifactsDir });
+  const server = createApiServer({ store, bus, uiDir: paths.uiDir, root, maxParallel: config.loop.maxParallel, config, artifactsDir: paths.artifactsDir, mainDir: paths.mainWorktree });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = (server.address() as AddressInfo).port;

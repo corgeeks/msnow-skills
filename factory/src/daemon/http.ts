@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
-import { symlinked } from './artifacts.ts';
+import { itemOutputs, symlinked } from './artifacts.ts';
 import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
 import { git } from './git.ts';
@@ -144,8 +144,8 @@ function checkLearn(store: Store, gateId: number, note: string | undefined): voi
   checkProjects(store, proposals, resolveRoutes(proposals, note ?? null, challengeOf(rows)));
 }
 
-export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; root: string; artifactsDir: string; maxParallel: number; config: Config; mainHealth?: () => MainHealth | undefined }): http.Server {
-  const { store, bus, root, artifactsDir, config } = opts;
+export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; root: string; artifactsDir: string; mainDir: string; maxParallel: number; config: Config; mainHealth?: () => MainHealth | undefined }): http.Server {
+  const { store, bus, root, artifactsDir, mainDir, config } = opts;
   const uiDir = resolve(opts.uiDir);
 
   /** An open gate gets its `actions`, a closed one what it `taken` (Gate actions, section 5). Live values come from the engine's own helpers. */
@@ -192,7 +192,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         return store.listItems({ status: status as never, parent_id: intParam(q, 'parent'), type: q.get('type') || undefined });
       },
     },
-    { method: 'GET', pattern: /^\/api\/items\/(\d+)$/, handler: ({ m }) => store.getItemDetail(Number(m[1])) },
+    { method: 'GET', pattern: /^\/api\/items\/(\d+)$/, handler: ({ m }) => ({ ...store.getItemDetail(Number(m[1])), outputs: itemOutputs(mainDir, Number(m[1])) }) },
     { method: 'GET', pattern: /^\/api\/items\/(\d+)\/brief$/, handler: ({ m }) => renderBrief(store, Number(m[1])) },
     {
       method: 'POST', pattern: /^\/api\/items$/, handler: async ({ body }) => {
