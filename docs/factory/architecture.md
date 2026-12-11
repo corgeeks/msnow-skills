@@ -11,7 +11,7 @@ The factory is a local system that runs SDLC loops as DAGs: **Intake → Plan �
 - Stores work items, deps, runs, node runs, gates, events, and retros in one SQLite DB. By default it is personal (`git.commitState: false`, D-60, D-158): nothing is committed and `.factory/live/factory.db` is the only up-to-date copy. With `git.commitState: true` (shared mode, D-04) the daemon also snapshots it to `main` as `.factory/factory.db`. A snapshot already tracked on `origin/main` stays there and in Git history, but goes stale in personal mode.
 - Imports YAML PRDs (`factory import`) and takes ad-hoc items (`factory add`).
 - Dispatches explicitly started (`factory start`) items as their deps finish, at most `loop.maxParallel` at a time.
-- Serves a React UI with live updates over SSE. The UI reads and decides gates (approve, reject, override with a note, D-54); it makes no other mutation.
+- Serves a React UI with live updates over SSE. The UI reads and decides gates (the actions of **Gate actions**, with a note, D-54); it makes no other mutation.
 
 **v0 does not:** review plans across model families, edit proposals inside the plan gate, produce non-code deliverables (gate artifacts are review material only, D-112), apply retro learnings without a decided `learn` gate (D-130c) or start learn runs automatically, mutate anything from the UI except gate decisions, configure gates per node, restart itself after a self-merge, or use any harness other than omp. One user, one workstation, localhost only, GitHub only. Those are the v1 backlog (section 9).
 
@@ -347,7 +347,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 
 | File | Owns |
 |------|------|
-| `lib/api.ts` | Typed GET paths and `fetchJson`; `postJson` and `decideGate` (the UI's only mutation, D-54); re-exports shared types and, at runtime, `isCostGate`. |
+| `lib/api.ts` | Typed GET paths and `fetchJson`; `postJson` and `decideGate(id, direction, note)` (the UI's only mutation, D-54); re-exports the shared types, `GateView` and `Direction` among them. |
 | `lib/events.ts` | Shared `EventSource` and `useResource` / activity hooks that refetch on events; `useLatestActivity` keeps the newest `activity` frame per run. |
 | `lib/running.ts` | `classify(ActiveRun)` → `running` / `waiting` / `stalled`, `stalledWhy` (the recorded state behind Stalled) and `queueReasons` (queued items in dispatch order, each with why it is not dispatching, computed once per snapshot) (D-111); used by the Running page and the sidebar count. |
 | `lib/active-runs.tsx` | `ActiveRunsProvider` (mounted in the root layout) holds the one `/api/runs/active` snapshot; the sidebar badge and `/running` both read it through `useActiveRuns` (D-111). |
@@ -355,6 +355,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `lib/templates.ts` | Static workflow graphs for `change`, `plan` and `learn`, mirroring sections 5, 5a and 5b; unknown templates have none. |
 | `lib/status-colors.ts` | Node status colors shared by the graph and the trace; `awaiting` (amber) marks a node with an open gate. |
 | `components/flow/flow-graph.tsx` | Read-only `@xyflow/react` DAG: own longest-path layered layout (back edges dashed, ignored by layout), optional per-node `href`, `compact` mode (smaller boxes and spacing, same text size). |
+| `components/runs/gate-card.tsx` | Gate card: question, recommendation and, while open, the note box with one button per eligible `actions` entry (label, direction, `consequence`, note destination) and the CLI disclosure; closed, the `taken` badge. Labels per class: `ui-design.md`. |
 | `components/runs/trace.tsx` | Run waterfall: one row per node run, bar offset/width relative to the run's start..end (or now), clamping rows outside it; running rows ignore `ended_at` and tick each second. |
 | `lib/utils.ts` | shadcn `cn` re-export. |
 | `components/layout.tsx` | `Stack`, `Inline` (fixed `space` scale) and `Surface` (titled container); see `ui-design.md`. |
@@ -370,7 +371,7 @@ Verified locally on omp 19.1.0 and Node 24.16; keep them unless re-verified.
 | `routes/projects.tsx` | Projects table (key, name, description, counts by status from `GET /api/projects`); each key links to `/projects/$key` (D-90). |
 | `routes/projects_.$key.tsx` | The project's work-item tree: the same filter bar, tree and sort as `/` (`components/items/items-view.tsx`) with the Project filter replaced by the path key; unknown key shows `Project not found` (D-90). |
 | `lib/item-tree.ts`, `lib/items-search.ts` | Pure tree building and matching (`treeRows`, `itemMatcher`, `itemLabel`) and the shared URL search schema (D-90). |
-| `routes/gates.tsx` | Open and recently closed gates with selectable approve/reject commands. A `plan` gate's recommendation renders as scrollable markdown. |
+| `routes/gates.tsx` | Open and recently closed gates; each open card has one button per eligible entry of the gate's `actions` and its `factory forward|back|stop` commands (D-54). A `plan` gate's recommendation renders as scrollable markdown. |
 
 ## 8. Decision log
 
@@ -638,10 +639,10 @@ Decision-log entries are named after the work item that makes them: `D-<item id>
 - Decision: `caps.itemCostUsd` is a map `{heavy: 8, standard: 3, light: 1}` that replaces the number; the gate uses the item's tier (null → standard). The effective cap is `spend at the latest approved cost gate + tier cap` (no approval: the tier cap). The spend at a gate is parsed from its question (`has spent $<x> (cap`), which already carries it exactly (whole micro-dollars), so no schema change. Comparison is in whole micro-dollars and the tier cap counts as at least 1 micro-dollar, so an accepted sub-micro-dollar cap (e.g. `1e-7`) still gives strictly positive headroom: approval always lets one more session start instead of reopening the gate on the same rounded spend.
 - Consequences: An approval always lets the next session start, whatever the overshoot; it stops being a fixed multiple of the cap. The question wording is now load-bearing (`costGateSpend` throws on an unreadable one). A tier cap below $0.000001 behaves as $0.000001. Per-session caps by tier remain out of scope.
 
-### D-54 UI gate decisions behind a mutation guard (amended by D-119)
+### D-54 UI gate decisions behind a mutation guard (amended by D-119, D-148)
 - Context: #80: gates could only be decided from the CLI, so the UI was a place to see a pending gate but not act on it. A browser that can POST to `127.0.0.1` can also be driven by any web page the user visits (a cross-site form or `fetch` with `text/plain` needs no CORS preflight), so enabling UI mutations without a guard would allow drive-by approval.
-- Decision: The gate card (`/gates`, `/runs/:id`) shows a note box with Approve and Reject (inline confirmation), plus Override on `failure` gates at `review` or `test` (not cost gates: `isCostGate`; the daemon refuses it); the CLI commands stay in a collapsed disclosure. It posts to the existing decision endpoint, shows the server's error message inline, and updates through the existing SSE refetch. The daemon rejects every `POST`/`PATCH`/`DELETE` request (the guard runs before path dispatch, so it covers every path, not just `/api`) unless `Content-Type` is `application/json` (415 `unsupported_media_type`) and, when an `Origin` header is present, it equals `http://127.0.0.1:<port>` or `http://localhost:<port>` for the daemon's own port, built with `new URL(...).origin` (port 80 is omitted, as browsers do) (403 `forbidden_origin`). Requests without `Origin` (the CLI, harness) pass.
-- Consequences: Any local process without a browser can still call the API (single-user localhost, D-02). A page served from another local port is refused. Clients must send JSON content-type even on bodiless `DELETE`. Gate options, artifacts, approver kinds, plan editing in the gate, and other UI mutations stay out of scope.
+- Decision: The gate card (`/gates`, `/runs/:id`) shows a note box and one button per eligible entry of the gate's `actions` (D-146), labelled with the action's `label` and its direction, with the entry's `consequence` and `note` destination under it; a button whose `noteRequired` is set stays disabled until the note is non-empty. Cancel item keeps an inline confirmation. The CLI commands (`factory forward|back|stop <id>`, available directions only) stay in a collapsed disclosure. It posts `{action, note}` to the existing decision endpoint, shows the server's error message inline, and updates through the existing SSE refetch; a closed gate's badge shows `taken` (`Rework · back`). The learn gate has no `actions`, so its card offers Apply proposals and Cancel item itself. The daemon rejects every `POST`/`PATCH`/`DELETE` request (the guard runs before path dispatch, so it covers every path, not just `/api`) unless `Content-Type` is `application/json` (415 `unsupported_media_type`) and, when an `Origin` header is present, it equals `http://127.0.0.1:<port>` or `http://localhost:<port>` for the daemon's own port, built with `new URL(...).origin` (port 80 is omitted, as browsers do) (403 `forbidden_origin`). Requests without `Origin` (the CLI, harness) pass.
+- Consequences: Any local process without a browser can still call the API (single-user localhost, D-02). A page served from another local port is refused. Clients must send JSON content-type even on bodiless `DELETE`. The buttons come from `actions`, so the card has no per-class rules; a new action needs only its label in `ui-design.md`. Approver kinds, plan editing in the gate, and other UI mutations stay out of scope.
 
 ### D-55 UI elevation surfaces and HMI status palette
 - Context: The UI was white-on-white with many status hues, so nothing stood out.
