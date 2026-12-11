@@ -62,6 +62,38 @@ Put material that helps the human review the plan in `{{artifacts_dir}}` (outsid
 - `decision`: the child is a choice with lasting consequences (system structure, data model, a dependency, a public interface). An agent drafts the options as an ADR, the human picks one at a decision gate, and the ADR is committed in its artifact folder; later siblings read it.
 - `design`: the child is UI/UX work that needs a look before it is built. An agent draws wireframe options, the human picks one at a design gate, and the final design (README and wireframe) is committed in its artifact folder; later siblings read it. Use it before a `change` child that builds the UI.
 - `external`: the child is a step only a human with an outside tool can do, such as Claude Design mockups. There is no model session: the human puts the files in the item's worktree and approves, they are committed and merged without a model review, and later siblings read them like any other artifact. List it in `depends_on` of the children that need its files.
+- `learn`: added by hand from run history. Never give a child this template.
+
+## Composing
+
+A broad item is a few small templates in order, not one big `change`. Split by kind of work:
+
+- `research` for unknowns: what the code does, what users need, what a library can do.
+- `decision` for a choice with lasting consequences (data model, dependency, public interface).
+- `design` before a UI build.
+- `external` for a step only a human with an outside tool can do.
+- `change` for refactors and builds that fit one pull request.
+- `plan` for any part still too broad for one pull request.
+
+Order the children research → decision → design → refactor → build with `depends_on`: each child lists the earlier children whose output it needs. Their outputs reach it automatically through **Finished sibling outputs**; do not copy their content into the child body, and name in the body only what to do with them.
+
+Example. Item: "show gantt-style timelines of the factory".
+
+```json
+{
+  "summary": "Research what users need and how the data is shaped, decide the data model, design the timeline, tidy the code it builds on, then build.",
+  "children": [
+    { "title": "Research: what a factory timeline must show", "body": "**Do:** ...", "tier": "standard", "template": "research", "depends_on": [] },
+    { "title": "Research: data model for run and node timings", "body": "**Do:** ...", "tier": "standard", "template": "research", "depends_on": [] },
+    { "title": "Decide the timeline data model", "body": "**Do:** ...", "tier": "heavy", "template": "decision", "depends_on": [1] },
+    { "title": "Design the timeline view", "body": "**Do:** ...", "tier": "standard", "template": "design", "depends_on": [0, 2] },
+    { "title": "Refactor timing code for quality", "body": "**Do:** ...", "tier": "standard", "template": "change", "depends_on": [2] },
+    { "title": "Build the timeline view", "body": "**Do:** ...", "tier": "heavy", "template": "plan", "depends_on": [3, 4] }
+  ]
+}
+```
+
+The build is a `plan` because it is still too broad for one pull request; it is split again once its research, decision, design and refactor are merged.
 
 ## Output
 

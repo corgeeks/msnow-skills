@@ -24,8 +24,20 @@ import { makeRepos } from './fixtures/git-repos.ts';
 const FAKE_OMP = new URL('./fakes/fake-omp.ts', import.meta.url).pathname;
 const FAKE_GH = new URL('./fakes/fake-gh.ts', import.meta.url).pathname;
 
-export type Role = 'build' | 'review';
-export type Script = (call: { role: Role; n: number }) => Record<string, string>;
+export type Role = 'build' | 'review' | 'plan';
+export type Script = (call: { role: Role; n: number; prompt: string }) => Record<string, string>;
+
+/** A build session that writes `files` (repo-relative path → content) and commits them. */
+export const writes = (files: Record<string, string>): Record<string, string> => ({
+  FAKE_OMP_SCENARIO: 'edit',
+  FAKE_OMP_EDIT: Object.entries(files).map(([path, text]) =>
+    `mkdir -p '${path.slice(0, path.lastIndexOf('/'))}' && printf %s '${Buffer.from(text).toString('base64')}' | base64 -d > '${path}'`).join(' && ')
+    + ` && git add -A && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm feat`,
+});
+/** A planner session whose final message holds `plan`. */
+export const proposes = (plan: object): Record<string, string> => ({ FAKE_OMP_SCENARIO: 'complete', FAKE_OMP_TEXT: '```json\n' + JSON.stringify(plan) + '\n```' });
+/** The folder a build prompt names for its committed output. */
+export const outputDir = (prompt: string): string => /committed instead, in `([^`]+)\/`/.exec(prompt)![1];
 
 export const APPROVE = '```json\n{"verdict":"approve","findings":[]}\n```';
 export const defaultScript: Script = ({ role, n }): Record<string, string> => role === 'build'
@@ -87,12 +99,13 @@ export async function setupFactory(t: TestContext, opts: { script?: Script } = {
   };
 
   const prompts: { role: Role; n: number; prompt: string }[] = [];
-  const counts = { build: 0, review: 0, settled: 0 };
+  const counts = { build: 0, review: 0, plan: 0, settled: 0 };
   const recordingRunSession: typeof runSession = (prompt, o) => {
-    const role: Role = Object.values(config.roles.executor).includes(o.model) ? 'build' : 'review';
+    // The planner runs on an executor model, so its prompt tells it from a build.
+    const role: Role = prompt.startsWith('# Plan work item') ? 'plan' : Object.values(config.roles.executor).includes(o.model) ? 'build' : 'review';
     const n = ++counts[role];
     prompts.push({ role, n, prompt });
-    const vars = Object.entries(script({ role, n })).map(([k, v]) => `${k}=${v}`);
+    const vars = Object.entries(script({ role, n, prompt })).map(([k, v]) => `${k}=${v}`);
     return runSession(prompt, { ...o, command: ['env', ...vars, process.execPath, FAKE_OMP], graceMs: { ready: 2000, exit: 500, abort: 500 } })
       .finally(() => counts.settled++);
   };
