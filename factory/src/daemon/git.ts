@@ -38,15 +38,17 @@ export class GitError extends Error {
   }
 }
 
-export function git(cwd: string, args: string[], o?: { env?: NodeJS.ProcessEnv; maxBuffer?: number }): string {
+/** `raw`: stdout as is (default: trimmed), for NUL-separated lists and file contents. */
+export function git(cwd: string, args: string[], o?: { env?: NodeJS.ProcessEnv; maxBuffer?: number; raw?: boolean }): string {
   try {
-    return execFileSync('git', args, {
+    const out = execFileSync('git', args, {
       cwd,
       env: o?.env ?? { ...process.env, ...gitRemoteEnv() },
       encoding: 'utf8',
       ...(o?.maxBuffer ? { maxBuffer: o.maxBuffer } : {}),
       stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim();
+    });
+    return o?.raw ? out : out.trim();
   } catch (e) {
     const err = e as { stderr?: string; status?: number | null };
     const stderr = (err.stderr ?? '').trim();

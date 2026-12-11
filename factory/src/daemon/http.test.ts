@@ -347,6 +347,7 @@ test('an unknown template is a 400 on POST, batch and PATCH; a known one is stor
   const p = await call('PATCH', `/api/items/${a.json.id}`, { template: 'nope' });
   assert.deepEqual([p.status, p.json.error.code], [400, 'bad_request']);
   assert.equal((await call('PATCH', `/api/items/${a.json.id}`, { template: 'change' })).json.template, 'change');
+  assert.equal((await call('POST', '/api/items', { title: 'r', template: 'research' })).json.template, 'research');
 });
 
 test('mutation guard: cross-origin 403, non-JSON 415, same-origin and Origin-less JSON pass', async (t) => {
@@ -627,4 +628,22 @@ test('GET /api/items/:id: outputs is the item\'s committed folder on main, null 
   assert.equal((await call('GET', `/api/items/${b.id}`)).json.outputs, null);
   writeFileSync(join(folder, 'README.md'), 'x'.repeat(300 << 10));
   assert.equal((await call('GET', `/api/items/${a.id}`)).json.outputs.readme.length, 256 << 10);
+});
+
+test('GET /api/items/:id: outputs are not read through a symlinked artifacts root; a FIFO README is not read', async (t) => {
+  const { call, dir, store } = await setup(t);
+  const a = store.createItem({ title: 'Linked' });
+  const outside = join(dir, 'outside');
+  mkdirSync(join(outside, `${a.id}-linked`), { recursive: true });
+  writeFileSync(join(outside, `${a.id}-linked`, 'README.md'), 'secret');
+  mkdirSync(join(dir, 'main/docs/factory'), { recursive: true });
+  const root = join(dir, 'main/docs/factory/artifacts');
+  symlinkSync(outside, root);
+  assert.equal((await call('GET', `/api/items/${a.id}`)).json.outputs, null);
+
+  rmSync(root);
+  const b = store.createItem({ title: 'Fifo' });
+  mkdirSync(join(root, `${b.id}-fifo`), { recursive: true });
+  execFileSync('mkfifo', [join(root, `${b.id}-fifo`, 'README.md')]);
+  assert.equal((await call('GET', `/api/items/${b.id}`)).json.outputs.readme, null);
 });

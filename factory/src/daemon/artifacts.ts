@@ -159,19 +159,61 @@ export function siblingOutputs(store: Store, cwd: string, item: WorkItem): strin
 
 const MAX_README = 256 << 10;
 
-/** Item `id`'s committed folder under `mainDir` with its files and README.md (regular file only, first 256 KiB), or null when it has no folder. */
+/** Item `id`'s committed folder under `mainDir` with its files and README.md (regular file only, first 256 KiB), or null when it has no folder or a path component of it is a symlink (D-126). */
 export function itemOutputs(mainDir: string, id: number): ItemOutputs | null {
   const dir = findArtifactDir(mainDir, id);
   if (!dir) return null;
+  const parts = dir.split('/');
+  if (symlinked(...parts.map((_, i) => join(mainDir, ...parts.slice(0, i + 1))))) return null; // never list or read outside the worktree
   let readme: string | null = null;
   try {
-    const fd = openSync(join(mainDir, dir, 'README.md'), constants.O_RDONLY | constants.O_NOFOLLOW);
+    const fd = openSync(join(mainDir, dir, 'README.md'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); // O_NONBLOCK: a FIFO must not block the daemon
     try {
       if (fstatSync(fd).isFile()) {
         const buf = Buffer.alloc(MAX_README);
         readme = buf.toString('utf8', 0, readSync(fd, buf, 0, MAX_README, 0));
       }
     } finally { closeSync(fd); }
-  } catch { /* no README, or a symlink: none */ }
+  } catch { /* no README, a symlink or a FIFO: none */ }
   return { dir, files: listArtifactFiles(mainDir, dir), readme };
 }
+
+// D-121: an artifact template is the `change` loop whose deliverable is the committed folder `artifactDir(item)`, not code.
+export interface ArtifactProfile {
+  /** `prompts/templates/<brief>.md`: the executor's `## Output` section, rendered with `artifact_dir`. */
+  brief: string;
+  /** The reviewer's `## Focus` section, rendered with `artifact_dir`. */
+  reviewFocus: string;
+  /** Pure: why the branch fails the check, [] if it passes. `changedFiles` are repo-relative; `readFile` returns undefined for a file that is missing or not a regular file. */
+  checkArtifact(changedFiles: string[], readFile: (path: string) => string | undefined, dir: string): string[];
+}
+
+/** The heading lines of a Markdown document (indent of up to 3 spaces and trailing whitespace dropped), outside fenced code blocks. */
+function headingLines(md: string): Set<string> {
+  const out = new Set<string>();
+  let fence: string | undefined; // the opening run of ` or ~ while inside a fence
+  for (const line of md.split('\n')) {
+    const f = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.trimEnd());
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim()) fence = undefined;
+    } else if (f && !(f[1][0] === '`' && f[2].includes('`'))) fence = f[1];
+    else if (/^ {0,3}#/.test(line)) out.add(line.trim());
+  }
+  return out;
+}
+
+/** A check that `dir/README.md` is a regular file with every heading (outside code fences), and that no changed file is outside `dir/`. */
+const folderCheck = (headings: string[]): ArtifactProfile['checkArtifact'] => (changedFiles, readFile, dir) => {
+  const readme = readFile(`${dir}/README.md`);
+  const found = readme === undefined ? undefined : headingLines(readme);
+  return [
+    ...(!found ? [`${dir}/README.md is missing or not a regular file`] : headings.filter((h) => !found.has(h)).map((h) => `${dir}/README.md has no \`${h}\` heading`)),
+    ...changedFiles.filter((f) => !f.startsWith(`${dir}/`)).map((f) => `${f} is outside ${dir}/`),
+  ];
+};
+
+export const RESEARCH: ArtifactProfile = {
+  brief: 'research',
+  reviewFocus: 'This is a research item. Its deliverable is the document `{{artifact_dir}}/README.md`, with any supporting files beside it, not code: do not review code. Read it against its sources: open the `path:line`s and URLs; read a cited command before running it, rerun it only if it is a safe read-only check, and otherwise say you could not verify it. Tell the human about claims that cite no source or a source that does not say what is claimed, citations you could not verify, findings the question needs but the document lacks, confidence stated higher than the evidence supports, a recommendation that does not follow from the findings, and changes outside `{{artifact_dir}}/` or beyond the question.',
+  checkArtifact: folderCheck(['## Question', '## Findings', '## Options and implications', '## Confidence and unknowns', '## Recommendation']),
+};

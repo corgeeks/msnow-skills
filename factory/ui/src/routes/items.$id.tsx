@@ -80,7 +80,7 @@ function Page() {
       {outputs && (
         <Surface title="Outputs">
           <Stack space="100">
-            {outputs.readme !== null && <Markdown text={outputs.readme} />}
+            {outputs.readme !== null && <Markdown text={outputs.readme} inert />}
             <ul className="text-sm">
               {outputs.files.map((f) => {
                 const path = `${outputs.dir}/${f}`;

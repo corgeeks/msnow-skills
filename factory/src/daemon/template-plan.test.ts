@@ -40,7 +40,8 @@ test('parsePlan: rejects cycles, bad indexes, unknown template or tier, empty fi
   assert.throws(() => parsePlan(plan([child({ depends_on: [-1] })])), /out of range/);
   assert.throws(() => parsePlan(plan([child({ depends_on: [0.5] })])), /out of range/);
   assert.throws(() => parsePlan(plan([child({ depends_on: [0] })])), /itself/);
-  assert.throws(() => parsePlan(plan([child({ template: 'research' })])), /unknown template/);
+  assert.throws(() => parsePlan(plan([child({ template: 'decision' })])), /unknown template/);
+  assert.equal(parsePlan(plan([child({ template: 'research' })])).children[0].template, 'research');
   assert.throws(() => parsePlan(plan([child({ template: 'learn' })])), /unknown template "learn"/); // a planner never schedules learn runs
   assert.throws(() => parsePlan(plan([child({ tier: 'huge' })])), /unknown tier/);
   assert.throws(() => parsePlan(plan([child({ title: ' ' })])), /title/);

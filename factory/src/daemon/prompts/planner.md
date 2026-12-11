@@ -44,7 +44,7 @@ Put material that helps the human review the plan in `{{artifacts_dir}}` (outsid
 
 1. Read {{#architecture_doc}}{{architecture_doc}}, then {{/architecture_doc}}the code this item touches. Ground the plan in what exists.
 2. Propose children for **this item only, one level deep**. Do not plan grandchildren.
-3. Prefer few children, each the size of one pull request. Mark a child `plan` only when it is itself too broad for one PR; otherwise `change`.
+3. Prefer few children, each the size of one pull request. Pick each child's `template` from **Templates** below.
 4. Each child body is a complete task spec that an executor can follow without this conversation. Use these sections:
    - **Do:** the concrete changes.
    - **Out of scope:** what this child must not do.
@@ -54,6 +54,12 @@ Put material that helps the human review the plan in `{{artifacts_dir}}` (outsid
 7. Set `test_cmd` only if the child needs a test command other than the repository default.
 8. If the plan changes data flow or system structure, add one small mermaid flowchart (a ` ```mermaid ` fenced block) in `summary` or in the relevant child body, showing only the components the plan touches. Inside the JSON, write it as a string with `\n` escapes.
 
+## Templates
+
+- `change`: the child changes code, docs or config in one pull request. The default.
+- `plan`: the child is itself too broad for one pull request and must be split again.
+- `research`: the child answers a question with a committed, sourced research document (`README.md` in its artifact folder), not code; later siblings read it.
+
 ## Output
 
 End your reply with exactly one fenced `json` block, and nothing after it:
@@ -62,7 +68,7 @@ End your reply with exactly one fenced `json` block, and nothing after it:
 {
   "summary": "what the plan does and why it is split this way",
   "children": [
-    { "title": "...", "body": "**Do:** ...\n\n**Out of scope:** ...\n\n**Done when:** ...", "tier": "heavy" | "standard" | "light", "template": "change" | "plan", "depends_on": [] }
+    { "title": "...", "body": "**Do:** ...\n\n**Out of scope:** ...\n\n**Done when:** ...", "tier": "heavy" | "standard" | "light", "template": "change" | "plan" | "research", "depends_on": [] }
   ]
 }
 ```
