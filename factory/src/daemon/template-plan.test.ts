@@ -83,7 +83,7 @@ test('nextStep: plan → gate → decision; cost cap; interrupted rows', () => {
   assert.deepEqual(step([ip]), { kind: 'plan', row: ip });
   const ig = nr(2, 'plan_gate', 'failed', INTERRUPTED);
   assert.deepEqual(step([done, ig]), { kind: 'revive', row: ig });
-  assert.deepEqual(step([ip], [gate(3, 'plan', 'failure', 'reject', 'Item #1 has spent $2 (cap $2). Continue?')]), { kind: 'failure_reject' });
+  assert.deepEqual(step([ip], [gate(3, 'plan', 'failure', 'reject', 'Item #1 has spent $2 (cap $2). Continue?')]), { kind: 'stop' });
 });
 
 // ── runPlan against a real store, worktree and fake-omp ──
@@ -258,6 +258,28 @@ test('an ancestor cycle fails the run (D-41) before the planner session', async 
   assert.equal(f.store.getItem(f.item.id).status, 'ready');
   assert.match(f.store.getRetro(a.runId)!.notes, /^node plan errored: ancestor cycle at item #/);
   assert.equal(f.store.listGates({ run_id: a.runId }).length, 0);
+});
+
+test('a rejected cost gate cancels the item and removes the worktree and local branch; nothing is pushed', async (t) => {
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
+  // An earlier attempt spent the whole tier cap.
+  const prior = f.store.createRun({ item_id: f.item.id, template: 'plan', attempt: 9 });
+  const spent = f.store.createNodeRun({ run_id: prior.id, node: 'plan', iteration: 1 });
+  f.store.transitionNodeRun(spent.id, 'pending', 'running');
+  f.store.updateNodeRun(spent.id, { cost_usd: config.caps.itemCostUsd.standard });
+  f.store.transitionNodeRun(spent.id, 'running', 'completed');
+  const a = f.start(1);
+  await a.run();
+  assert.match(f.store.listGates({ run_id: a.runId, open: true })[0].question, /^Item #\d+ has spent \$/);
+  f.decide(a.runId, 'reject');
+  await a.run();
+  assert.equal(f.store.getRun(a.runId).status, 'cancelled');
+  assert.equal(f.store.getItem(f.item.id).status, 'cancelled');
+  assert.ok(f.store.getRetro(a.runId));
+  assert.equal(f.prompts.length, 0);
+  assert.ok(!existsSync(a.wt.path));
+  assert.throws(() => git(f.repos.root, ['rev-parse', '--verify', `refs/heads/${a.wt.branch}`]));
+  assert.deepEqual(f.forgeCalls, []);
 });
 
 for (const decision of ['approve', 'reject'] as const) {

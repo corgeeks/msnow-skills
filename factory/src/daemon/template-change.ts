@@ -37,7 +37,7 @@ export type Step =
   | { kind: 'open_failure_gate'; node: 'build' | 'test' | 'review'; count: number } // `review`: only gates opened before D-162
   | { kind: 'open_cost_gate'; node: 'build' | 'review'; spent: number; cap: number }
   | { kind: 'revive'; row: NodeRun } // interrupted merge_gate row: back to running, then re-derive
-  | { kind: 'wait' | 'finalize' | 'merge_reject' | 'failure_reject' | 'retro' | 'done' };
+  | { kind: 'wait' | 'finalize' | 'stop' | 'retro' | 'done' };
 
 type Out = { pre_sha?: string; rules?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string };
 const parse = (s: string | null | undefined): Out => { try { return JSON.parse(s ?? '') ?? {}; } catch { return {}; } };
@@ -73,7 +73,7 @@ function derive({ run, nodeRuns, gates, retro, config }: StepInput): Step {
   const terminal = run.status === 'completed' || run.status === 'cancelled' || run.status === 'failed';
   // A rejected cost gate ends the run even if recovery left an interrupted node behind: retrying it would only reopen the gate.
   const last = latest(gates);
-  if (last && isCostGate(last) && last.decision === 'reject') return terminal ? { kind: retro ? 'done' : 'retro' } : { kind: 'failure_reject' };
+  if (last && isCostGate(last) && last.decision === 'reject') return terminal ? { kind: retro ? 'done' : 'retro' } : { kind: 'stop' };
   const interrupted = nodeRuns.find((n) => n.status === 'failed' && n.output === INTERRUPTED);
   if (interrupted) {
     const { node, iteration } = interrupted;
@@ -92,7 +92,7 @@ function derive({ run, nodeRuns, gates, retro, config }: StepInput): Step {
   if (mg) {
     const g = latest(gates.filter((x) => x.node === 'merge_gate'));
     if (!g) return { kind: 'open_merge_gate', iteration: mg.iteration, row: mg.status === 'running' ? mg : undefined };
-    return g.decision === 'approve' ? { kind: 'merge', iteration: mg.iteration } : { kind: 'merge_reject' };
+    return g.decision === 'approve' ? { kind: 'merge', iteration: mg.iteration } : { kind: 'stop' };
   }
   if (lastRow(nodeRuns, 'pr')?.status === 'completed') return { kind: 'open_merge_gate', iteration: it };
   const override = overrideOf(nodeRuns, gates);
@@ -100,7 +100,7 @@ function derive({ run, nodeRuns, gates, retro, config }: StepInput): Step {
   const review = lastRow(nodeRuns, 'review', it);
   const verdict = review?.status === 'completed' ? parse(review.output).verdict : undefined;
   if (verdict === 'approve') return { kind: 'pr', iteration: it };
-  if (gate?.kind === 'failure' && gate.decision === 'reject') return { kind: 'failure_reject' };
+  if (gate?.kind === 'failure' && gate.decision === 'reject') return { kind: 'stop' };
 
   if (it === 0) return { kind: 'build', iteration: 1 };
   const build = lastRow(nodeRuns, 'build', it)!;
@@ -390,32 +390,8 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         if (existsSync(w)) wt.removeWorktree(paths.root, w, { deleteBranch: r.branch });
         return;
       }
-      case 'merge_reject': {
-        const g = latest(gates.filter((x) => x.node === 'merge_gate'))!;
-        const n = r.pr_number!;
-        const mg = lastRow(rows, 'merge_gate');
-        if (mg?.status === 'running') k.cur = mg; // an unexpected error below fails this node too
-        if ((await forge.prState(n)).state === 'OPEN') {
-          halt();
-          await forge.closePr(n, g.note ?? undefined);
-        }
-        halt();
-        atomic(() => {
-          if (mg?.status === 'running') end('failed');
-          setRun('paused', 'cancelled');
-          if (item().status === 'active') setItem('active', 'ready'); // the item may already be closed, e.g. `done` after its PR was merged on GitHub
-          writeRetro(); // terminalization includes the retro: a stop during cleanup must not lose it
-        });
-        // Destructive cleanup after the outcome is committed, each step only if not stopped.
-        halt();
-        await forge.deleteRemoteBranch(r.branch!);
-        halt();
-        k.unstage();
-        if (existsSync(w)) wt.removeWorktree(paths.root, w, { deleteBranch: r.branch });
-        return;
-      }
-      case 'failure_reject':
-        k.failureReject();
+      case 'stop': // D-119 Cancel item on a merge, failure or cost gate
+        await k.stop(latest(gates)!, writeRetro);
         return;
       case 'retro':
         atomic(writeRetro);

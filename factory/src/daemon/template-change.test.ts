@@ -58,7 +58,7 @@ test('nextStep: terminal runs, open gates, merge', () => {
   assert.deepEqual(step([...pre, mg]), { kind: 'open_merge_gate', iteration: 1, row: mg });
   assert.deepEqual(step([...pre, mg], [gate('merge_gate', 'merge')]), { kind: 'wait' });
   assert.deepEqual(step([...pre, mg], [gate('merge_gate', 'merge', 'approve')]), { kind: 'merge', iteration: 1 });
-  assert.deepEqual(step([...pre, mg], [gate('merge_gate', 'merge', 'reject')]), { kind: 'merge_reject' });
+  assert.deepEqual(step([...pre, mg], [gate('merge_gate', 'merge', 'reject')]), { kind: 'stop' });
   const done = nr('merge_gate', 1, 'completed');
   assert.deepEqual(step([...pre, done], [gate('merge_gate', 'merge', 'approve')]), { kind: 'merge', iteration: 1 });
   assert.deepEqual(step([...pre, done, nr('merge', 1, 'completed')], [gate('merge_gate', 'merge', 'approve')]), { kind: 'finalize' });
@@ -78,7 +78,7 @@ test('nextStep: build budget, failure gates, review rounds', () => {
   assert.deepEqual(step(builds), { kind: 'open_failure_gate', node: 'build', count: 3 });
   assert.deepEqual(step(failedTests(1, 3), [gate('test', 'failure', 'approve')]), { kind: 'build', iteration: 4 });
   assert.deepEqual(step(failedTests(1, 6), [gate('test', 'failure', 'approve')]), { kind: 'open_failure_gate', node: 'test', count: 6 });
-  assert.deepEqual(step(failedTests(1, 3), [gate('test', 'failure', 'reject')]), { kind: 'failure_reject' });
+  assert.deepEqual(step(failedTests(1, 3), [gate('test', 'failure', 'reject')]), { kind: 'stop' });
 
   const r1 = [...ok(1), nr('review', 1, 'completed', verdict('changes'))];
   assert.deepEqual(step(r1), { kind: 'build', iteration: 2 });
@@ -99,7 +99,7 @@ test('nextStep: item spend at the tier cap opens a cost gate before a build or r
   assert.equal(step([], [], { itemCost: 2 * cap, approvedSpend: cap }).kind, 'open_cost_gate');
   const costGate = (decision: Gate['decision']) => ({ ...gate('build', 'failure', decision), question: `Item #1 has spent $2 (cap $2). Continue?` });
   assert.deepEqual(step(failedTests(1, 3), [costGate('approve')]), { kind: 'open_failure_gate', node: 'test', count: 3 });
-  assert.deepEqual(step(ok(1), [costGate('reject')], { itemCost: cap }), { kind: 'failure_reject' });
+  assert.deepEqual(step(ok(1), [costGate('reject')], { itemCost: cap }), { kind: 'stop' });
 });
 
 test('nextStep: the cap is per tier', () => {
@@ -370,7 +370,16 @@ test('happy path: merge gate, approve, merge, retro', async (t) => {
   assert.equal(f.store.listEvents({ limit: 1000 }).length, events);
 });
 
-test('build without commits fails; exhausted budget opens a failure gate; reject keeps the worktree', async (t) => {
+/** D-119 stop rule outcome: run and item cancelled, a retro, and the worktree and local branch removed. */
+const cancelled = (f: ReturnType<typeof setup>) => {
+  assert.equal(f.store.getRun(f.runId).status, 'cancelled');
+  assert.equal(f.store.getItem(f.item.id).status, 'cancelled');
+  assert.ok(f.store.getRetro(f.runId));
+  assert.equal(existsSync(f.wt.path), false);
+  assert.throws(() => git(f.root, ['rev-parse', '--verify', `refs/heads/${f.wt.branch}`]));
+};
+
+test('build without commits fails; exhausted budget opens a failure gate; reject cancels the item and removes the worktree', async (t) => {
   const f = setup(t, { script: ({ role }) => role === 'build' ? ['FAKE_OMP_SCENARIO=complete'] : [] });
   await runChange(f.ctx);
   assert.equal(f.row('build', 1)!.output, 'no commits ahead of origin/main');
@@ -384,10 +393,29 @@ test('build without commits fails; exhausted budget opens a failure gate; reject
 
   f.decide('reject');
   await runChange(f.ctx);
-  assert.equal(f.store.getItem(f.item.id).status, 'cancelled');
-  assert.equal(f.store.getRun(f.runId).status, 'failed');
-  assert.ok(existsSync(f.wt.path));
+  cancelled(f);
   assert.equal(f.store.getRetro(f.runId)!.failures.length, 3);
+  assert.deepEqual(f.calls.filter((c) => c[0] === 'closePr' || c[0] === 'deleteRemoteBranch'), []); // no PR, nothing pushed
+});
+
+test('rejecting a review-budget failure gate (opened before D-162) cancels the item and removes the worktree', async (t) => {
+  const f = setup(t);
+  f.store.transitionItem(f.item.id, 'active', 'blocked');
+  f.store.openGate({ run_id: f.runId, node: 'review', kind: 'failure', question: `#${f.item.id} thing: review failed 3 times. ${REVIEW_FINAL}` });
+  f.store.transitionRun(f.runId, 'running', 'paused');
+  f.decide('reject');
+  await runChange(f.ctx);
+  cancelled(f);
+});
+
+test('rejecting a failure gate with a PR on the run closes it with the note', async (t) => {
+  const f = setup(t, { script: ({ role }) => role === 'build' ? ['FAKE_OMP_SCENARIO=complete'] : [] });
+  await runChange(f.ctx);
+  f.store.updateRun(f.runId, { pr_number: 7 }); // e.g. a Request changes round that ran out of build attempts
+  f.decide('reject', 'not worth it');
+  await runChange(f.ctx);
+  assert.deepEqual(f.calls.filter((c) => c[0] === 'closePr'), [['closePr', 7, 'not worth it']]);
+  cancelled(f);
 });
 
 test('test failure feeds the next build; approved failure gate retries with the note; merge reject', async (t) => {
@@ -420,11 +448,9 @@ test('test failure feeds the next build; approved failure gate retries with the 
   f.decide('reject', 'wrong approach');
   await runChange(f.ctx);
   assert.deepEqual(f.calls.find((c) => c[0] === 'closePr'), ['closePr', 7, 'wrong approach']);
-  assert.equal(f.store.getRun(f.runId).status, 'cancelled');
-  assert.equal(f.store.getItem(f.item.id).status, 'ready');
-  assert.equal(existsSync(f.wt.path), false);
+  assert.deepEqual(f.calls.find((c) => c[0] === 'deleteRemoteBranch'), ['deleteRemoteBranch', f.wt.branch]);
   assert.equal(f.row('merge_gate', 4)!.status, 'failed');
-  assert.ok(f.store.getRetro(f.runId));
+  cancelled(f);
 });
 
 test('reviewer containment reverts commits and dirt but keeps the verdict', async (t) => {
@@ -609,16 +635,24 @@ test('stop during the state flush starts no destructive cleanup', async (t) => {
   assert.ok(existsSync(f.wt.path));
 });
 
-test('merge reject records its retro with the cancellation; a stop during remote deletion keeps the worktree', async (t) => {
+test('merge reject records its retro with the cancellation; a stop during remote deletion keeps the worktree, and the relaunch repeats nothing', async (t) => {
   const f = setup(t);
   await runChange(f.ctx);
   f.decide('reject', 'no');
   f.ctx.forge.deleteRemoteBranch = async () => { f.stop = true; };
   await runChange(f.ctx);
   assert.equal(f.store.getRun(f.runId).status, 'cancelled');
-  assert.equal(f.store.getItem(f.item.id).status, 'ready');
+  assert.equal(f.store.getItem(f.item.id).status, 'cancelled');
   assert.ok(f.store.getRetro(f.runId));
   assert.ok(existsSync(f.wt.path));
+
+  f.stop = false;
+  const events = f.store.listEvents({ limit: 1000 }).length;
+  const calls = f.calls.length;
+  await runChange(f.ctx); // relaunch after the daemon restarts
+  assert.equal(f.store.listEvents({ limit: 1000 }).length, events);
+  assert.equal(f.calls.length, calls);
+  assert.equal(f.rows().filter((n) => n.node === 'retro').length, 1);
 });
 
 test('merge reject after the item was closed elsewhere still ends the run and leaves the item alone', async (t) => {
@@ -697,11 +731,9 @@ test('rejecting a cost gate cancels the item even when recovery left an interrup
   f.store.transitionNodeRun(row.id, 'running', 'failed');
   f.decide('reject');
   await runChange(f.ctx);
-  assert.equal(f.store.getItem(f.item.id).status, 'cancelled');
-  assert.equal(f.store.getRun(f.runId).status, 'failed');
+  cancelled(f);
   assert.equal(f.store.listGates({ run_id: f.runId }).length, 1);
   assert.deepEqual(f.prompts.map((p) => p.role), ['build']);
-  assert.ok(f.store.getRetro(f.runId));
 });
 
 test('spend reported by a session survives post-session failure and counts toward the next run', async (t) => {

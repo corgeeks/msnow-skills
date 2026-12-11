@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { accessSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -96,7 +96,7 @@ export type RunKit = ReturnType<typeof runKit>;
 
 /** Per-run helpers. `cur` is the node run to mark failed if a step throws. */
 export function runKit(ctx: ChangeContext) {
-  const { store, bus, config, paths, worktrees: wt, runId } = ctx;
+  const { store, bus, config, paths, worktrees: wt, forge, runId } = ctx;
   let cur: NodeRun | undefined;
   const halt = () => { if (ctx.stopped()) throw STOP; };
   const run = () => store.getRun(runId);
@@ -143,9 +143,17 @@ export function runKit(ctx: ChangeContext) {
     mkdirSync(stagingDir, { recursive: true });
     return stagingDir;
   };
+  /** Best-effort cleanup after the outcome is committed; blobs stay. A failure is logged, never thrown, so worktree cleanup still runs. */
+  const unstage = () => {
+    try {
+      const l = symlinked(paths.artifactsDir, runsDir);
+      if (l) throw new Error(`${l} is a symlink; not deleting through it`);
+      rmSync(stagingDir, { recursive: true, force: true });
+    } catch (e) { console.error(`factory: run ${runId}: staging cleanup failed: ${errorMessage(e)}`); }
+  };
   return {
     stagingDir, attach,
-    stage,
+    stage, unstage,
     /** Writes `name` into the staging dir through an exclusively created temp file + rename, so whatever the agent left under that name (a file, a symlink) is replaced, never written through. Throws if the dir is unusable (the caller decides whether that is fatal). */
     writeStaged: (name: string, data: Buffer) => {
       const tmp = join(stage(), `.${name}.${randomBytes(6).toString('hex')}.tmp`);
@@ -153,14 +161,6 @@ export function runKit(ctx: ChangeContext) {
         writeFileSync(tmp, data, { flag: 'wx' });
         renameSync(tmp, join(stagingDir, name));
       } catch (e) { rmSync(tmp, { force: true }); throw e; }
-    },
-    /** Best-effort cleanup after the outcome is committed; blobs stay. A failure is logged, never thrown, so worktree cleanup still runs. */
-    unstage: () => {
-      try {
-        const l = symlinked(paths.artifactsDir, runsDir);
-        if (l) throw new Error(`${l} is a symlink; not deleting through it`);
-        rmSync(stagingDir, { recursive: true, force: true });
-      } catch (e) { console.error(`factory: run ${runId}: staging cleanup failed: ${errorMessage(e)}`); }
     },
     get cur() { return cur; },
     set cur(v: NodeRun | undefined) { cur = v; },
@@ -274,9 +274,33 @@ export function runKit(ctx: ChangeContext) {
         setRun('running', 'paused');
       });
     },
-    failureReject() {
-      setItem('blocked', 'cancelled');
-      setRun('paused', 'failed');
+    /**
+     * D-119 stop rule (Cancel item) for every gate kind: close the PR if open (the note is the close comment); one transaction for
+     * the gate's still-running node → failed, run → cancelled, item → cancelled (a closed item is left alone), retro; then cleanup,
+     * each step only if not stopped: remote branch (if a `pr` node pushed it), staging dir, worktree and local branch.
+     */
+    async stop(gate: Gate, retro: () => void) {
+      const r = run();
+      const rows = store.listNodeRuns(runId);
+      const row = rows.findLast((n) => n.node === gate.node && n.status === 'running');
+      if (row) cur = row; // an unexpected error below fails this node too
+      if (r.pr_number !== null && (await forge.prState(r.pr_number)).state === 'OPEN') {
+        halt();
+        await forge.closePr(r.pr_number, gate.note ?? undefined);
+      }
+      halt();
+      atomic(() => {
+        if (row) end('failed');
+        setRun(run().status, 'cancelled');
+        const i = item();
+        if (i.status !== 'done' && i.status !== 'cancelled') store.transitionItem(i.id, i.status, 'cancelled');
+        retro(); // terminalization includes the retro: a stop during cleanup must not lose it
+      });
+      halt();
+      if (r.branch && rows.some((n) => n.node === 'pr')) await forge.deleteRemoteBranch(r.branch);
+      halt();
+      unstage();
+      if (r.worktree && existsSync(r.worktree)) wt.removeWorktree(paths.root, r.worktree, { deleteBranch: r.branch });
     },
   };
 }

@@ -105,10 +105,10 @@ test('e2e', { concurrency: 1 }, async (t) => {
 
       if (decision === 'reject') {
         await f.decide(gate.id, 'reject');
-        await waitFor(() => f.store.getRetro(run.id));
+        await waitFor(() => f.store.getRetro(run.id) && !existsSync(wt));
         assert.equal(f.store.getItem(item.id).status, 'cancelled');
-        assert.equal(f.store.getRun(run.id).status, 'failed');
-        assert.ok(existsSync(wt));
+        assert.equal(f.store.getRun(run.id).status, 'cancelled');
+        assert.equal(f.git(['branch', '--list', `factory/${item.id}-1`]), '');
         assert.deepEqual(f.gh().prs, {});
         assert.equal(f.store.getRetro(run.id)!.failures.length, 3);
         return;
@@ -173,7 +173,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     await waitFor(() => f.store.getRetro(run.id));
     assert.equal(f.gh().prs['1'].state, 'CLOSED');
     assert.equal(f.store.getRun(run.id).status, 'cancelled');
-    assert.equal(f.store.getItem(item.id).status, 'ready');
+    assert.equal(f.store.getItem(item.id).status, 'cancelled');
     assert.equal(existsSync(wt), false);
     assert.equal(f.git(['branch', '--list', `factory/${item.id}-1`]), '');
     assert.equal(f.git(['ls-remote', 'origin', `factory/${item.id}-1`]), '');

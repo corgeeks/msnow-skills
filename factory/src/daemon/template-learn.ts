@@ -43,7 +43,7 @@ export type Step =
   | { kind: 'challenge'; row?: NodeRun }
   | { kind: 'open_cost_gate'; node: 'propose' | 'challenge'; spent: number; cap: number }
   | { kind: 'revive'; row: NodeRun } // interrupted learn_gate row: back to running, then re-derive
-  | { kind: 'wait' | 'approve' | 'reject' | 'failure_reject' | 'retro' | 'done' };
+  | { kind: 'wait' | 'approve' | 'reject' | 'stop' | 'retro' | 'done' };
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
@@ -316,7 +316,7 @@ const digested = (n: NodeRun) => {
 function derive({ run, nodeRuns, gates, retro }: StepInput): Step {
   const terminal = run.status === 'completed' || run.status === 'cancelled' || run.status === 'failed';
   const last = latest(gates);
-  if (last && isCostGate(last) && last.decision === 'reject') return terminal ? { kind: retro ? 'done' : 'retro' } : { kind: 'failure_reject' };
+  if (last && isCostGate(last) && last.decision === 'reject') return terminal ? { kind: retro ? 'done' : 'retro' } : { kind: 'stop' };
   const lgGate = latest(gates.filter((x) => x.node === 'learn_gate'));
   // D-131: a learn_gate row from before the challenge existed, with no gate yet, is revived only once the challenge has completed; until then it must not run beside it.
   const gateless = !lgGate && !nodeRuns.some((n) => n.node === 'challenge' && n.status === 'completed');
@@ -524,8 +524,8 @@ export async function runLearn(ctx: ChangeContext): Promise<void> {
         cleanup(r);
         return;
       }
-      case 'failure_reject':
-        k.failureReject();
+      case 'stop': // D-119 Cancel item on a cost gate
+        await k.stop(latest(gates)!, () => k.writeRetro(1, []));
         return;
       case 'retro':
         k.atomic(() => k.writeRetro(1, []));
