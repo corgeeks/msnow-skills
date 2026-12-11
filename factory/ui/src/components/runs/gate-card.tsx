@@ -3,10 +3,56 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
-import { formatTime } from '@/lib/format';
+import { formatBytes, formatTime } from '@/lib/format';
 import { TONE } from '@/components/status-badge';
 import { Markdown } from '@/components/markdown';
 import { decideGate, type Direction, type GateActionView, type GateView } from '@/lib/api';
+
+// Gates whose recommendation the daemon writes as Markdown: a plan, learn proposals, a decision's ADR draft, a design's README.
+const MARKDOWN: Record<string, string> = { plan: 'Plan', learn: 'Learn', decision: 'Decision', design: 'Design' };
+
+const artifactUrl = (id: number) => `/api/artifacts/${id}`;
+
+type Artifact = GateView['artifacts'][number];
+
+/** The artifact shown in place: the daemon serves it under a CSP sandbox (D-112), and the frame is sandboxed again here, so a staged page cannot reach the app. */
+function Preview({ a }: { a: Artifact }) {
+  const src = artifactUrl(a.id);
+  if (a.mime.startsWith('image/')) return <img src={src} alt={a.name} loading="lazy" className="max-h-[70vh] max-w-full rounded border bg-white" />;
+  if (a.mime.startsWith('video/')) return <video src={src} controls preload="metadata" className="max-h-[70vh] max-w-full rounded border" />;
+  if (a.mime === 'text/html') return <iframe src={src} title={a.name} sandbox="allow-scripts" loading="lazy" className="h-[60vh] w-full resize-y rounded border bg-white" />;
+  return null;
+}
+
+const previewable = (a: Artifact) => a.mime.startsWith('image/') || a.mime.startsWith('video/') || a.mime === 'text/html';
+
+function Artifacts({ gate }: { gate: GateView }) {
+  if (!gate.artifacts?.length) return null;
+  const open = gate.closed_at === null; // a closed gate keeps its files a click away without loading them
+  return (
+    <div className="space-y-2">
+      <p className="font-medium">Attached files:</p>
+      <ul className="space-y-2">
+        {gate.artifacts.map((a) => {
+          const link = <a href={artifactUrl(a.id)} target="_blank" rel="noreferrer" className="underline break-all">{a.name}</a>;
+          const size = <span className="text-muted-foreground text-xs">{formatBytes(a.size)}</span>;
+          return (
+            <li key={a.id}>
+              {previewable(a) ? (
+                <details open={open}>
+                  <summary className="cursor-pointer space-x-2">{link} {size}</summary>
+                  <div className="mt-2"><Preview a={a} /></div>
+                </details>
+              ) : (
+                <span className="space-x-2">{link} {size}</span>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
 
 // A learn gate is outside the Gate actions table (architecture.md section 5b): the daemon sends no `actions` for it.
 const LEARN_ACTIONS: GateActionView[] = [
@@ -99,16 +145,17 @@ export function GateCard({ gate, context }: { gate: GateView; context?: ReactNod
             <a href={gate.pr_url} target="_blank" rel="noreferrer" className="underline">{gate.pr_number === null ? gate.pr_url : `PR #${gate.pr_number}`}</a>
           </p>
         )}
-        {gate.recommendation && (gate.kind === 'plan' || gate.kind === 'learn' ? (
+        {gate.recommendation && (Object.hasOwn(MARKDOWN, gate.kind) ? (
           <div className="space-y-1">
             <p className="font-medium">Recommendation:</p>
-            <div role="region" aria-label={`${gate.kind === 'plan' ? 'Plan' : 'Learn'} recommendation`} tabIndex={0} className="max-h-[60vh] overflow-y-auto rounded border p-3 prose-code:before:content-none prose-code:after:content-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">
-              <Markdown text={gate.recommendation} inert={gate.kind === 'learn'} />
+            <div role="region" aria-label={`${MARKDOWN[gate.kind]} recommendation`} tabIndex={0} className="max-h-[60vh] overflow-y-auto rounded border p-3 prose-code:before:content-none prose-code:after:content-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">
+              <Markdown text={gate.recommendation} inert={gate.kind === 'learn'} links={Object.fromEntries((gate.artifacts ?? []).map((a) => [a.name, artifactUrl(a.id)]))} />
             </div>
           </div>
         ) : (
           <p className="whitespace-pre-wrap"><span className="font-medium">Recommendation:</span> {gate.recommendation}</p>
         ))}
+        <Artifacts gate={gate} />
         <p className="text-muted-foreground">
           Opened {formatTime(gate.opened_at)}
           {gate.closed_at !== null && <> · closed {formatTime(gate.closed_at)}</>}

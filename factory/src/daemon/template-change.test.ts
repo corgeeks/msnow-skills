@@ -661,7 +661,10 @@ test('design (D-123): the options session commits wireframes, the design gate li
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.deepEqual([g.kind, g.node, g.question], ['design', 'decision_gate', `Choose a design for #${f.item.id} thing`]);
   assert.ok(g.recommendation!.startsWith(readme));
-  assert.ok(g.recommendation!.endsWith(`\n\n## Wireframes\n\n- ${dir}/option-1.svg\n- ${dir}/option-2.svg`));
+  assert.ok(g.recommendation!.endsWith(`\n\n## Wireframes\n\n- \`${dir}/option-1.svg\`\n- \`${dir}/option-2.svg\``));
+  // The committed draft's files beside the README are the gate's artifacts, served from the blob store.
+  assert.deepEqual(g.artifacts.map((a) => [a.name, a.mime]), [['option-1.svg', 'image/svg+xml'], ['option-2.svg', 'image/svg+xml']]);
+  assert.equal(readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[0].sha256), 'utf8'), `${WIRE}\n`);
   f.decide('approve', 'Option 2');
   await runChange(f.ctx, DESIGN);
   const build = f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt;

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, useSyncExternalStore } from 'react';
+import { useEffect, useId, useState, useSyncExternalStore, type ComponentProps } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { remarkDoneWhen } from '@/lib/done-when';
@@ -77,8 +77,9 @@ function MermaidBlock({ code }: { code: string }) {
 /**
  * `acceptance` (item page only): wrap the body from its `Done when` marker on in an acceptance-criteria section.
  * `inert` (learn gates): show an image as its source text and a mermaid fence as code, so opening the page loads nothing from a URL in the text.
+ * `links` (gates with artifacts): file name → URL. An inline code span that is such a name, or a path ending in `/<name>`, links to it.
  */
-export function Markdown({ text, acceptance = false, inert = false }: { text: string; acceptance?: boolean; inert?: boolean }) {
+export function Markdown({ text, acceptance = false, inert = false, links }: { text: string; acceptance?: boolean; inert?: boolean; links?: Record<string, string> }) {
   return (
     <div className="prose prose-sm dark:prose-invert max-w-none">
       <ReactMarkdown
@@ -86,6 +87,13 @@ export function Markdown({ text, acceptance = false, inert = false }: { text: st
         components={{
           ...(inert && { img: ({ alt, src }: { alt?: string; src?: string }) => <span>{`![${alt ?? ''}](${src ?? ''})`}</span> }),
           a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
+          ...(links && {
+            code: ({ node: _node, children, ...props }: ComponentProps<'code'> & { node?: unknown }) => {
+              const name = typeof children === 'string' ? children.slice(children.lastIndexOf('/') + 1) : '';
+              const code = <code {...props}>{children}</code>;
+              return Object.hasOwn(links, name) ? <a href={links[name]} target="_blank" rel="noreferrer">{code}</a> : code;
+            },
+          }),
           pre: ({ node, ...props }) => {
             const code = node?.children[0];
             if (!inert && code?.type === 'element' && [code.properties.className].flat().includes('language-mermaid')) {

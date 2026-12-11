@@ -56,6 +56,12 @@ export function git(cwd: string, args: string[], o?: { env?: NodeJS.ProcessEnv; 
   }
 }
 
+/** The bytes of blob `sha` (no text decoding: a wireframe may be an image), or undefined if it is larger than `max`. */
+export function gitBlob(cwd: string, sha: string, max: number): Buffer | undefined {
+  if (Number(git(cwd, ['cat-file', '-s', sha])) > max) return undefined;
+  return execFileSync('git', ['cat-file', 'blob', sha], { cwd, env: { ...process.env, ...gitRemoteEnv() }, maxBuffer: max, stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
 /** Raw stdout of a git command, read through a bound: at most `max` bytes are kept and `truncated` says more was available (the child is killed then). */
 export function gitBytes(cwd: string, args: string[], max: number): Promise<{ data: Buffer; truncated: boolean }> {
   return new Promise((resolve, reject) => {
