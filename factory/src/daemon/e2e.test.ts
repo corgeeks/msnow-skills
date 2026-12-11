@@ -280,7 +280,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     f.store.transitionItem(parent.id, 'draft', 'ready');
     f.store.transitionItem(parent.id, 'ready', 'queued');
     await f.decide((await openGate(f)).id, 'approve');
-    const kids = await waitFor(() => { const k = f.store.getChildren(parent.id); return k.length === 3 && k; });
+    const kids = await waitFor(() => { const k = f.store.getChildren(parent.id); return k.length === 3 ? k : null; });
     assert.deepEqual(kids.map((k) => k.template), ['research', 'decision', 'change']);
     assert.deepEqual(kids.map((k) => f.store.getDeps(k.id).map((d) => d.id)), [[], [kids[0].id], [kids[1].id]]);
     assert.equal(await main(['start', String(parent.id), '--port', String(f.port)]), 0);
