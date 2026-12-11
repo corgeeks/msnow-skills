@@ -1,4 +1,5 @@
 // Dev seed server for UI browser checks: node factory/test/ui-seed.ts [--port 7317] [--activity-ms 250] [--main-red]
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,7 +21,13 @@ const db = openDb(join(dir, 'factory.db'));
 const bus = createBus();
 const store = createStore(db, bus);
 const mainHealth = values['main-red'] ? () => ({ sha: 'deadbeefcafe', status: 'red' as const, checked_at: new Date().toISOString() }) : undefined;
-const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), root: import.meta.dirname, maxParallel: 2, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts'), mainHealth });
+// The eligible review-budget gate needs its run branch at the tested commit: a throwaway repo stands in for the daemon's root.
+const repo = join(dir, 'repo');
+const sh = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'seed', GIT_AUTHOR_EMAIL: 'seed@example.com', GIT_COMMITTER_NAME: 'seed', GIT_COMMITTER_EMAIL: 'seed@example.com' } }).trim();
+execFileSync('git', ['init', '-q', repo]);
+sh('commit', '-q', '--allow-empty', '-m', 'seed');
+const tipSha = sh('rev-parse', 'HEAD');
+const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), root: repo, maxParallel: 2, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts'), mainHealth });
 await new Promise<void>((r) => server.listen(port, '127.0.0.1', r));
 const base = `http://127.0.0.1:${port}`;
 
@@ -41,6 +48,8 @@ const items: BatchItem[] = [
   { ref: 'tl', type: 'feature', title: 'Review recent runs', status: 'blocked', template: 'learn', project_key: 'OPS', body: 'What keeps failing in our runs?' },
   { ref: 'tla', parent_ref: 'tl', type: 'learning', title: 'Learn: Pin the clock in time-dependent tests', status: 'ready' },
   { ref: 'tlb', parent_ref: 'tl', type: 'learning', title: 'Learn: Run docs-only changes without the full suite', status: 'ready' },
+  { ref: 'rv', parent_ref: 'grp', type: 'task', title: 'Search box', status: 'blocked', depends_on_refs: ['t1'] },
+  { ref: 'cg', parent_ref: 'grp', type: 'task', title: 'Export CSV', status: 'blocked', depends_on_refs: ['t1'] },
   { ref: 'b1', type: 'bug', title: 'Sidebar flickers on resize', status: 'draft',
     body: 'Steps:\n\n    1. open the UI\n    2. resize the window\n\nExpected: no flicker.\n\n  Actual: the sidebar redraws twice.' },
 ];
@@ -97,8 +106,8 @@ const R3 = run(ids.t4, 'paused', { branch: `factory/${ids.t4}-1` });
 for (const i of [1, 2, 3]) node(R3, 'build', 'failed', i);
 const g3 = store.openGate({
   run_id: R3, node: 'build', kind: 'failure',
-  question: 'Build failed 3 times on the same flaky test. Retry, or stop and fix by hand?',
-  recommendation: 'Stop: the test depends on wall-clock time; mock the clock first.',
+  question: `#${ids.t4} Flaky test: build failed 3 times (budget 3).`,
+  recommendation: 'Cancel item — latest build output:\nthe test depends on wall-clock time; mock the clock first.',
 }).id;
 
 // An open merge gate as the daemon leaves it: run paused, merge_gate node still running, item active.
@@ -141,7 +150,20 @@ const g5 = store.openGate({
 const R6 = run(ids.t3, 'paused', { branch: `factory/${ids.t3}-1` });
 node(R6, 'build', 'completed');
 node(R6, 'test', 'failed');
-const g6 = store.openGate({ run_id: R6, node: 'review', kind: 'failure', question: 'Review requested changes twice. Override and merge anyway?' }).id;
+const g6 = store.openGate({ run_id: R6, node: 'review', kind: 'failure', question: `#${ids.t3} Runs view: review requested changes 2 times (budget 2).` }).id;
+
+// Review-budget gate whose latest test passed on the run branch tip: Open PR as-is is eligible.
+const R10 = run(ids.rv, 'paused', { branch: `factory/${ids.rv}-1`, head_sha: tipSha });
+sh('branch', `factory/${ids.rv}-1`, tipSha);
+node(R10, 'build', 'completed');
+store.updateNodeRun(node(R10, 'test', 'completed'), { output: JSON.stringify({ head_sha: tipSha }) });
+node(R10, 'review', 'completed');
+const g10 = store.openGate({ run_id: R10, node: 'review', kind: 'failure', question: `#${ids.rv} Search box: review requested changes 2 times (budget 2).` }).id;
+
+// Cost gate: the item's spend reached its cap before a build session.
+const R11 = run(ids.cg, 'paused', { branch: `factory/${ids.cg}-1` });
+node(R11, 'build', 'completed', 1, { model: 'anthropic/claude-sonnet-5-5', cost_usd: 3.2 });
+const g11 = store.openGate({ run_id: R11, node: 'build', kind: 'failure', question: `Item #${ids.cg} has spent $3.2 (cap $${DEFAULT_CONFIG.caps.itemCostUsd[store.getItem(ids.cg).tier ?? 'standard']}).`, recommendation: 'inspect worktree' }).id;
 
 // Learn run paused at an open learn gate: committed, personal, ask, refuted and project proposals. Approving needs `route 3 ...` in the note.
 const proposal = (title: string, over: Record<string, unknown>) => ({
@@ -190,7 +212,7 @@ const g7 = store.openGate({
 const R9 = run(ids.t1, 'paused', { branch: `factory/${ids.t1}-2` });
 node(R9, 'build', 'completed');
 
-console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, R6, R7, R8, R9, g1, g3, g4, g5, g6, g7, g8 }));
+console.log(JSON.stringify({ ...ids, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, g1, g3, g4, g5, g6, g7, g8, g10, g11 }));
 
 let n = 0;
 const timer = setInterval(() => {

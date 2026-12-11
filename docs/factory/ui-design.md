@@ -34,6 +34,19 @@ Rule: a container sits one level above what it is placed on.
 
 Use these instead of ad-hoc `space-y-*` / `gap-*` on pages.
 
+## Gate actions
+
+An open gate card shows one button per eligible action, labelled as below with the direction as secondary text. Each button carries its consequence and where the note goes; those, the stored decisions and the rules are in [Gate actions](architecture.md#5-the-change-loop) (architecture.md, section 5), not here. A back that needs a note (Request changes, Re-plan) stays disabled until the note box has text; Cancel item asks for an inline confirmation.
+
+| Gate class | forward | back | stop |
+|---|---|---|---|
+| merge | Merge | Request changes | Cancel item |
+| failure, review budget | Open PR as-is (only when eligible) | Rework | Cancel item |
+| failure, build budget | none | Rework | Cancel item |
+| cost | Keep spending | none | Cancel item |
+| plan | Create children | Re-plan | Cancel item |
+| learn | Apply proposals | none | Cancel item |
+
 ## Status at a glance (HMI)
 
 The design follows the high-performance HMI approach used for process-control screens, restated for this app:
@@ -47,7 +60,7 @@ Palette (`TONE` in `status-badge.tsx`):
 
 | Tone | Statuses |
 |------|----------|
-| Normal, neutral grey | `draft`, `pending`, `ready`, `queued`, `done`, `completed`, `cancelled`, `skipped`; gate decisions `approve`, `reject`, `override` |
+| Normal, neutral grey | `draft`, `pending`, `ready`, `queued`, `done`, `completed`, `cancelled`, `skipped`; closed gates (the badge shows the action taken, e.g. `Rework · back`: `Merge`, `Request changes`, `Open PR as-is`, `Rework`, `Keep spending`, `Create children`, `Re-plan`, `Cancel item`, `Apply proposals`) |
 | In progress, subtle blue-grey | `active`, `running` |
 | Needs a human, amber | `blocked`, `paused`, open gate |
 | Abnormal, red | `failed`; red `main` (`main red · dispatch blocked` indicator in the header, from `GET /api/health`) |
