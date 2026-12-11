@@ -301,6 +301,7 @@ factory start --all       # queue every ready leaf
 - `brief <id>` — markdown brief of an item (children, runs, gates, latest plan proposal, last retro).
 - `add --title T [--type TYPE] [--parent id] [--project KEY] [--body BODY] [--spec path] [--tier heavy|standard|light] [--template change|plan|learn] [--test-cmd c] [--depends-on 1,2] [--ready]` — create an item; prints its id.
 - `project add KEY --name N [--description D]`, `projects` — create and list projects (KEY: A–Z, then up to 9 of A–Z or 0–9).
+- `move <id> (--project KEY | --none)` — put an item in a project, move it to another, or take it out of any. The item gets the next `KEY-n` in the target project (or none); its old label is retired and never reused, so moving back gives a new number. An unknown project exits 1 with `not_found`. **Only that item moves:** its children keep the project they have. Children take a parent's project only when created, so move each child you want to follow.
 - `import <prd-dir> [--dry-run]` — import a PRD directory as a work-item tree (needs `yq`, `jq`).
 - `start <id...> | --all` — queue ready leaves (`ready` → `queued`).
 - `forward <gate-id> [--note N]` — accept and move on: Merge (`forward <merge-gate> --note ok`), Keep spending (`forward <cost-gate>`), Create children (`forward <plan-gate>`), Apply proposals (`forward <learn-gate> --note "route 2 skip"`); on a review failure gate opened before D-162, Open PR as-is when the latest test passed at the branch tip. Per gate kind: [Gate actions](docs/factory/architecture.md#5-the-change-loop).

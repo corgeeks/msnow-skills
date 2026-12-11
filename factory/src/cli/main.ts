@@ -23,6 +23,7 @@ commands:
   project add KEY --name N [--description D]
                                           create a project (KEY: A-Z then 1-9 of A-Z0-9)
   projects                                projects with item counts by status
+  move <id> --project KEY | --none        put an item in a project, move it to another, or take it out of any; only that item moves (its children keep theirs)
   undep <id> <depends-on-id>              remove a dependency
   import <prd-dir> [--dry-run]            import a PRD directory
   start <id...> | --all                   queue ready leaves (ready -> queued)
@@ -57,6 +58,7 @@ const COMMANDS: Record<string, Opts> = {
   },
   project: { name: { type: 'string' }, description: { type: 'string' } },
   projects: {},
+  move: { project: { type: 'string' }, none: { type: 'boolean' } },
   undep: {},
   import: { 'dry-run': { type: 'boolean' } },
   start: { all: { type: 'boolean' } },
@@ -159,6 +161,22 @@ export async function main(argv: string[]): Promise<number> {
           out(`${p.key} ${p.name}  ${counts}`);
         }
         if (!ps.length) out('no projects');
+        return 0;
+      }
+      case 'move': {
+        if ((v.project === undefined) === (v.none !== true)) throw new UsageError('move takes exactly one of --project KEY or --none');
+        const id = int(one('id'), 'id');
+        const d: ItemDetail = await api.get(`/api/items/${id}`);
+        const from = d.item;
+        const to = v.project ?? null;
+        const label = (i: Pick<WorkItem, 'project_key' | 'project_seq'>) => (i.project_key ? `${i.project_key}-${i.project_seq}` : 'no project');
+        if (to === from.project_key) { out(`#${id} is already in ${label(from)}; unchanged`); return 0; }
+        // a 200 whose body was cut yields null: the move happened, so read the label back instead of failing
+        const moved: WorkItem | null = (await api.patch(`/api/items/${id}`, { project_key: to }))
+          ?? (await api.get(`/api/items/${id}`).then((r: ItemDetail) => r.item, () => null));
+        // a label is never reused: moving back later gives a new number, so say the old one is gone
+        out(`#${id}: ${label(from)} -> ${moved ? label(moved) : `${to ?? 'no project'} (moved; the new label could not be read, see factory show ${id})`}${from.project_key ? ` (${label(from)} is retired, not reused)` : ''}`);
+        if (d.children.length) out(`${d.children.length} children stay in their projects`);
         return 0;
       }
       case 'undep': {
