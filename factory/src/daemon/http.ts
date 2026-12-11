@@ -9,7 +9,8 @@ import { testedSha } from './template-change.ts';
 import { RouteError, challengeOf, checkProjects, learnOf, resolveRoutes } from './template-learn.ts';
 import { ConflictError, CycleError, NotFoundError, type Store } from './store.ts';
 import type { Bus } from './bus.ts';
-import { ITEM_STATUSES, PROJECT_KEY, TEMPLATES, TIERS, isCostGate, type FactoryEvent, type MainHealth } from '../shared/types.ts';
+import { ITEM_STATUSES, PROJECT_KEY, TEMPLATES, TIERS, isCostGate, type FactoryEvent, type GateDecision, type MainHealth } from '../shared/types.ts';
+import { GATE_ACTIONS, gateClass, type GateAction } from '../shared/gate-actions.ts';
 
 class BadRequest extends Error {}
 class TooLarge extends Error {}
@@ -97,26 +98,27 @@ function guardMutation(req: http.IncomingMessage, res: http.ServerResponse): boo
   return true;
 }
 
-/** Override is allowed only on review/test-budget gates, and only if the run's latest test passed on exactly the commit the run branch points at. */
+/** D-119: the decision must be in the gate's Gate actions row, with a non-blank note where that row requires one. A gate outside the table (learn) takes approve and reject. */
+function checkAction(store: Store, gateId: number, decision: GateDecision, note: string | undefined): void {
+  const cls = gateClass(store.getGate(gateId));
+  const actions: GateAction[] = cls ? Object.values(GATE_ACTIONS[cls]) : [{ decision: 'approve', noteRequired: false }, { decision: 'reject', noteRequired: false }];
+  const a = actions.find((x) => x.decision === decision);
+  if (!a) bad(`${decision} does not apply to ${cls ? `a ${cls} gate` : 'this gate'}; allowed: ${actions.map((x) => x.decision).join(', ')}`);
+  if (a!.noteRequired && !note?.trim()) bad(`${decision} on a ${cls} gate needs a note`);
+}
+
+/** Override is allowed only on review-budget gates, and only if the run's latest test passed on exactly the commit the run branch points at. */
 function checkOverride(store: Store, root: string, gateId: number): void {
   const gate = store.getGate(gateId);
   if (gate.kind !== 'failure') bad('override applies to failure gates only');
   const run = store.getRun(gate.run_id);
   if (isCostGate(gate)) bad('override does not apply to cost gates: there is no review judgment to override');
-  if (gate.node !== 'review' && gate.node !== 'test') bad(`override applies to review/test-budget gates only, not ${gate.node}`);
+  if (gate.node !== 'review') bad(`override applies to review-budget gates only, not ${gate.node}`);
   const sha = testedSha(store.listNodeRuns(run.id));
   if (!sha) bad('override needs a passing latest test with a recorded head_sha');
   let tip: string | undefined;
   try { tip = git(root, ['rev-parse', '--verify', `refs/heads/${run.branch}`]); } catch { /* branch missing */ }
   if (tip !== sha) bad(`branch ${run.branch} is at ${tip ?? 'nothing'}, not the tested commit ${sha}`);
-}
-
-/** D-154: a review failure gate offers no retry. The review budget is final: the human overrides to the merge gate, or rejects (to cancel, or after landing the branch by hand). */
-function checkReviewFinal(store: Store, gateId: number): void {
-  const gate = store.getGate(gateId);
-  if (gate.kind === 'failure' && gate.node === 'review' && !isCostGate(gate) && gate.closed_at === null) {
-    bad('the review budget is final (D-154): a review failure gate cannot be approved for another round. Override to go to the merge gate with the last tested commit, or reject');
-  }
 }
 
 /** An approve on an open learn gate must resolve every proposal's route from the note (D-130a). */
@@ -228,12 +230,15 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     {
       method: 'POST', pattern: /^\/api\/gates\/(\d+)\/decision$/, handler: async ({ m, body }) => {
         const b = await body();
-        if (b.decision !== 'approve' && b.decision !== 'reject' && b.decision !== 'override') bad('decision must be approve|reject|override');
+        const decisions: GateDecision[] = ['approve', 'reject', 'override', 'changes'];
+        if (!decisions.includes(b.decision as GateDecision)) bad(`decision must be ${decisions.join('|')}`);
         opt(b, 'note', isStr, 'a string');
-        if (b.decision === 'override') checkOverride(store, root, Number(m[1])); // before decideGate's closed-gate 409
-        if (b.decision === 'approve') checkReviewFinal(store, Number(m[1]));
+        const decision = b.decision as GateDecision;
+        const note = b.note as string | undefined;
+        checkAction(store, Number(m[1]), decision, note); // these checks run before decideGate's closed-gate 409
+        if (b.decision === 'override') checkOverride(store, root, Number(m[1]));
         if (b.decision === 'approve') checkLearn(store, Number(m[1]), b.note as string | undefined);
-        return store.decideGate(Number(m[1]), b.decision as never, b.note as string | undefined);
+        return store.decideGate(Number(m[1]), decision, note);
       },
     },
     { method: 'GET', pattern: /^\/api\/events$/, handler: ({ q }) => store.listEvents({ after: intParam(q, 'after'), limit: intParam(q, 'limit') }) },

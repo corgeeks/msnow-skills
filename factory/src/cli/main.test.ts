@@ -124,7 +124,7 @@ test('override of a merge gate is rejected by the daemon', async () => {
   const r = store.createRun({ item_id: item, template: 't' });
   const g = store.openGate({ run_id: r.id, node: 'merge_gate', kind: 'merge', question: 'ok?' });
   assert.equal(await run('override', String(g.id), '--note', 'n'), 1);
-  assert.match(stderr, /^bad_request: override applies to failure gates only/);
+  assert.match(stderr, /^bad_request: override does not apply to a merge gate; allowed: approve, reject/);
 });
 
 test('undep removes a dependency; missing edge exits 1', async () => {

@@ -124,6 +124,28 @@ CREATE UNIQUE INDEX work_items_project_seq ON work_items(project_key, project_se
 );`,
   // v7: node_runs.profiles (D-129), a JSON array of applied session profile names, so a retro can tell which profiles ran.
   `ALTER TABLE node_runs ADD COLUMN profiles TEXT;`,
+  // v8: gates.decision gains 'changes' (D-119): rebuild as in v2. gate_artifacts now references gates, and DROP TABLE
+  // cascades its implicit DELETE (foreign_keys is ON and cannot change inside the migration's transaction), so the
+  // artifact rows are parked in a temp table and restored once the new gates table holds the same ids.
+  // Historic plan-gate rejects all meant re-plan, which is now 'changes'.
+  `CREATE TEMP TABLE gate_artifacts_keep AS SELECT * FROM gate_artifacts;
+CREATE TABLE gates_new (
+  id INTEGER PRIMARY KEY,
+  run_id INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  node TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  question TEXT NOT NULL, recommendation TEXT,
+  opened_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  closed_at TEXT, decision TEXT CHECK (decision IN ('approve','reject','override','changes')), note TEXT
+);
+INSERT INTO gates_new (id, run_id, node, kind, question, recommendation, opened_at, closed_at, decision, note)
+  SELECT id, run_id, node, kind, question, recommendation, opened_at, closed_at, decision, note FROM gates;
+DROP TABLE gates;
+ALTER TABLE gates_new RENAME TO gates;
+CREATE INDEX gates_open ON gates(run_id) WHERE closed_at IS NULL;
+INSERT INTO gate_artifacts SELECT * FROM temp.gate_artifacts_keep;
+DROP TABLE temp.gate_artifacts_keep;
+UPDATE gates SET decision = 'changes' WHERE kind = 'plan' AND decision = 'reject';`,
 ];
 
 export function schemaVersion(db: DatabaseSync): number {
