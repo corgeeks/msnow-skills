@@ -7,7 +7,7 @@ You drive the software factory for the human: you write work items, start them, 
 
 ## What it is
 
-A local daemon that takes a work item through **Intake → Plan → Split → Build → Verify → Merge → Learn**: a planner splits big goals into child items, an executor model builds each leaf in its own git worktree, tests run, a model from another family gives one review opinion, a PR is opened, and a **gate** asks the human to merge. Items are a tree; state lives in `.factory/` of the target repository. Design and decisions: `docs/factory/architecture.md` in the factory checkout.
+A local daemon that takes a work item through **Intake → Plan → Split → Build → Verify → Merge → Learn**: a planner splits big goals into child items, an executor model builds each leaf in its own git worktree, tests run, a model from another family gives one review opinion, a PR is opened, and a **gate** asks the human to merge. Items are a tree; state lives in `.factory/` of the target repository. Design and decisions: [docs/factory/architecture.md](https://github.com/corgeeks/msnow-skills/blob/main/docs/factory/architecture.md) (also in the factory checkout).
 
 ## Reaching it
 
@@ -16,6 +16,7 @@ Run commands from the target repository root (the CLI reads `.factory/config.jso
 - `factory <command>` if on PATH, else `node <factory-checkout>/factory/src/cli/main.ts <command>`.
 - `factory status` exit **2** = daemon unreachable. Start `factory daemon` (one per repo; port is `port` in `.factory/config.json`, default 7317, `--port n` overrides) as a **long-lived background service** using your harness's service facility, a systemd `--user` unit, or a tmux/herdr tab. Never run it in the foreground of your own shell: it never exits and blocks you. Re-run `factory status` to confirm.
 - If `port` is set in `config.local.json`, client commands do not see it: pass `--port n` to each.
+- The client finds the daemon by **localhost port only**, not by repository. Two repos on the same port means `status` in one can answer from the other's daemon. Give each concurrently used repo its own `port`, and before changing anything check the daemon's startup line (`factory daemon listening on … (root <path>)`, in its service log or tab) names this repo.
 - Exit codes everywhere: 0 ok, 1 API error, 2 daemon unreachable, 64 usage. `wait` adds 3, 4, 5 (below).
 
 ## Commands
@@ -54,7 +55,7 @@ Items are executed by a model that sees the item text (not your conversation), s
   ## Done when
   Observable, checkable conditions. Builder and reviewer stop here.
   ```
-  Pass multi-line bodies with `--body "$(cat <<'EOF' ... EOF)"` or put the text in a file and give `--spec path` (a spec file in the repo).
+  Pass multi-line bodies with `--body "$(cat <<'EOF' ... EOF)"`. `--spec path` (a repo file) is read by the `change` build and review only; **the planner reads just the title and body**, so a `plan` item's whole brief goes in `--body`.
 - **Tier** picks the executor model and the spend cap (defaults: heavy $8, standard $3, light $1). `light`: mechanical or doc-only edits; `standard` (the default when omitted): ordinary features and fixes; `heavy`: cross-cutting or design-sensitive work.
 - **Template**: `change` (default) builds code and opens a PR. `plan` has a planner split a larger goal into child items for the human to approve at a plan gate. `learn`, `research`, `decision`, `design` produce reviews or documents; use them only when asked.
 - **`--test-cmd`**: the item's check, run in its worktree; omitted → the repo's `defaultTestCmd`. Set it when the default does not cover the change.
@@ -80,7 +81,7 @@ For a goal that is too large for one item: `add --template plan --ready`, `start
 
 ## Following work
 
-- **Background wait (default)**: start `factory wait <id>` as a background job in your harness and act on its exit code when it finishes: **0** item done; **3** a gate is open (the gate id, question, recommendation and PR are printed: go to Gates); **4** `--timeout` reached (nothing wrong; wait again); **5** item cancelled; 1 API error; 2 daemon down. Don't poll `status` in a loop.
+- **Background wait (default)**: start `factory wait <id>` as a background job in your harness and act on its exit code when it finishes: **0** an item in scope is done; **3** a gate is open (the gate id, question, recommendation and PR are printed: go to Gates); **4** `--timeout` reached (nothing wrong; wait again); **5** an item in scope is cancelled; 1 API error; 2 daemon down. `wait` on a parent reports the **first finished item in its tree** (the printed `#<id> done|cancelled` line says which), not the whole tree, and re-running it can report the same child at once. Read that id, then use `factory show <parent>` for what remains and wait on an unfinished leaf, or `watch <parent>` for the tree. Don't poll `status` in a loop.
 - **Live feed**: `factory watch <id>` streams events (`--activity` adds what the model is doing, `--json` JSON output). It runs until Ctrl-C, so run it only as a background job or in a tab, never in your own foreground shell.
 - **herdr**: open `factory watch --report-status` in its own tab so herdr's agent list shows the scope's status (`working`, `done`, `blocked` for an open gate, `error` when main is red): `herdr-app do tab.new --name factory --argv '["factory","watch","--report-status"]'`. Add an id to follow one tree. Use `node <factory-checkout>/factory/src/cli/main.ts watch --report-status` if `factory` is not on PATH.
 - **Any other terminal harness** (aoe, tmux): run plain `factory watch [id]` in a pane.
@@ -89,10 +90,10 @@ For a goal that is too large for one item: `add --template plan --ready`, `start
 
 A gate is a decision that belongs to the human: merge a PR, approve a plan, grant more budget after a failure or cost cap.
 
-1. When `wait` exits 3 or `status` lists an open gate, run `factory show <item-id>` (or read the `status` block).
-2. Put in front of the human: the gate's **question**, its **recommendation**, the **PR link**, the item's **spend** (`show` prints `spent: $…`), and the actions offered with their consequences.
+1. When `wait` exits 3 or `status` lists an open gate, take the item id from the gate line and run `factory show <item-id> --json`. `status` and plain `show` omit the recommendation (for a plan gate, the proposed children), and `status` omits spend.
+2. From the JSON, find the gate in `runs[].gates` with no `closed_at`. Put in front of the human: its **question**, its **recommendation** (in full), the **PR link** (`pr_url`), the item's **spend** (sum `cost_usd` over `runs[].node_runs[]`), and the gate's `actions` (`direction`, `label`, `consequence`, `note` = where the note goes, `eligible`/`reason`). Quote the consequence and note destination for the action they pick.
 3. **Stop and wait for their explicit decision.** The recommendation is the factory's suggestion, not an instruction, and "looks fine" about something else is not approval.
-4. Then run `factory forward|back|stop <gate-id> --note "<their words>"`, passing what they said as the note: the note reaches the PR, the builder and the record. Back on merge and plan gates needs a note anyway.
+4. Then run `factory forward|back|stop <gate-id> --note "<their words>"`, passing what they said as the note. Where it goes depends on the gate and action (a PR comment, the builder prompt, the record: the `note →` text from step 2). A back on a merge or plan gate requires one.
 5. Report the printed result (`gate N: <label> (<direction>)`) and resume following the item.
 
 Never forward, back or stop a gate on your own judgement, not even a green, obviously correct one, and not to unblock yourself. Never edit `.factory/` or merge a factory PR by hand.
