@@ -37,9 +37,10 @@ export type Step =
   | { kind: 'pr'; iteration: number; row?: NodeRun; override?: { sha: string; gate: Gate } } // override: failure gate overridden at this tested SHA
   | { kind: 'test' | 'review' | 'merge' | 'open_merge_gate'; iteration: number; row?: NodeRun }
   | { kind: 'open_failure_gate'; node: 'build' | 'test' | 'review'; count: number; limit: number } // `review`: only gates opened before D-162
-  | { kind: 'open_cost_gate'; node: 'build' | 'review'; spent: number; cap: number }
-  | { kind: 'revive'; row: NodeRun } // interrupted merge_gate row: back to running, then re-derive
-  | { kind: 'wait' | 'finalize' | 'stop' | 'retro' | 'done' };
+  | { kind: 'open_cost_gate'; node: 'build' | 'review' | 'options'; spent: number; cap: number }
+  | { kind: 'options' | 'open_decision_gate'; row?: NodeRun } // D-122 options phase
+  | { kind: 'revive'; row: NodeRun } // interrupted merge_gate or decision_gate row: back to running, then re-derive
+  | { kind: 'wait' | 'finalize' | 'stop' | 'retro' | 'done' | 'reject' }; // reject: a rejected decision gate
 
 type Out = { pre_sha?: string; rules?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string };
 const MERGE = GATE_ACTIONS.merge.forward!.label;
@@ -64,10 +65,32 @@ function overrideOf(rows: NodeRun[], gates: Gate[]): { sha: string; gate: Gate }
   return { sha, gate };
 }
 
-/** Pure: the next step for a run, derived only from persisted rows. A build or review session is replaced by a cost gate once the item's spend reaches its cap. */
-export function nextStep(i: StepInput): Step {
-  const s = derive(i);
-  return s.kind === 'build' || s.kind === 'review' ? costGate(i, s.kind) ?? s : s;
+/** Pure: the next step for a run, derived only from persisted rows. A profile with `options` runs its options phase first (D-122). A build, review or options session is replaced by a cost gate once the item's spend reaches its cap. */
+export function nextStep(i: StepInput, profile?: ArtifactProfile): Step {
+  const s = (profile?.options && optionsStep(i)) || derive(i);
+  return s.kind === 'build' || s.kind === 'review' || s.kind === 'options' ? costGate(i, s.kind) ?? s : s;
+}
+
+/**
+ * D-122: the options phase ahead of the change loop: an options draft, then a decision gate. Undefined once that gate is approved
+ * (the loop starts at build 1), and wherever `derive` already decides: a terminal run, a rejected cost gate, another node's interruption, an open gate.
+ */
+function optionsStep({ run, nodeRuns, gates }: StepInput): Step | undefined {
+  if (run.status === 'completed' || run.status === 'cancelled' || run.status === 'failed') return undefined;
+  const last = latest(gates);
+  if (last && isCostGate(last) && last.decision === 'reject') return undefined;
+  const interrupted = nodeRuns.find((n) => n.status === 'failed' && n.output === INTERRUPTED);
+  if (interrupted?.node === 'options') return { kind: 'options', row: interrupted };
+  if (interrupted?.node === 'decision_gate') return { kind: 'revive', row: interrupted };
+  if (interrupted || (last && last.closed_at === null)) return undefined;
+  const g = latest(gates.filter((x) => x.node === 'decision_gate'));
+  if (g) return g.decision === 'approve' ? undefined : { kind: 'reject' };
+  const dg = lastRow(nodeRuns, 'decision_gate');
+  if (dg) return { kind: 'open_decision_gate', row: dg.status === 'running' ? dg : undefined };
+  const o = lastRow(nodeRuns, 'options');
+  if (!o) return { kind: 'options' };
+  if (o.status === 'completed') return { kind: 'open_decision_gate' };
+  throw new Error(`no next step (options ${o.status})`);
 }
 
 /**
@@ -185,7 +208,7 @@ const overrideMarkdown = (g: Gate, review: NodeRun | undefined, earlier: Finding
     ...(findings.length ? findings : ['- no findings'])].join('\n');
 };
 
-/** Drives one `change` run until it is terminal or waiting on an open gate. Re-entrant: state lives in the store. An artifact template (D-121) is this loop with a `profile`: its deliverable is the committed `artifactDir(item)`, checked in place of the default test command. */
+/** Drives one `change` run until it is terminal or waiting on an open gate. Re-entrant: state lives in the store. An artifact template (D-121) is this loop with a `profile`: its deliverable is the committed `artifactDir(item)`, checked in place of the default test command; a profile with `options` first drafts options and waits on a decision gate (D-122). */
 export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): Promise<void> {
   const { store, config, paths, forge, worktrees: wt, runId } = ctx;
   const k = runKit(ctx);
@@ -214,18 +237,21 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
   // What the test node runs, as the prompts and the PR name it.
   const testCmd = (i: WorkItem) => !profile ? i.test_cmd ?? config.defaultTestCmd
     : `artifact check of ${artifactDir(i)}/${i.test_cmd ? `, then ${i.test_cmd}` : ''}`;
-  // D-121: the artifact check over the commit `head` (never the worktree: an ignored or uncommitted file is not in the PR), then the item's own test_cmd if set; same result shape as runTest.
-  const checkArtifact = async (p: ArtifactProfile, i: WorkItem, w: string, head: string): Promise<{ code: number | string; tail: string }> => {
-    const dir = artifactDir(i);
+  // D-121: an artifact check over the commit `head` (never the worktree: an ignored or uncommitted file is not in the PR); the reasons it fails, [] if it passes.
+  const reasonsAt = (check: ArtifactProfile['checkArtifact'], i: WorkItem, w: string, head: string): string[] => {
     const raw = { raw: true, maxBuffer: 64 << 20 };
     const changed = git(w, ['diff', '--name-only', '--no-renames', '-z', `origin/main...${head}`], raw).split('\0').filter(Boolean);
     const read = (f: string) => { // a regular-file blob (mode 100644/100755) at head, else undefined
       const m = /^100\d{3} blob ([0-9a-f]+)\t/.exec(git(w, ['ls-tree', '-z', head, '--', f], raw));
       return m ? git(w, ['cat-file', 'blob', m[1]], raw) : undefined;
     };
-    const reasons = p.checkArtifact(changed, read, dir);
+    return check(changed, read, artifactDir(i));
+  };
+  // The test node of an artifact template: the check, then the item's own test_cmd if set; same result shape as runTest.
+  const checkArtifact = async (p: ArtifactProfile, i: WorkItem, w: string, head: string): Promise<{ code: number | string; tail: string }> => {
+    const reasons = reasonsAt(p.checkArtifact, i, w, head);
     if (reasons.length) return { code: 1, tail: reasons.join('\n') };
-    return i.test_cmd ? runTest(i.test_cmd, w) : { code: 0, tail: `artifact check of ${dir}/ passed` };
+    return i.test_cmd ? runTest(i.test_cmd, w) : { code: 0, tail: `artifact check of ${artifactDir(i)}/ passed` };
   };
   const common = (i: WorkItem, cwd: string) => ({
     item_id: i.id, title: i.title, body: i.body,
@@ -235,10 +261,58 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
   async function exec(s: Step, r: Run, rows: NodeRun[], gates: Gate[]): Promise<void> {
     const w = r.worktree!;
     const it = buildIteration(rows);
-    // A decided merge gate's row completes before the next step: the merge, or a Request changes round's build (or the cost gate before it).
-    const decided = lastRow(rows, 'merge_gate');
-    if ((s.kind === 'merge' || s.kind === 'build' || s.kind === 'open_cost_gate') && decided?.status === 'running') close(decided, 'completed');
+    // A decided merge or decision gate's row completes before the next step: the merge, or the build of a Request changes round or after a decision (or the cost gate before it).
+    const decided = rows.findLast((n) => (n.node === 'merge_gate' || n.node === 'decision_gate') && n.status === 'running');
+    if ((s.kind === 'merge' || s.kind === 'build' || s.kind === 'open_cost_gate') && decided) close(decided, 'completed');
     switch (s.kind) {
+      case 'options': { // D-122: the options draft; anything but a completed session whose committed draft passes the check fails the run (D-41)
+        resume(); // a cost gate may have left the item blocked and the run paused
+        const i = item();
+        const model = config.roles.executor[i.tier ?? 'standard'];
+        begin('options', 1, s.row, model);
+        const dir = artifactDir(i);
+        const prompt = buildExecutorPrompt({
+          ...common(i, w), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId), failure_output: '', sibling_outputs: siblingOutputs(store, w, i),
+          artifacts_dir: k.stage(), output_dir: dir, interrupted: s.row !== undefined, output: templateBrief(profile!.options!.brief, dir), opinion: '', review_findings: '',
+          spent: r.cost_usd.toFixed(2), cap: String(config.caps.itemCostUsd[i.tier ?? 'standard']),
+        });
+        const o = await session(i, 'build', prompt, model, w);
+        wt.commitAll(w, `factory: #${i.id} ${i.title} (options)`);
+        if (o.status !== 'completed') throw new Error(`options session ${o.status}${o.error ? `: ${o.error}` : ''}`);
+        const head_sha = wt.headSha(w);
+        const reasons = reasonsAt(profile!.options!.check, i, w, head_sha);
+        if (reasons.length) throw new Error(`options check failed: ${reasons.join('; ')}`);
+        end('completed', { output: JSON.stringify({ head_sha }) });
+        return;
+      }
+      case 'open_decision_gate': {
+        const i = item();
+        k.cur = s.row ?? begin('decision_gate', 1);
+        const draft = readFileSync(join(w, artifactDir(i), 'README.md'), 'utf8');
+        atomic(() => {
+          setItem('active', 'blocked');
+          store.openGate({ run_id: runId, node: 'decision_gate', kind: 'decision', question: `Decide #${i.id} ${i.title}: which option?`, ...k.attach(draft, { markdown: true }) });
+          setRun('running', 'paused');
+        });
+        k.cur = undefined; // stays running until the gate is decided
+        return;
+      }
+      case 'reject': { // D-122 Cancel item on a decision gate: this attempt ends, the item goes back to ready
+        const dg = lastRow(rows, 'decision_gate');
+        if (dg?.status === 'running') k.cur = dg; // an unexpected error below fails this node too
+        halt(); // a stop before the outcome commits leaves the run paused behind its closed gate, so recovery relaunches it
+        atomic(() => {
+          if (dg?.status === 'running') end('failed');
+          setRun('paused', 'cancelled');
+          const { status } = item(); // left alone if already closed elsewhere
+          if (status !== 'done' && status !== 'cancelled') setItem('blocked', 'ready');
+          writeRetro();
+        });
+        // D-52: best-effort after the outcome; nothing was pushed.
+        try { k.unstage(); wt.removeWorktree(paths.root, w, { deleteBranch: r.branch }); }
+        catch (e) { console.error(`factory: run ${runId}: decision cleanup failed: ${errorMessage(e)}`); }
+        return;
+      }
       case 'build': {
         resume();
         const i = item();
@@ -400,7 +474,7 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
         return;
       }
       case 'wait': {
-        if (latest(gates)!.kind === 'failure') setItem('active', 'blocked');
+        if (latest(gates)!.kind !== 'merge') setItem('active', 'blocked'); // failure, cost and decision gates block the item
         setRun('running', 'paused');
         return;
       }
@@ -458,5 +532,5 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
     }
   }
 
-  await drive(ctx, k, { next: nextStep, exec, findings: reviewFindings });
+  await drive(ctx, k, { next: (i) => nextStep(i, profile), exec, findings: reviewFindings });
 }

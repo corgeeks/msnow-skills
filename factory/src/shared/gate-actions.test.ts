@@ -9,7 +9,7 @@ const gate = (kind: string, node: string, question = 'q?', decision: GateDecisio
 const COST_Q = 'Item #1 has spent $3.5 (cap $3). Continue?';
 const gates: Record<GateClass, Gate> = {
   merge: gate('merge', 'merge_gate'), review_budget: gate('failure', 'review'), build_budget: gate('failure', 'build'),
-  cost: gate('failure', 'build', COST_Q), plan: gate('plan', 'plan_gate'), learn: gate('learn', 'learn_gate'),
+  cost: gate('failure', 'build', COST_Q), plan: gate('plan', 'plan_gate'), learn: gate('learn', 'learn_gate'), decision: gate('decision', 'decision_gate'),
 };
 
 test('each class has exactly its directions, labels and stored decisions', () => {
@@ -20,6 +20,7 @@ test('each class has exactly its directions, labels and stored decisions', () =>
   assert.deepEqual(rows('cost'), [['forward', 'Keep spending', 'approve', false], ['stop', 'Cancel item', 'reject', false]]);
   assert.deepEqual(rows('plan'), [['forward', 'Create children', 'approve', false], ['back', 'Re-plan', 'changes', true], ['stop', 'Cancel item', 'reject', false]]);
   assert.deepEqual(rows('learn'), [['forward', 'Apply proposals', 'approve', false], ['stop', 'Cancel item', 'reject', false]]);
+  assert.deepEqual(rows('decision'), [['forward', 'Decide', 'approve', false], ['stop', 'Cancel item', 'reject', false]]);
   for (const row of Object.values(GATE_ACTIONS)) for (const a of Object.values(row)) assert.ok(a.consequence && a.note);
 });
 

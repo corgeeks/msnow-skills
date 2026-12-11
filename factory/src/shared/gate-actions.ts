@@ -2,13 +2,13 @@
 import { isCostGate, type Direction, type Gate, type GateDecision } from './types.ts';
 
 export type { Direction };
-export type GateClass = 'merge' | 'review_budget' | 'build_budget' | 'cost' | 'plan' | 'learn';
+export type GateClass = 'merge' | 'review_budget' | 'build_budget' | 'cost' | 'plan' | 'learn' | 'decision';
 /** `consequence` and `note` are the table cell's effect on the normal path and where the note goes; live values come from `consequenceOf`. */
 export interface GateAction { decision: GateDecision; noteRequired: boolean; label: string; consequence: string; note: string }
 
 /** The row of the Gate actions table a gate takes; undefined for a gate outside it (an unknown kind, or a failure gate on another node). */
 export function gateClass(g: Gate): GateClass | undefined {
-  if (g.kind === 'merge' || g.kind === 'plan' || g.kind === 'learn') return g.kind;
+  if (g.kind === 'merge' || g.kind === 'plan' || g.kind === 'learn' || g.kind === 'decision') return g.kind;
   if (g.kind !== 'failure') return undefined;
   if (isCostGate(g)) return 'cost';
   if (g.node === 'review') return 'review_budget';
@@ -51,6 +51,10 @@ export const GATE_ACTIONS: Record<GateClass, Partial<Record<Direction, GateActio
   learn: {
     forward: act('Apply proposals', 'approve', 'Personal proposals are appended to the gitignored learnings file, committed ones become ready child items (a project proposal creates the project instead), skipped ones are dropped. Run completed, retro; item ready if it got children, else done. Worktree and local branch are removed.', 'The route lines (`route <n> committed|personal|skip`) are read from it; kept on the gate record and in the brief.'),
     stop: act(CANCEL, 'reject', 'Applies nothing: run cancelled, item back to ready, retro. Staged artifacts, worktree and local branch are removed; no PR was opened.', 'Kept on the gate record and in the brief.'),
+  },
+  decision: {
+    forward: act('Decide', 'approve', 'The build writes the decision into the record (Status: Accepted, Decision, Consequences, and an entry in docs/factory/architecture.md if present), then test, a second opinion, the PR and a merge gate. Branch and worktree are kept; item active, run resumes.', 'The build and review prompts: name the chosen option and any feedback. With no note, the draft\'s Recommendation stands.'),
+    stop: act(CANCEL, 'reject', 'Ends this attempt: run cancelled, item back to ready, retro. Staged artifacts, worktree and local branch are removed; no PR was opened.', 'Kept on the gate record and in the brief, and in a later attempt\'s prompts.'),
   },
 };
 

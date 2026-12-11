@@ -19,7 +19,7 @@ commands:
   show <id> [--json]                      item detail with runs and gates
   brief <id>                              markdown brief: item, children, runs, gates, latest plan proposal, last retro
   add --title T [--type task] [--parent id] [--project KEY] [--body B] [--spec path]
-      [--tier heavy|standard|light] [--template change|plan|learn|research] [--test-cmd c] [--depends-on 1,2] [--ready]
+      [--tier heavy|standard|light] [--template change|plan|learn|research|decision] [--test-cmd c] [--depends-on 1,2] [--ready]
   project add KEY --name N [--description D]
                                           create a project (KEY: A-Z then 1-9 of A-Z0-9)
   projects                                projects with item counts by status
