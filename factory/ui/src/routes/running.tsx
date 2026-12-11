@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { FlowGraph } from '@/components/flow/flow-graph';
 import { Inline, Stack, Surface } from '@/components/layout';
@@ -8,7 +8,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { api, type ActiveRun, type Activity, type ItemSummary, type MainHealth } from '@/lib/api';
 import { useLatestActivity, useResource } from '@/lib/events';
 import { useActiveRuns } from '@/lib/active-runs';
-import { classify, queuedWhy, stalledWhy, type Kind } from '@/lib/running';
+import { classify, queueReasons, stalledWhy, type Kind } from '@/lib/running';
 import { formatCost, formatDuration } from '@/lib/format';
 import { templateGraph, workflowNodes } from '@/lib/templates';
 
@@ -19,13 +19,13 @@ function Page() {
   const { data: items, error: itemsError } = useResource(api.items(), { refetchOn: ['item.created', 'item.updated'] });
   const { data: health } = useResource(api.health(), { refetchOn: ['main.red', 'main.green'] });
   const activity = useLatestActivity();
+  const maxParallel = health?.maxParallel;
+  const queued = useMemo(() => items && runs && queueReasons(items, runs, health?.main, maxParallel), [items, runs, health, maxParallel]); // not per activity frame or clock tick
   const [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []); // elapsed ticks live
   if (!runs) return error ? <p className="text-destructive">{error.message}</p> : <Skeleton className="h-40 w-full" />;
   const by = (s: Kind) => runs.filter((r) => classify(r) === s);
   const running = by('running'), waiting = by('waiting'), stalled = by('stalled');
-  const queued = items?.filter((i) => i.status === 'queued').sort((a, b) => b.priority - a.priority || a.id - b.id); // dispatch order
-  const maxParallel = health?.maxParallel;
   return (
     <Stack space="300">
       <Inline space="150">
@@ -36,6 +36,7 @@ function Page() {
         running {running.length} / {maxParallel ?? '?'} · waiting {waiting.length} · queued {queued?.length ?? '?'} · stalled {stalled.length}
       </p>
       <RunSection name="running" title="Running now" count={running.length} empty="Nothing running">
+        <p data-testid="running-note" className="text-xs text-muted-foreground">Recorded as running. The page cannot confirm a handler is executing the node; a run whose activity line stays at "no activity yet" or stops changing may be stuck.</p>
         {running.map((r) => <RunSurface key={r.run.id} d={r} latest={activity[r.run.id]} />)}
       </RunSection>
       <RunSection name="waiting" title="Waiting on you" count={waiting.length} empty="Nothing waiting on a gate">
@@ -61,7 +62,7 @@ function Page() {
         ))}
       </RunSection>
       <RunSection name="queued" title="Queued" count={queued?.length} empty="Nothing queued" unknown={itemsError ? `Queue unavailable: ${itemsError.message}` : 'Loading queue…'}>
-        <ol className="flex flex-col gap-2">{queued?.map((i) => <QueuedRow key={i.id} item={i} why={queuedWhy(i, items!, runs, health?.main, maxParallel)} />)}</ol>
+        <ol className="flex flex-col gap-2">{queued?.map(({ item, why }) => <QueuedRow key={item.id} item={item} why={why} />)}</ol>
       </RunSection>
     </Stack>
   );

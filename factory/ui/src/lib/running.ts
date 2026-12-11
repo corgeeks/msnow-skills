@@ -25,19 +25,28 @@ export function stalledWhy({ run, item, node_runs, gates }: ActiveRun): string {
   return `${run.status} with no open gate; node ${live.node} is recorded as running, but nothing shows a handler executing it`;
 }
 
-/** Why a queued item is not dispatching, mirroring the engine: leaf, no open deps, a checked and not red main, then priority order into the free slots. */
-export function queuedWhy(item: ItemSummary, items: ItemSummary[], runs: ActiveRun[], main: MainHealth | null | undefined, maxParallel: number | undefined): string[] {
-  const isContainer = (i: ItemSummary) => items.some((c) => c.parent_id === i.id);
-  const why: string[] = [];
-  if (item.open_deps > 0) why.push(`${item.open_deps} open dep${item.open_deps > 1 ? 's' : ''}`);
-  if (isContainer(item)) why.push('container: never dispatched, rolls up from its children');
-  if (main?.status === 'red') why.push('main red');
-  if (item.open_deps > 0 || isContainer(item)) return why;
-  if (main === undefined || maxParallel === undefined) return [...why, 'capacity unknown']; // health not loaded yet
-  if (main === null) return [...why, 'waiting for the first main check']; // the engine cannot dispatch without a green SHA (engine.ts checkMain)
-  const free = maxParallel - runs.filter((r) => r.run.status === 'running').length; // the engine counts every `running` run
-  const ahead = items.filter((i) => i.status === 'queued' && i.open_deps === 0 && !isContainer(i) && (i.priority > item.priority || (i.priority === item.priority && i.id < item.id))).length;
-  if (free <= 0) why.push(`all ${maxParallel} slots in use`);
-  else if (ahead >= free) why.push(`${ahead} item${ahead > 1 ? 's' : ''} ahead of it for ${free} free slot${free > 1 ? 's' : ''}`);
-  return why;
+/**
+ * Queued items in dispatch order, each with why it is not dispatching (empty: eligible for the next tick), following the engine for what the page
+ * can see: open deps, container (has children), main red, no green SHA yet, then priority order into the free slots. One pass per snapshot.
+ */
+export function queueReasons(items: ItemSummary[], runs: ActiveRun[], main: MainHealth | null | undefined, maxParallel: number | undefined): { item: ItemSummary; why: string[] }[] {
+  const parents = new Set(items.map((i) => i.parent_id));
+  const queued = items.filter((i) => i.status === 'queued').sort((a, b) => b.priority - a.priority || a.id - b.id);
+  // The engine slices `maxParallel - running` to whole slots (Array.slice truncates), so 0.5 free is none.
+  const free = maxParallel === undefined ? undefined : Math.max(0, Math.floor(maxParallel - runs.filter((r) => r.run.status === 'running').length));
+  let ahead = 0; // eligible leaves earlier in dispatch order
+  return queued.map((item) => {
+    const why: string[] = [];
+    const container = parents.has(item.id);
+    if (item.open_deps > 0) why.push(`${item.open_deps} open dep${item.open_deps > 1 ? 's' : ''}`);
+    if (container) why.push('container: never dispatched, rolls up from its children');
+    if (main?.status === 'red') why.push('main red');
+    if (item.open_deps > 0 || container) return { item, why };
+    const before = ahead++;
+    if (main === undefined || free === undefined) why.push('capacity unknown'); // health not loaded yet
+    else if (main === null) why.push('waiting for the first main check'); // no green SHA to branch from (engine.ts checkMain)
+    else if (free === 0) why.push(`all ${Math.floor(maxParallel!)} slot${Math.floor(maxParallel!) === 1 ? "" : "s"} in use`);
+    else if (before >= free) why.push(`${before} item${before > 1 ? 's' : ''} ahead of it for ${free} free slot${free > 1 ? 's' : ''}`);
+    return { item, why };
+  });
 }
