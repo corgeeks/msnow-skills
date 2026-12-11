@@ -13,7 +13,7 @@ import { cutDiff, INTERRUPTED, nextStep, RESTART_HINT, REVERTED, runChange, type
 import { actionLabel, costGateSpend, PROFILE_CLOSE, PROFILE_OPEN, type StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { testText } from './retro.ts';
-import { artifactDir, DECISION, RESEARCH } from './artifacts.ts';
+import { artifactDir, DECISION, DESIGN, RESEARCH } from './artifacts.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
 import type { Forge } from './forge.ts';
 import { isCostGate, type Activity, type Gate, type NodeRun, type Run } from '../shared/types.ts';
@@ -193,6 +193,19 @@ test('nextStep (D-122): a decision run drafts options and waits on the decision 
   assert.deepEqual(d([], [costGate('reject')], { itemCost: cap }), { kind: 'stop' });
   assert.deepEqual(d([opts, dg], decided('reject'), { run: { ...baseRun, status: 'cancelled' }, retro: true }), { kind: 'done' });
   assert.deepEqual(step([]), { kind: 'build', iteration: 1 }); // the same rows without the profile are a change run
+});
+
+test('nextStep (D-123): a design run is the options-first loop; options complete a design gate, Choose continues at build 1, Cancel item rejects', () => {
+  const d = (nodeRuns: NodeRun[], gates: Gate[] = []) =>
+    nextStep({ run: baseRun, nodeRuns, gates, retro: false, config, itemCost: 0, tier: null, approvedSpend: 0 }, DESIGN);
+  const opts = nr('options', 1, 'completed', JSON.stringify({ head_sha: 'a' }));
+  const dg = nr('decision_gate', 1, 'running');
+  const decided = (decision: Gate['decision']) => [gate('decision_gate', 'design', decision, decision && 'Option 2')];
+  assert.deepEqual(d([]), { kind: 'options' });
+  assert.deepEqual(d([opts]), { kind: 'open_decision_gate' });
+  assert.deepEqual(d([opts, dg], decided(null)), { kind: 'wait' });
+  assert.deepEqual(d([opts, dg], decided('approve')), { kind: 'build', iteration: 1 });
+  assert.deepEqual(d([opts, dg], decided('reject')), { kind: 'reject' });
 });
 
 test('nextStep (D-119): Request changes on a merge gate starts a new round on the same PR; earlier pr and merge_gate rows are history', () => {
@@ -628,6 +641,43 @@ test('decision (D-122): a draft with one option fails the run and hands the item
   await runChange(f.ctx, DECISION);
   assert.deepEqual([f.store.getItem(f.item.id).status, f.store.getRun(f.runId).status], ['ready', 'failed']);
   assert.match(f.row('options', 1)!.output!, /options check failed: .*has 1 `### Option N: <name>` heading/);
+  assert.equal(f.store.listGates({ run_id: f.runId }).length, 0);
+});
+
+const WIRE = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+const wireframes = (dir: string, readme: string, ...names: string[]) =>
+  `FAKE_OMP_EDIT=mkdir -p ${dir} && printf '${readme.replaceAll('\n', '\\n')}' > ${dir}/README.md${names.map((n) => ` && echo '${WIRE}' > ${dir}/${n}`).join('')}`;
+
+test('design (D-123): the options session commits wireframes, the design gate lists them; Choose builds the final design and the test passes it', async (t) => {
+  const readme = '# UI\n\n### Option 1: A\np\n### Option 2: B\np\n## Recommendation\nA\n';
+  const final = '# UI\n\n## Chosen design\nB\n## Routes and components\nr\n## States\ns\n## Accessibility\na\n';
+  const f = setup(t, {
+    script: ({ role, n }) => role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`]
+      : ['FAKE_OMP_SCENARIO=edit', n === 1 ? `${wireframes(dir, readme, 'option-1.svg', 'option-2.svg')} && mkdir ${dir}/option-3.svg && echo x > ${dir}/option-3.svg/a` : wireframes(dir, final, 'wireframe.svg')],
+  });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, DESIGN);
+  assert.match(f.prompts[0].prompt, /\n## Output\n\nThis session proposes the designs/);
+  const [g] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.deepEqual([g.kind, g.node, g.question], ['design', 'decision_gate', `Choose a design for #${f.item.id} thing`]);
+  assert.ok(g.recommendation!.startsWith(readme));
+  assert.ok(g.recommendation!.endsWith(`\n\n## Wireframes\n\n- ${dir}/option-1.svg\n- ${dir}/option-2.svg`));
+  f.decide('approve', 'Option 2');
+  await runChange(f.ctx, DESIGN);
+  const build = f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt;
+  assert.ok(build.includes('\n- (design gate, Choose) Option 2\n'));
+  assert.match(build, /\n## Output\n\nThis item's deliverable is a design/);
+  assert.equal(JSON.parse(f.row('test', 1)!.output!).tail, `artifact check of ${dir}/ passed`);
+  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].kind, 'merge');
+});
+
+test('design (D-123): a draft with one wireframe fails the run and hands the item back as ready', async (t) => {
+  const readme = '# UI\n\n### Option 1: A\np\n### Option 2: B\np\n';
+  const f = setup(t, { script: () => ['FAKE_OMP_SCENARIO=edit', wireframes(dir, readme, 'option-1.svg')] });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, DESIGN);
+  assert.deepEqual([f.store.getItem(f.item.id).status, f.store.getRun(f.runId).status], ['ready', 'failed']);
+  assert.match(f.row('options', 1)!.output!, /options check failed: .*option-2\.svg, option-2\.html or option-2\.md is missing/);
   assert.equal(f.store.listGates({ run_id: f.runId }).length, 0);
 });
 

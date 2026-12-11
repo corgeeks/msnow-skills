@@ -186,8 +186,14 @@ export interface ArtifactProfile {
   reviewFocus: string;
   /** Pure: why the branch fails the check, [] if it passes. `changedFiles` are repo-relative; `readFile` returns undefined for a file that is missing or not a regular file. */
   checkArtifact(changedFiles: string[], readFile: (path: string) => string | undefined, dir: string): string[];
-  /** D-122: an options phase ahead of the loop (options draft → decision gate): the session's brief, and the check its committed draft must pass. */
-  options?: { brief: string; check: ArtifactProfile['checkArtifact'] };
+  /**
+   * D-122: an options phase ahead of the loop (options draft → decision gate): the session's brief, the check its committed draft must pass,
+   * and the gate: its `kind`, its question, and its recommendation from the draft README and the names of the files beside it.
+   */
+  options?: {
+    brief: string; check: ArtifactProfile['checkArtifact'];
+    gate: { kind: string; question(id: number, title: string): string; recommendation(readme: string, files: string[], dir: string): string };
+  };
 }
 
 /** The lines of a Markdown document outside fenced code blocks and indented code (up to 3 spaces of indent), trimmed. */
@@ -235,11 +241,50 @@ export const DECISION: ArtifactProfile = {
   checkArtifact: folderCheck(['Status: Accepted', '## Context', '## Options', '## Decision', '## Consequences'], [ARCHITECTURE]),
   options: {
     brief: 'decision-options',
+    gate: { kind: 'decision', question: (id, title) => `Decide #${id} ${title}: which option?`, recommendation: (readme) => readme },
     check: (_changed, readFile, dir) => {
       const found = readmeOf(readFile, dir);
       if (!found) return [MISSING(dir)];
       const n = [...found].filter((l) => OPTION.test(l)).length;
       return n >= 2 ? [] : [`${dir}/README.md has ${n} \`### Option N: <name>\` heading${n === 1 ? '' : 's'}, at least 2 are needed`];
+    },
+  },
+};
+
+/** D-123: `design`. A wireframe is an SVG, a static HTML page or a mermaid Markdown file; options are `option-<n>`, the final one is `wireframe`. */
+const WIREFRAME = /^option-(\d+)\.(?:svg|html|md)$/;
+const EXTS = ['svg', 'html', 'md'];
+
+export const DESIGN: ArtifactProfile = {
+  brief: 'design',
+  reviewFocus: 'This is a design item. Its deliverable is the folder `{{artifact_dir}}/`: `README.md`, a `wireframe.svg`, `wireframe.html` or `wireframe.md` (a mermaid diagram), and the option wireframes, not code: do not review code. The human chose at the design gate among the options in the draft committed in `{{draft_sha}}` (`git show {{draft_sha}}:{{artifact_dir}}/README.md`). Their choice is their note from the design gate under the human\'s notes; with no such note, the draft\'s recommendation stands. Open the wireframes. Tell the human if `## Chosen design` is not that choice or the wireframe does not show it, if the routes and components do not match the wireframe or the repository\'s existing UI conventions, if `## States` leaves out empty, loading or error, if `## Accessibility` is generic and names no concrete keyboard, focus, label or contrast decision, if an option file was dropped, if an HTML wireframe has a script, an event handler attribute or any external request (a `src`, `href`, `@import` or `url()` to another origin), and for changes outside `{{artifact_dir}}/`.',
+  checkArtifact: (changed, readFile, dir) => [
+    ...folderCheck(['## Chosen design', '## Routes and components', '## States', '## Accessibility'])(changed, readFile, dir),
+    ...(EXTS.some((x) => readFile(`${dir}/wireframe.${x}`) !== undefined) ? [] : [`${dir}/wireframe.svg, wireframe.html or wireframe.md is missing or not a regular file`]),
+  ],
+  options: {
+    brief: 'design-options',
+    check: (changed, readFile, dir) => {
+      const found = readmeOf(readFile, dir);
+      if (!found) return [MISSING(dir)];
+      const heads = [...found].flatMap((l) => /^### Option (\d+): \S/.exec(l)?.[1] ?? []);
+      const files = new Map<string, number>(); // option number → regular-file wireframes
+      for (const f of changed) {
+        const n = f.startsWith(`${dir}/`) && WIREFRAME.exec(f.slice(dir.length + 1))?.[1];
+        if (n && readFile(f) !== undefined) files.set(n, (files.get(n) ?? 0) + 1);
+      }
+      const nums = new Set(heads);
+      return [
+        ...(nums.size >= 2 ? [] : [`${dir}/README.md has ${nums.size} distinct \`### Option N: <name>\` heading${nums.size === 1 ? '' : 's'}, at least 2 are needed`]),
+        ...(nums.size === heads.length ? [] : [`${dir}/README.md repeats an option number`]),
+        ...[...nums].filter((n) => !files.has(n)).map((n) => `${dir}/option-${n}.svg, option-${n}.html or option-${n}.md is missing for \`### Option ${n}\``),
+        ...[...files].filter(([n, c]) => c > 1 && nums.has(n)).map(([n]) => `${dir}/option-${n} has more than one wireframe file`),
+        ...[...files.keys()].filter((n) => !nums.has(n)).map((n) => `${dir}/option-${n}.* has no \`### Option ${n}\` heading`),
+      ];
+    },
+    gate: {
+      kind: 'design', question: (id, title) => `Choose a design for #${id} ${title}`,
+      recommendation: (readme, files, dir) => `${readme}\n\n## Wireframes\n\n${files.filter((f) => WIREFRAME.test(f)).sort().map((f) => `- ${dir}/${f}`).join('\n')}`,
     },
   },
 };

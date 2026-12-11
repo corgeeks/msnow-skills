@@ -60,6 +60,7 @@ Put material that helps the human review the plan in `{{artifacts_dir}}` (outsid
 - `plan`: the child is itself too broad for one pull request and must be split again.
 - `research`: the child answers a question with a committed, sourced research document (`README.md` in its artifact folder), not code; later siblings read it.
 - `decision`: the child is a choice with lasting consequences (system structure, data model, a dependency, a public interface). An agent drafts the options as an ADR, the human picks one at a decision gate, and the ADR is committed in its artifact folder; later siblings read it.
+- `design`: the child is UI/UX work that needs a look before it is built. An agent draws wireframe options, the human picks one at a design gate, and the final design (README and wireframe) is committed in its artifact folder; later siblings read it. Use it before a `change` child that builds the UI.
 
 ## Output
 
@@ -69,7 +70,7 @@ End your reply with exactly one fenced `json` block, and nothing after it:
 {
   "summary": "what the plan does and why it is split this way",
   "children": [
-    { "title": "...", "body": "**Do:** ...\n\n**Out of scope:** ...\n\n**Done when:** ...", "tier": "heavy" | "standard" | "light", "template": "change" | "plan" | "research" | "decision", "depends_on": [] }
+    { "title": "...", "body": "**Do:** ...\n\n**Out of scope:** ...\n\n**Done when:** ...", "tier": "heavy" | "standard" | "light", "template": "change" | "plan" | "research" | "decision" | "design", "depends_on": [] }
   ]
 }
 ```

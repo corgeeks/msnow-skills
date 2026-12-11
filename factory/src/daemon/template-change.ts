@@ -243,14 +243,14 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
   const testCmd = (i: WorkItem) => !profile ? i.test_cmd ?? config.defaultTestCmd
     : `artifact check of ${art(i).artifact_dir}/${i.test_cmd ? `, then ${i.test_cmd}` : ''}`;
   // D-121: an artifact check over the commit `head` (never the worktree: an ignored or uncommitted file is not in the PR); the reasons it fails, [] if it passes.
+  const raw = { raw: true, maxBuffer: 64 << 20 };
+  const readAt = (w: string, head: string) => (f: string) => { // a regular-file blob (mode 100644/100755) at head, else undefined
+    const m = /^100\d{3} blob ([0-9a-f]+)\t/.exec(git(w, ['ls-tree', '-z', head, '--', f], raw));
+    return m ? git(w, ['cat-file', 'blob', m[1]], raw) : undefined;
+  };
   const reasonsAt = (check: ArtifactProfile['checkArtifact'], i: WorkItem, w: string, head: string): string[] => {
-    const raw = { raw: true, maxBuffer: 64 << 20 };
     const changed = git(w, ['diff', '--name-only', '--no-renames', '-z', `origin/main...${head}`], raw).split('\0').filter(Boolean);
-    const read = (f: string) => { // a regular-file blob (mode 100644/100755) at head, else undefined
-      const m = /^100\d{3} blob ([0-9a-f]+)\t/.exec(git(w, ['ls-tree', '-z', head, '--', f], raw));
-      return m ? git(w, ['cat-file', 'blob', m[1]], raw) : undefined;
-    };
-    return check(changed, read, art(i).artifact_dir);
+    return check(changed, readAt(w, head), art(i).artifact_dir);
   };
   // The test node of an artifact template: the check, then the item's own test_cmd if set; same result shape as runTest.
   const checkArtifact = async (p: ArtifactProfile, i: WorkItem, w: string, head: string): Promise<{ code: number | string; tail: string }> => {
@@ -293,10 +293,15 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
       case 'open_decision_gate': {
         const i = item();
         k.cur = s.row ?? begin('decision_gate', 1);
-        const draft = readFileSync(join(w, art(i).artifact_dir, 'README.md'), 'utf8');
+        // The validated draft commit, never the worktree: an ignored or edited file is not what the build is told the human chose from.
+        const { artifact_dir: dir, draft_sha } = art(i);
+        const gate = profile!.options!.gate;
+        const files = git(w, ['ls-tree', '-z', draft_sha, '--', `${dir}/`], raw).split('\0').filter(Boolean) // regular files directly in dir
+          .flatMap((e) => /^100\d{3} blob [0-9a-f]+\t(.*)$/.exec(e)?.[1].slice(dir.length + 1) ?? []);
+        const rec = gate.recommendation(readAt(w, draft_sha)(`${dir}/README.md`) ?? '', files, dir);
         atomic(() => {
           setItem('active', 'blocked');
-          store.openGate({ run_id: runId, node: 'decision_gate', kind: 'decision', question: `Decide #${i.id} ${i.title}: which option?`, ...k.attach(draft, { markdown: true }) });
+          store.openGate({ run_id: runId, node: 'decision_gate', kind: gate.kind, question: gate.question(i.id, i.title), ...k.attach(rec, { markdown: true }) });
           setRun('running', 'paused');
         });
         k.cur = undefined; // stays running until the gate is decided

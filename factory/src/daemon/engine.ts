@@ -2,7 +2,7 @@ import { ConflictError } from './store.ts';
 import { git } from './git.ts';
 import { computeRetro } from './retro.ts';
 import { runChange as realRunChange, runTest, INTERRUPTED, type ChangeContext } from './template-change.ts';
-import { DECISION, RESEARCH } from './artifacts.ts';
+import { DECISION, DESIGN, RESEARCH } from './artifacts.ts';
 import { runPlan } from './template-plan.ts';
 import { runLearn } from './template-learn.ts';
 import { releaseItem } from './run-kit.ts';
@@ -15,6 +15,7 @@ export type Runner = (ctx: ChangeContext) => Promise<void>;
 export const RUNNERS: Record<Template, Runner> = {
   change: realRunChange, plan: runPlan, learn: runLearn,
   research: (ctx) => realRunChange(ctx, RESEARCH), decision: (ctx) => realRunChange(ctx, DECISION),
+  design: (ctx) => realRunChange(ctx, DESIGN),
 };
 
 export type EngineDeps = Omit<ChangeContext, 'runId' | 'stopped'> & {

@@ -2,13 +2,13 @@
 import { isCostGate, type Direction, type Gate, type GateDecision } from './types.ts';
 
 export type { Direction };
-export type GateClass = 'merge' | 'review_budget' | 'build_budget' | 'cost' | 'plan' | 'learn' | 'decision';
+export type GateClass = 'merge' | 'review_budget' | 'build_budget' | 'cost' | 'plan' | 'learn' | 'decision' | 'design';
 /** `consequence` and `note` are the table cell's effect on the normal path and where the note goes; live values come from `consequenceOf`. */
 export interface GateAction { decision: GateDecision; noteRequired: boolean; label: string; consequence: string; note: string }
 
 /** The row of the Gate actions table a gate takes; undefined for a gate outside it (an unknown kind, or a failure gate on another node). */
 export function gateClass(g: Gate): GateClass | undefined {
-  if (g.kind === 'merge' || g.kind === 'plan' || g.kind === 'learn' || g.kind === 'decision') return g.kind;
+  if (g.kind === 'merge' || g.kind === 'plan' || g.kind === 'learn' || g.kind === 'decision' || g.kind === 'design') return g.kind;
   if (g.kind !== 'failure') return undefined;
   if (isCostGate(g)) return 'cost';
   if (g.node === 'review') return 'review_budget';
@@ -54,6 +54,10 @@ export const GATE_ACTIONS: Record<GateClass, Partial<Record<Direction, GateActio
   },
   decision: {
     forward: act('Decide', 'approve', 'The build writes the decision into the record (Status: Accepted, Decision, Consequences, and an entry in docs/factory/architecture.md if present), then test, a second opinion, the PR and a merge gate. Branch and worktree are kept; item active, run resumes.', 'The build and review prompts: name the chosen option and any feedback. With no note, the draft\'s Recommendation stands.'),
+    stop: act(CANCEL, 'reject', 'Ends this attempt: run cancelled, item back to ready, retro. Staged artifacts, worktree and local branch are removed; no PR was opened.', 'Kept on the gate record and in the brief, and in a later attempt\'s prompts.'),
+  },
+  design: {
+    forward: act('Choose', 'approve', 'The build refines the chosen option into the final design (README with Chosen design, Routes and components, States, Accessibility, and a wireframe), then test, a second opinion, the PR and a merge gate. Branch, worktree and the option files are kept; item active, run resumes.', 'The build and review prompts: name the chosen option and any feedback. With no note, the draft\'s recommendation stands.'),
     stop: act(CANCEL, 'reject', 'Ends this attempt: run cancelled, item back to ready, retro. Staged artifacts, worktree and local branch are removed; no PR was opened.', 'Kept on the gate record and in the brief, and in a later attempt\'s prompts.'),
   },
 };
