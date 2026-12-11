@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { git, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
 import { artifactDir, siblingOutputs, type ArtifactProfile } from './artifacts.ts';
@@ -293,10 +293,12 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
       case 'open_decision_gate': {
         const i = item();
         k.cur = s.row ?? begin('decision_gate', 1);
-        const draft = readFileSync(join(w, art(i).artifact_dir, 'README.md'), 'utf8');
+        const { artifact_dir: dir } = art(i);
+        const gate = profile!.options!.gate;
+        const rec = gate.recommendation(readFileSync(join(w, dir, 'README.md'), 'utf8'), readdirSync(join(w, dir)), dir);
         atomic(() => {
           setItem('active', 'blocked');
-          store.openGate({ run_id: runId, node: 'decision_gate', kind: 'decision', question: `Decide #${i.id} ${i.title}: which option?`, ...k.attach(draft, { markdown: true }) });
+          store.openGate({ run_id: runId, node: 'decision_gate', kind: gate.kind, question: gate.question(i.id, i.title), ...k.attach(rec, { markdown: true }) });
           setRun('running', 'paused');
         });
         k.cur = undefined; // stays running until the gate is decided
