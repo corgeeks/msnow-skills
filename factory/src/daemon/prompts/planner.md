@@ -61,6 +61,7 @@ Put material that helps the human review the plan in `{{artifacts_dir}}` (outsid
 - `research`: the child answers a question with a committed, sourced research document (`README.md` in its artifact folder), not code; later siblings read it.
 - `decision`: the child is a choice with lasting consequences (system structure, data model, a dependency, a public interface). An agent drafts the options as an ADR, the human picks one at a decision gate, and the ADR is committed in its artifact folder; later siblings read it.
 - `design`: the child is UI/UX work that needs a look before it is built. An agent draws wireframe options, the human picks one at a design gate, and the final design (README and wireframe) is committed in its artifact folder; later siblings read it. Use it before a `change` child that builds the UI.
+- `external`: the child is a step only a human with an outside tool can do, such as Claude Design mockups. There is no model session: the human puts the files in the item's worktree and approves, they are committed and merged without a model review, and later siblings read them like any other artifact. List it in `depends_on` of the children that need its files.
 
 ## Output
 
@@ -70,7 +71,7 @@ End your reply with exactly one fenced `json` block, and nothing after it:
 {
   "summary": "what the plan does and why it is split this way",
   "children": [
-    { "title": "...", "body": "**Do:** ...\n\n**Out of scope:** ...\n\n**Done when:** ...", "tier": "heavy" | "standard" | "light", "template": "change" | "plan" | "research" | "decision" | "design", "depends_on": [] }
+    { "title": "...", "body": "**Do:** ...\n\n**Out of scope:** ...\n\n**Done when:** ...", "tier": "heavy" | "standard" | "light", "template": "change" | "plan" | "research" | "decision" | "design" | "external", "depends_on": [] }
   ]
 }
 ```

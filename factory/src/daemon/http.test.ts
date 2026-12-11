@@ -509,6 +509,19 @@ function testedRun(store: any, dir: string, testStatus: 'completed' | 'failed' =
   return { git, sha, item, run };
 }
 
+test('D-124: an external run\'s merge gate says Request changes opens another human step; its human gate offers Collect files', async (t) => {
+  const { call, store } = await setup(t);
+  const item = store.createItem({ title: 'mock', template: 'external' });
+  const run = store.createRun({ item_id: item.id, template: 'external' });
+  const merge = store.openGate({ run_id: run.id, node: 'merge_gate', kind: 'merge', question: 'q' });
+  const human = store.openGate({ run_id: run.id, node: 'human_gate', kind: 'human', question: 'q' });
+  const listed = (await call('GET', '/api/gates?open=1')).json as any[];
+  const act = (id: number, d: string) => listed.find((g) => g.id === id).actions.find((a: any) => a.direction === d);
+  assert.match(act(merge.id, 'back').consequence, /new human gate.*no build, test or model opinion/);
+  assert.doesNotMatch(act(merge.id, 'back').consequence, /attempts? allowed/);
+  assert.deepEqual(listed.find((g) => g.id === human.id).actions.map((a: any) => [a.label, a.decision]), [['Collect files', 'approve'], ['Cancel item', 'reject']]);
+});
+
 test('open gates carry actions for all six classes; closed gates carry taken', async (t) => {
   const { call, store, dir } = await setup(t);
   const { item, run } = testedRun(store, dir);

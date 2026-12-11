@@ -101,7 +101,8 @@ function guardMutation(req: http.IncomingMessage, res: http.ServerResponse): boo
 
 /** D-119: the decision must be in the gate's Gate actions row, with a non-blank note where that row requires one. A gate outside the table takes approve and reject. */
 function checkAction(store: Store, gateId: number, decision: GateDecision, note: string | undefined): void {
-  const cls = gateClass(store.getGate(gateId));
+  const gate = store.getGate(gateId);
+  const cls = gateClass(gate, store.getRun(gate.run_id).template);
   const actions: Pick<GateAction, 'decision' | 'noteRequired'>[] = cls ? Object.values(GATE_ACTIONS[cls]) : [{ decision: 'approve', noteRequired: false }, { decision: 'reject', noteRequired: false }];
   const a = actions.find((x) => x.decision === decision);
   if (!a) bad(`${decision} does not apply to ${cls ? `a ${cls} gate` : 'this gate'}; allowed: ${actions.map((x) => x.decision).join(', ')}`);
@@ -127,8 +128,8 @@ const DIRECTIONS: readonly Direction[] = ['forward', 'back', 'stop'];
 const CLASSLESS_DECISIONS: Partial<Record<Direction, GateDecision>> = { forward: 'approve', stop: 'reject' };
 
 /** The stored decision a direction maps to on this gate (D-119), or a 400 naming the directions it does have. */
-function decisionFor(gate: Gate, direction: Direction): GateDecision {
-  const cls = gateClass(gate);
+function decisionFor(store: Store, gate: Gate, direction: Direction): GateDecision {
+  const cls = gateClass(gate, store.getRun(gate.run_id).template);
   const d = cls ? GATE_ACTIONS[cls][direction]?.decision : CLASSLESS_DECISIONS[direction];
   if (d) return d;
   const have = cls ? Object.entries(GATE_ACTIONS[cls]).map(([k, a]) => `${k} (${a.label})`) : Object.keys(CLASSLESS_DECISIONS);
@@ -151,10 +152,10 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
   /** An open gate gets its `actions`, a closed one what it `taken` (Gate actions, section 5). Live values come from the engine's own helpers. */
   const gateView = (g: GateWithPr): GateView => {
     if (g.closed_at !== null) { const taken = takenAction(g); return taken ? { ...g, taken } : g; }
-    const cls = gateClass(g);
+    const cls = gateClass(g, store.getRun(g.run_id).template);
     if (!cls) return { ...g, actions: [] };
     const live: GateLive = {};
-    if (cls !== 'plan' && cls !== 'learn' && cls !== 'decision' && cls !== 'design') {
+    if (cls !== 'plan' && cls !== 'learn' && cls !== 'decision' && cls !== 'design' && cls !== 'human' && cls !== 'merge_external') {
       const i = stepInput(store, config, store.getRun(g.run_id));
       if (cls === 'cost') {
         live.spend = i.itemCost;
@@ -274,7 +275,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         if (b.action === undefined) bad('action is required: forward|back|stop');
         if (b.decision !== undefined) bad('the decision body was removed; send action only');
         if (!DIRECTIONS.includes(b.action as Direction)) bad(`action must be ${DIRECTIONS.join('|')}`);
-        const decision = decisionFor(store.getGate(id), b.action as Direction);
+        const decision = decisionFor(store, store.getGate(id), b.action as Direction);
         const note = b.note as string | undefined;
         checkAction(store, id, decision, note); // these checks run before decideGate's closed-gate 409
         if (decision === 'override') { const why = overrideReason(store, root, id); if (why) bad(why); }

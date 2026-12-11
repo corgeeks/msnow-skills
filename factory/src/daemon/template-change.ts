@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { git, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
-import { artifactDir, siblingOutputs, type ArtifactProfile } from './artifacts.ts';
+import { artifactDir, oneLine, siblingOutputs, type ArtifactProfile } from './artifacts.ts';
 import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, render, templateBrief, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
 import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
@@ -40,9 +40,10 @@ export type Step =
   | { kind: 'open_cost_gate'; node: 'build' | 'review' | 'options'; spent: number; cap: number }
   | { kind: 'options' | 'open_decision_gate'; row?: NodeRun } // D-122 options phase
   | { kind: 'revive'; row: NodeRun } // interrupted merge_gate or decision_gate row: back to running, then re-derive
-  | { kind: 'wait' | 'finalize' | 'stop' | 'retro' | 'done' | 'reject' }; // reject: a rejected decision gate
+  | { kind: 'open_human_gate' | 'collect'; iteration: number; row?: NodeRun } // D-124 external
+  | { kind: 'wait' | 'finalize' | 'stop' | 'retro' | 'done' | 'reject' }; // reject: a rejected decision or human gate
 
-type Out = { pre_sha?: string; rules?: string; head_sha?: string; dir?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string };
+type Out = { pre_sha?: string; rules?: string; head_sha?: string; dir?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string; tail?: string };
 const MERGE = GATE_ACTIONS.merge.forward!.label;
 const parse = (s: string | null | undefined): Out => { try { return JSON.parse(s ?? '') ?? {}; } catch { return {}; } };
 const findingsOf = (s: string | null | undefined): Finding[] => (parse(s).findings ?? []).map(asFinding);
@@ -54,7 +55,7 @@ export function testedSha(rows: NodeRun[]): string | undefined {
 }
 const lastRow = (rows: NodeRun[], node: string, iteration?: number) =>
   rows.findLast((n) => n.node === node && (iteration === undefined || n.iteration === iteration));
-const buildIteration = (rows: NodeRun[]) => Math.max(0, ...rows.filter((n) => n.node === 'build').map((n) => n.iteration));
+const buildIteration = (rows: NodeRun[]) => Math.max(0, ...rows.filter((n) => n.node === 'build' || n.node === 'human_gate').map((n) => n.iteration)); // a round: a build, or an `external` run's human gate
 
 /** Override context while the latest gate is an overridden failure gate; the tested SHA must still be recorded. */
 function overrideOf(rows: NodeRun[], gates: Gate[]): { sha: string; gate: Gate } | undefined {
@@ -124,14 +125,7 @@ function derive(i: StepInput): Step {
   const it = buildIteration(nodeRuns);
   // D-119 Request changes starts a new round at the next build iteration: `pr` and `merge_gate` rows of earlier rounds are history.
   const mg = lastRow(nodeRuns, 'merge_gate', it);
-  if (mg) {
-    // One merge gate per merge_gate row, opened after it: the row's gate exists once the counts match.
-    const mgGates = gates.filter((x) => x.node === 'merge_gate');
-    const g = mgGates.length === nodeRuns.filter((n) => n.node === 'merge_gate').length ? latest(mgGates) : undefined;
-    if (!g) return { kind: 'open_merge_gate', iteration: mg.iteration, row: mg.status === 'running' ? mg : undefined };
-    return g.decision === 'approve' ? { kind: 'merge', iteration: mg.iteration }
-      : g.decision === 'changes' ? { kind: 'build', iteration: it + 1 } : { kind: 'stop' };
-  }
+  if (mg) return afterMergeGate(nodeRuns, gates, mg, { kind: 'build', iteration: it + 1 });
   if (lastRow(nodeRuns, 'pr', it)?.status === 'completed') return { kind: 'open_merge_gate', iteration: it };
   const override = overrideOf(nodeRuns, gates);
   if (override) return { kind: 'pr', iteration: it, override };
@@ -208,8 +202,84 @@ const overrideMarkdown = (g: Gate, review: NodeRun | undefined, earlier: Finding
     ...(findings.length ? findings : ['- no findings'])].join('\n');
 };
 
+/** What follows the latest merge_gate row `mg`: its gate is opened once, after the row. `changes` is the step Request changes starts. */
+function afterMergeGate(rows: NodeRun[], gates: Gate[], mg: NodeRun, changes: Step): Step {
+  // One merge gate per merge_gate row, opened after it: the row's gate exists once the counts match.
+  const mgGates = gates.filter((x) => x.node === 'merge_gate');
+  const g = mgGates.length === rows.filter((n) => n.node === 'merge_gate').length ? latest(mgGates) : undefined;
+  if (!g) return { kind: 'open_merge_gate', iteration: mg.iteration, row: mg.status === 'running' ? mg : undefined };
+  return g.decision === 'approve' ? { kind: 'merge', iteration: mg.iteration } : g.decision === 'changes' ? changes : { kind: 'stop' };
+}
+
+/** D-124. Pure: the next step for an `external` run. Iteration n is one human gate and its collect; Request changes or a refused collect starts n + 1. */
+export function nextExternalStep({ run, nodeRuns, gates, retro }: StepInput): Step {
+  const terminal = run.status === 'completed' || run.status === 'cancelled' || run.status === 'failed';
+  const interrupted = nodeRuns.find((n) => n.status === 'failed' && n.output === INTERRUPTED);
+  if (interrupted) {
+    const { node, iteration } = interrupted;
+    return node === 'human_gate' || node === 'merge_gate' ? { kind: 'revive', row: interrupted } : { kind: node as 'collect', iteration, row: interrupted };
+  }
+  if (terminal) return { kind: retro ? 'done' : 'retro' };
+  const open = latest(gates);
+  if (open && open.closed_at === null) return { kind: 'wait' };
+  if (nodeRuns.some((n) => n.node === 'merge' && n.status === 'completed')) return { kind: 'finalize' };
+  const it = buildIteration(nodeRuns);
+  if (it === 0) return { kind: 'open_human_gate', iteration: 1 };
+  const mg = lastRow(nodeRuns, 'merge_gate', it);
+  if (mg) return afterMergeGate(nodeRuns, gates, mg, { kind: 'open_human_gate', iteration: it + 1 });
+  if (lastRow(nodeRuns, 'pr', it)?.status === 'completed') return { kind: 'open_merge_gate', iteration: it };
+  const collect = lastRow(nodeRuns, 'collect', it);
+  if (collect) return collect.status === 'completed' ? { kind: 'pr', iteration: it } : { kind: 'open_human_gate', iteration: it + 1 };
+  const hg = lastRow(nodeRuns, 'human_gate', it)!;
+  const hgGates = gates.filter((g) => g.node === 'human_gate');
+  const g = hgGates.length === nodeRuns.filter((n) => n.node === 'human_gate').length ? latest(hgGates) : undefined;
+  if (!g) return { kind: 'open_human_gate', iteration: it, row: hg.status === 'running' ? hg : undefined };
+  return g.decision === 'approve' ? { kind: 'collect', iteration: it } : { kind: 'reject' };
+}
+
+const ASK = 'put the results in ';
+const ASK_END = '/, then approve';
+/** The folder the first human gate asked for, which a later title edit must not move (the gate's question is the record); the item's own folder before any gate. */
+const humanDir = (gates: Gate[], w: string, i: WorkItem): string => {
+  const q = gates.find((g) => g.node === 'human_gate')?.question ?? '';
+  const at = q.lastIndexOf(`${ASK}${w}/`);
+  const end = at < 0 ? -1 : q.indexOf(ASK_END, at);
+  return end < 0 ? artifactDir(i) : q.slice(at + ASK.length + w.length + 1, end);
+};
+
+const MAX_LISTED = 50;
+/**
+ * D-124: what a human put in the worktree, judged on the exact tree that would be committed (`tree`) against the branch point:
+ * at least one regular file in `dir/` (a symlink, a nested repository or a deletion is not a delivered file) and no change outside it.
+ * Paths come from NUL-separated output, never trimmed.
+ */
+function collectCheck(w: string, tree: string, dir: string): { reasons: string[]; files: string[] } {
+  const raw = { raw: true, maxBuffer: 64 << 20 };
+  const base = git(w, ['merge-base', 'origin/main', 'HEAD']);
+  const outside = git(w, ['diff-tree', '-r', '-z', '--no-renames', '--name-only', base, tree], raw).split('\0').filter((f) => f && !f.startsWith(`${dir}/`));
+  const entries = git(w, ['ls-tree', '-r', '-z', tree, '--', `${dir}/`], raw).split('\0').filter(Boolean)
+    .map((e) => /^(\d+) \w+ [0-9a-f]+\t([\s\S]*)$/.exec(e)!);
+  const regular = entries.filter((m) => m[1] === '100644' || m[1] === '100755').map((m) => m[2]);
+  const odd = entries.filter((m) => m[1] !== '100644' && m[1] !== '100755').map((m) => m[2]);
+  const reasons = [
+    ...(regular.length ? [] : [`no files in ${dir}/`]),
+    ...odd.slice(0, MAX_LISTED).map((f) => `${JSON.stringify(f)} is not a regular file`),
+    ...(outside.length ? [`changes outside ${dir}/: ${outside.slice(0, MAX_LISTED).map((f) => JSON.stringify(f)).join(', ')}${outside.length > MAX_LISTED ? `, and ${outside.length - MAX_LISTED} more` : ''}`] : []),
+  ];
+  return { reasons, files: [...regular.slice(0, MAX_LISTED), ...(regular.length > MAX_LISTED ? [`and ${regular.length - MAX_LISTED} more`] : [])] };
+}
+
+/** PR body and merge-gate section of an `external` run: the files its collect recorded, in place of a review. */
+const humanMarkdown = (collect: NodeRun | undefined) =>
+  ['## Files', '', ...(parse(collect?.output).tail ?? '').split('\n').filter(Boolean).map((f) => `- ${oneLine(f)}`), '', 'Human-performed step; no model review'].join('\n');
+
 /** Drives one `change` run until it is terminal or waiting on an open gate. Re-entrant: state lives in the store. An artifact template (D-121) is this loop with a `profile`: its deliverable is the committed `artifactDir(item)`, checked in place of the default test command; a profile with `options` first drafts options and waits on a decision gate (D-122). */
-export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): Promise<void> {
+export const runChange = (ctx: ChangeContext, profile?: ArtifactProfile) => runLoop(ctx, profile, (i) => nextStep(i, profile));
+
+/** D-124: an `external` run: a human gate and a collect in place of build, test and review; pr onward are the `change` steps. */
+export const runExternal = (ctx: ChangeContext) => runLoop(ctx, undefined, nextExternalStep, true);
+
+async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined, next: (i: StepInput) => Step, external = false): Promise<void> {
   const { store, config, paths, forge, worktrees: wt, runId } = ctx;
   const k = runKit(ctx);
   const { halt, run, item, setItem, setRun, resume, close, begin, end, atomic, session } = k;
@@ -267,8 +337,8 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
     const w = r.worktree!;
     const it = buildIteration(rows);
     // A decided merge or decision gate's row completes before the next step: the merge, or the build of a Request changes round or after a decision (or the cost gate before it).
-    const decided = rows.findLast((n) => (n.node === 'merge_gate' || n.node === 'decision_gate') && n.status === 'running');
-    if ((s.kind === 'merge' || s.kind === 'build' || s.kind === 'open_cost_gate') && decided) close(decided, 'completed');
+    const decided = rows.findLast((n) => (n.node === 'merge_gate' || n.node === 'decision_gate' || (s.kind === 'collect' && n.node === 'human_gate')) && n.status === 'running');
+    if ((s.kind === 'merge' || s.kind === 'build' || s.kind === 'open_cost_gate' || s.kind === 'collect' || s.kind === 'open_human_gate') && decided) close(decided, 'completed');
     switch (s.kind) {
       case 'options': { // D-122: the options draft; anything but a completed session whose committed draft passes the check fails the run (D-41)
         resume(); // a cost gate may have left the item blocked and the run paused
@@ -307,9 +377,15 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
         k.cur = undefined; // stays running until the gate is decided
         return;
       }
-      case 'reject': { // D-122 Cancel item on a decision gate: this attempt ends, the item goes back to ready
-        const dg = lastRow(rows, 'decision_gate');
+      case 'reject': { // D-122, D-124 Cancel item on a decision or human gate: this attempt ends, the item goes back to ready
+        const g = latest(gates)!;
+        const dg = lastRow(rows, g.node);
         if (dg?.status === 'running') k.cur = dg; // an unexpected error below fails this node too
+        // After a merge gate's Request changes (external) a PR exists: it is closed first, as the stop rule does.
+        if (r.pr_number !== null && (await forge.prState(r.pr_number)).state === 'OPEN') {
+          halt();
+          await forge.closePr(r.pr_number, g.note ?? undefined);
+        }
         halt(); // a stop before the outcome commits leaves the run paused behind its closed gate, so recovery relaunches it
         atomic(() => {
           if (dg?.status === 'running') end('failed');
@@ -318,9 +394,13 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
           if (status !== 'done' && status !== 'cancelled') setItem('blocked', 'ready');
           writeRetro();
         });
-        // D-52: best-effort after the outcome; nothing was pushed.
+        // D-52: best-effort after the outcome.
+        halt();
+        try { if (r.branch && rows.some((n) => n.node === 'pr')) await forge.deleteRemoteBranch(r.branch); }
+        catch (e) { console.error(`factory: run ${runId}: remote branch cleanup failed: ${errorMessage(e)}`); }
+        halt();
         try { k.unstage(); wt.removeWorktree(paths.root, w, { deleteBranch: r.branch }); }
-        catch (e) { console.error(`factory: run ${runId}: decision cleanup failed: ${errorMessage(e)}`); }
+        catch (e) { console.error(`factory: run ${runId}: cleanup failed: ${errorMessage(e)}`); }
         return;
       }
       case 'build': {
@@ -399,12 +479,13 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
         const cmd = testCmd(i);
         const tail = testText(lastRow(rows, 'test', ov ? undefined : s.iteration)?.output ?? null).split('\n').slice(1).slice(-20).join('\n');
         const review = lastRow(rows, 'review');
-        const md = ov ? overrideMarkdown(ov.gate, review,
+        const collect = external ? lastRow(rows, 'collect', s.iteration) : undefined; // D-124: the human's files in place of a review
+        const md = collect ? humanMarkdown(collect) : ov ? overrideMarkdown(ov.gate, review,
           rows.filter((n) => n.node === 'review' && n.status === 'completed' && n.id !== review?.id).flatMap((n) => findingsOf(n.output)).filter((f) => f.severity === 'advisory'))
           : opinionMarkdown(review!, rows);
         // D-119: a later round (Request changes) pushes to the same branch and PR, and records the request beside its opinion.
-        // The pushed and recorded head is the tested one, never whatever the checkout points at.
-        const head = ov?.sha ?? parse(lastRow(rows, 'test', s.iteration)?.output).head_sha ?? wt.headSha(w);
+        // The pushed and recorded head is the tested one (the collected one for `external`), never whatever the checkout points at.
+        const head = ov?.sha ?? parse((collect ?? lastRow(rows, 'test', s.iteration))?.output).head_sha ?? wt.headSha(w);
         if (r.pr_number !== null) { // a PR merged or closed on GitHub must not take a new round's head as if it were still under review
           const { state } = await forge.prState(r.pr_number);
           halt();
@@ -414,7 +495,7 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
         halt();
         let n = r.pr_number;
         if (n === null) {
-          const body = [i.body, ...(i.spec_path ? [`Spec: ${i.spec_path}`] : []), `## Tests\n\n\`${cmd}\`: exit 0\n\n\`\`\`\n${tail}\n\`\`\``, md].join('\n\n');
+          const body = [i.body, ...(i.spec_path ? [`Spec: ${i.spec_path}`] : []), ...(collect ? [] : [`## Tests\n\n\`${cmd}\`: exit 0\n\n\`\`\`\n${tail}\n\`\`\``]), md].join('\n\n');
           const pr = await forge.openPr({ branch: r.branch!, title: `#${i.id} ${i.title}`, body });
           n = pr.number;
           // Written before the stop check: losing the number would open a duplicate PR on re-run.
@@ -443,7 +524,9 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
         const diff = truncated ? cutDiff(data) : data;
         try { k.writeStaged('changes.diff', diff); } catch (e) { console.error(`factory: run ${runId}: staging changes.diff failed: ${errorMessage(e)}`); }
         const last = latest(gates);
-        const gate = k.attach(last?.decision === 'override'
+        const gate = k.attach(external
+          ? `${MERGE} — a human put the files in; no model reviewed them.\n\n${humanMarkdown(lastRow(rows, 'collect', s.iteration))}`
+          : last?.decision === 'override'
           ? `${MERGE} — tests pass, but the failure gate was overridden by the human; unresolved review findings are listed on it.\n\nOverride note: ${last.note ?? '(none)'}`
           : `${MERGE} — tests pass, the second opinion has no veto; it and the builder's reply follow.\n\n${opinionMarkdown(lastRow(rows, 'review')!, rows)}`, { generated: { name: 'changes.diff', data: diff } });
         atomic(() => {
@@ -486,6 +569,40 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
       case 'wait': {
         if (latest(gates)!.kind !== 'merge') setItem('active', 'blocked'); // failure, cost and decision gates block the item
         setRun('running', 'paused');
+        return;
+      }
+      case 'open_human_gate': { // D-124
+        resume(); // a refused collect or a merge gate's Request changes left the run paused
+        const i = item();
+        const prev = lastRow(rows, 'collect', s.iteration - 1);
+        const why = s.iteration === 1 ? '' : prev?.status === 'failed' ? `\n\nThe previous attempt was refused: ${parse(prev.output).tail}`
+          : `\n\nChanges requested at the merge gate: ${latest(gates)?.note ?? '(no note)'}`;
+        k.cur = s.row ?? begin('human_gate', s.iteration);
+        atomic(() => {
+          setItem('active', 'blocked');
+          store.openGate({
+            run_id: runId, node: 'human_gate', kind: 'human', recommendation: i.body,
+            question: `Human step for #${i.id} ${i.title}: put the results in ${w}/${humanDir(gates, w, i)}/, then approve${why}`,
+          });
+          setRun('running', 'paused');
+        });
+        k.cur = undefined; // stays running until the gate is decided
+        return;
+      }
+      case 'collect': { // D-124: commit only a tree that passed the check, so a refused attempt never enters the branch's history
+        resume();
+        const i = item();
+        begin('collect', s.iteration, s.row);
+        const dir = humanDir(gates, w, i);
+        git(w, ['add', '-A']);
+        const tree = git(w, ['write-tree']);
+        const { reasons, files } = collectCheck(w, tree, dir);
+        if (reasons.length) git(w, ['reset', '-q']); // unstage; the files stay for the human to correct
+        else {
+          wt.commitAll(w, `factory: #${i.id} ${i.title}`);
+          if (git(w, ['rev-parse', 'HEAD^{tree}']) !== tree) throw new Error('the worktree changed while it was collected');
+        }
+        end(reasons.length ? 'failed' : 'completed', { output: JSON.stringify({ exit: reasons.length ? 1 : 0, head_sha: wt.headSha(w), tail: (reasons.length ? reasons : files).join('\n') }) });
         return;
       }
       case 'revive':
@@ -542,5 +659,5 @@ export async function runChange(ctx: ChangeContext, profile?: ArtifactProfile): 
     }
   }
 
-  await drive(ctx, k, { next: (i) => nextStep(i, profile), exec, findings: reviewFindings });
+  await drive(ctx, k, { next, exec, findings: reviewFindings });
 }

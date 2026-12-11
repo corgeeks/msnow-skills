@@ -6,7 +6,7 @@ import type { Store } from './store.ts';
 import { TIERS, isCostGate, type Gate, type NodeRun, type Run, type Tier } from '../shared/types.ts';
 
 /** The templates a planner may give its children; `learn` items are added by hand. */
-const PLAN_TEMPLATES = ['change', 'plan', 'research', 'decision', 'design'] as const;
+const PLAN_TEMPLATES = ['change', 'plan', 'research', 'decision', 'design', 'external'] as const;
 export interface PlanChild { title: string; body: string; tier: Tier; template: (typeof PLAN_TEMPLATES)[number]; test_cmd?: string; depends_on: number[] }
 export interface Plan { summary: string; children: PlanChild[] }
 

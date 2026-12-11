@@ -23,7 +23,7 @@ const OPTIONS_FIRST: TemplateGraph = {
   edges: [{ from: 'options', to: 'decision_gate' }, { from: 'decision_gate', to: 'build' }, ...CHANGE.edges],
 };
 
-// Mirrors docs/factory/architecture.md sections 5 (change), 5a (plan), 5b (learn), 5c (research: the change loop, D-121), 5d (decision: options, decision gate, then the change loop, D-122) and 5e (design: the same prefix, D-123); update together. Unknown templates have no graph.
+// Mirrors docs/factory/architecture.md sections 5 (change), 5a (plan), 5b (learn), 5c (research: the change loop, D-121), 5d (decision: options, decision gate, then the change loop, D-122) 5e (design: the same prefix, D-123) and 5f (external, D-124); update together. Unknown templates have no graph.
 export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
   change: CHANGE,
   research: CHANGE,
@@ -32,6 +32,13 @@ export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
   plan: {
     nodes: ids('plan', 'plan_gate', 'retro'),
     edges: [{ from: 'plan', to: 'plan_gate' }, { from: 'plan_gate', to: 'retro' }],
+  },
+  external: {
+    nodes: ids('human_gate', 'collect', 'pr', 'merge_gate', 'merge', 'retro'),
+    edges: [
+      { from: 'human_gate', to: 'collect' }, { from: 'collect', to: 'pr' }, { from: 'pr', to: 'merge_gate' },
+      { from: 'merge_gate', to: 'merge' }, { from: 'merge', to: 'retro' }, { from: 'collect', to: 'human_gate', back: true },
+    ],
   },
   learn: {
     nodes: ids('propose', 'challenge', 'learn_gate', 'retro'),
