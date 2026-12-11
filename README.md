@@ -2,21 +2,23 @@
 
 Agent skills for running features through a full **PRD (Product Requirements
 Document)** lifecycle — create, plan, and implement — plus a companion skill for
-**breaking a plan down** into smaller units.
+**breaking a plan down** into smaller units, and one that teaches an agent to drive
+the local software factory.
 
-Two skills ship from this repo:
+Three skills ship from this repo:
 
 | Skill | What it does |
 |-------|--------------|
 | **prd** | Create, plan (research + task breakdown), and implement PRDs. Supports **umbrella PRDs** (decompose a large effort into a slate of child PRDs whose progress rolls up to the parent) and is **resilient to interruptions** (an `in-progress` status + log checkpoints let a new session resume a task a previous one left unfinished). |
 | **breakdown** | Analyze an existing PRD and recommend — then, on confirmation, apply — splitting oversized tasks into subtasks or decomposing the PRD into an umbrella of child PRDs. |
+| **software-factory** | Drive the [software factory](#software-factory) on the human's behalf: reach or start the daemon, write work items, queue and follow them (`wait`, `watch`), and bring gates to the human, deciding none itself. Needs the factory installed; the skill does not install it. |
 
 The repo also ships a local software factory that drives work items through build, test, review, PR, and merge; see [Software factory](#software-factory).
 
 ## Install
 
 ```bash
-# installs both skills (you'll be prompted to choose / confirm)
+# installs all three skills (you'll be prompted to choose / confirm)
 npx skills add corgeeks/msnow-skills
 
 # install to ~/.claude/skills (global) instead of the project's .claude/skills
@@ -24,14 +26,15 @@ npx skills add corgeeks/msnow-skills -g
 
 # install just one
 npx skills add corgeeks/msnow-skills --skill prd
+npx skills add corgeeks/msnow-skills --skill software-factory
 ```
 
 `npx skills` is [Vercel Labs' open skills tool](https://github.com/vercel-labs/skills).
 It copies each skill (and its `scripts/`, `reference/`, `schemas/`, `hooks/`,
-`agents/`) into `.claude/skills/<name>/`. The two skills install as siblings, which
+`agents/`) into `.claude/skills/<name>/`. The skills install as siblings, which
 is what lets `breakdown` reuse `prd` via `../prd/`.
 
-Install both — `breakdown` builds on `prd`'s scripts and schema.
+Install `prd` with `breakdown` — `breakdown` builds on `prd`'s scripts and schema. `software-factory` stands alone.
 
 This installs the skills only. The software factory is a Node program installed from a checkout; see [Software factory](#software-factory).
 
@@ -353,9 +356,11 @@ msnow-skills/
 │   │   ├── schemas/        # tasks.schema.json, research.schema.json
 │   │   ├── scripts/        # CLI tools (+ lib/, validate-prd.sh)
 │   │   └── hooks/          # optional PostToolUse validators + umbrella auto-sync
-│   └── breakdown/
-│       ├── SKILL.md
-│       └── reference/      # heuristics
+│   ├── breakdown/
+│   │   ├── SKILL.md
+│   │   └── reference/      # heuristics
+│   └── software-factory/
+│       └── SKILL.md        # how an agent drives the factory CLI
 ├── factory/                # software factory: daemon, CLI, shared types, tests
 │   └── ui/                 # React UI (devDependency-only package)
 ├── .factory/               # config.json, factory.db (committed); main/, live/, worktrees/ (gitignored)
