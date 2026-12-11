@@ -171,9 +171,11 @@ export async function main(argv: string[]): Promise<number> {
         const to = v.project ?? null;
         const label = (i: Pick<WorkItem, 'project_key' | 'project_seq'>) => (i.project_key ? `${i.project_key}-${i.project_seq}` : 'no project');
         if (to === from.project_key) { out(`#${id} is already in ${label(from)}; unchanged`); return 0; }
-        const moved: WorkItem = await api.patch(`/api/items/${id}`, { project_key: to });
+        // a 200 whose body was cut yields null: the move happened, so read the label back instead of failing
+        const moved: WorkItem | null = (await api.patch(`/api/items/${id}`, { project_key: to }))
+          ?? (await api.get(`/api/items/${id}`).then((r: ItemDetail) => r.item, () => null));
         // a label is never reused: moving back later gives a new number, so say the old one is gone
-        out(`#${id}: ${label(from)} -> ${label(moved)}${from.project_key ? ` (${label(from)} is retired, not reused)` : ''}`);
+        out(`#${id}: ${label(from)} -> ${moved ? label(moved) : `${to ?? 'no project'} (moved; the new label could not be read, see factory show ${id})`}${from.project_key ? ` (${label(from)} is retired, not reused)` : ''}`);
         if (d.children.length) out(`${d.children.length} children stay in their projects`);
         return 0;
       }
