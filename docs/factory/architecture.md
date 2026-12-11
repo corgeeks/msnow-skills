@@ -538,7 +538,7 @@ Decision-log entries are named after the work item that makes them: `D-<item id>
 - Decision: graphify and codebase-memory-mcp; language servers via omp.
 - Consequences: Wiring them in is sf11.
 
-_Superseded by D-167: no optional code-intelligence tools for now._
+_Superseded by D-167_
 
 ### D-17 TypeScript on Node with `better-sqlite3`
 - Context: TS/Bun, TS/Node, Python, or Go/Rust?
@@ -965,7 +965,7 @@ _Implements the API of D-119 (child of #141)._
 | sf8 Templates and planner | Template library (dependency-update, feature, research, decision, design); the planner composes and nests them; the skill writes items straight to the daemon. Done: the `plan` template and plan gate (section 5a). |
 | sf9 Nested loops and artifacts | Loops spawn child loops whose outputs (ADRs, docs, wireframes) are first-class and feed the parent. |
 | sf10 Learn gate | Retro proposes edits to committed knowledge behind an approval gate; the planner reads it. Done: the `learn` template, learn gate and personal/committed routing (section 5b, D-130a–c). Project suggestions for clusters of unassigned items (D-132). Cross-family challenge of proposals (D-131). Open: automatic learn runs. |
-| sf11 Code intelligence | graphify and codebase-memory-mcp in planner context and reviewer impact analysis. |
+| sf11 Code intelligence | graphify and codebase-memory-mcp in planner context and reviewer impact analysis. Deferred by D-167: neither is wired in. |
 | sf12 Configurable gates | Per-node gate configuration with the D-07 defaults. |
 
 ### D-90 Projects in the UI: scoped tree, Project filter, `KEY-n` labels
@@ -1020,9 +1020,9 @@ _Implements the API of D-119 (child of #141)._
 - Consequences: Collapse state is lost on reload and is not in the URL. An explicit sort never overrides the buckets. Rows drop the Opened date (it is on the item page); closed rows show their closed date. A closed ancestor of an open item stays as a muted `(context)` row while done is hidden.
 
 ### D-167 No optional code-intelligence tools for factory sessions, for now
-- Context: D-16 named graphify and codebase-memory-mcp and left wiring to sf11. #167 measured them against this repository (123 TS files plus this document) before anything is installed or committed.
+- Context: D-16 named graphify and codebase-memory-mcp and left wiring to sf11. #167 compared them for this repository (123 TS files plus this document). graphify was run here (rebuild 1.4 s, two probes against `lsp references`); codebase-memory-mcp is not installed and was assessed from its upstream README only.
 - Decision: Neither. Planner, builder and reviewer sessions use omp's language servers, `grep`, `read` and this document. Supersedes D-16. Full ADR with the options and evidence: [`docs/factory/artifacts/167-decide-whether-this-repository-s-agents/README.md`](artifacts/167-decide-whether-this-repository-s-agents/README.md).
-- Consequences: No `.mcp.json`, profile or prompt change, and no `.gitignore` entry for `graphify-out/` or `.codebase-memory/`. The policy's `default:` branch (`policy.ts`) stays unchecked for MCP writes, which no longer matters here. The question reopens when a measured need appears, or if the factory targets a much larger repository.
+- Consequences: No `.mcp.json`, profile or prompt change, and no `.gitignore` entry for `graphify-out/` or `.codebase-memory/`. sf11 is deferred. The policy's `default:` branch still does not check MCP tool writes (`shadcn` already passes through it); plan and review containment reverts worktree writes only. The question reopens when a measured need appears, or if the factory targets a much larger repository; a new ADR must then settle ignore entries and MCP write policy first.
 
 ### D-100 HTML answers send frame-ancestors 'none'
 - Context: #80 moved gate decisions into the UI. The Origin guard (D-54) stops cross-site POSTs, not a page that frames the UI and clicks Approve or Reject on it (clickjacking).
