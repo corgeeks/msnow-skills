@@ -337,6 +337,20 @@ test('static: SPA fallback, missing asset 404, traversal guard, not-built note',
   assert.match(await (await fetch(`${bare.base}/`)).text(), /UI not built/);
 });
 
+test('D-100: HTML answers send frame-ancestors none; /api JSON and hashed assets do not', async (t) => {
+  const { base, dir } = await setup(t);
+  mkdirSync(join(dir, 'ui', 'assets'));
+  writeFileSync(join(dir, 'ui', 'assets', 'index-abc123.js'), 'console.log(1)');
+  const csp = "frame-ancestors 'none'";
+  for (const p of ['/', '/runs/5']) assert.equal((await fetch(base + p)).headers.get('content-security-policy'), csp, p);
+  const bare = await setup(t, false);
+  assert.equal((await fetch(`${bare.base}/`)).headers.get('content-security-policy'), csp, 'not-built page');
+  assert.equal((await fetch(`${base}/api/health`)).headers.get('content-security-policy'), null);
+  const asset = await fetch(`${base}/assets/index-abc123.js`);
+  assert.equal(asset.headers.get('content-security-policy'), null);
+  assert.equal(asset.headers.get('cache-control'), 'max-age=31536000, immutable');
+});
+
 test('an unknown template is a 400 on POST, batch and PATCH; a known one is stored', async (t) => {
   const { call } = await setup(t);
   const bad = await call('POST', '/api/items', { title: 'x', template: 'nope' });
