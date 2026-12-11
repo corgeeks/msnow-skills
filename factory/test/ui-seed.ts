@@ -23,8 +23,11 @@ const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '.
 await new Promise<void>((r) => server.listen(port, '127.0.0.1', r));
 const base = `http://127.0.0.1:${port}`;
 
+// Two projects; children inherit their parent's. `t5` (Docs) moves to OPS under a DEMO group, and `b1` has no project.
+for (const p of [{ key: 'DEMO', name: 'Demo app', description: 'The demo product: PRD, views and sync' }, { key: 'OPS', name: 'Operations', description: 'Docs and recurring reviews' }]) store.createProject(p);
+
 const items: BatchItem[] = [
-  { ref: 'prd', type: 'prd', title: 'Demo PRD', status: 'active' },
+  { ref: 'prd', type: 'prd', title: 'Demo PRD', status: 'active', project_key: 'DEMO' },
   { ref: 'grp', parent_ref: 'prd', type: 'group', title: 'Views', status: 'active' },
   { ref: 't1', parent_ref: 'grp', type: 'task', title: 'Scaffold', status: 'done' },
   { ref: 't2', parent_ref: 'grp', type: 'task', title: 'Items view', status: 'active', depends_on_refs: ['t1'],
@@ -32,9 +35,9 @@ const items: BatchItem[] = [
   { ref: 't3', parent_ref: 'grp', type: 'task', title: 'Runs view', status: 'queued', depends_on_refs: ['t2'],
     body: '**Do:**\n\n- list runs with their status\n\n**Out of scope:** run detail.\n\n**Done when:**\n\n- every seeded run appears with its status.' },
   { ref: 't4', parent_ref: 'grp', type: 'task', title: 'Flaky test', status: 'blocked', depends_on_refs: ['t1'] },
-  { ref: 't5', parent_ref: 'grp', type: 'task', title: 'Docs', status: 'active', depends_on_refs: ['t1'] },
+  { ref: 't5', parent_ref: 'grp', type: 'task', title: 'Docs', status: 'active', depends_on_refs: ['t1'], project_key: 'OPS' },
   { ref: 'tp', parent_ref: 'prd', type: 'feature', title: 'Offline sync', status: 'blocked', template: 'plan' },
-  { ref: 'tl', type: 'feature', title: 'Review recent runs', status: 'blocked', template: 'learn', body: 'What keeps failing in our runs?' },
+  { ref: 'tl', type: 'feature', title: 'Review recent runs', status: 'blocked', template: 'learn', project_key: 'OPS', body: 'What keeps failing in our runs?' },
   { ref: 'tla', parent_ref: 'tl', type: 'learning', title: 'Learn: Pin the clock in time-dependent tests', status: 'ready' },
   { ref: 'tlb', parent_ref: 'tl', type: 'learning', title: 'Learn: Run docs-only changes without the full suite', status: 'ready' },
   { ref: 'b1', type: 'bug', title: 'Sidebar flickers on resize', status: 'draft',

@@ -1,12 +1,13 @@
-import type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateWithPr, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, ActiveRun } from '../../../src/shared/types.ts';
+import type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateWithPr, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, ActiveRun, ProjectSummary } from '../../../src/shared/types.ts';
 export { isCostGate } from '../../../src/shared/types.ts';
-export type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateWithPr, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, ActiveRun };
+export type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateWithPr, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, ActiveRun, ProjectSummary };
 
 export type Path<T> = string & { readonly __response: T }; // phantom: ties a URL to its response type
 const path = <T>(p: string) => p as Path<T>;
 
 export const api = {
   items: () => path<ItemSummary[]>('/api/items'),
+  projects: () => path<ProjectSummary[]>('/api/projects'),
   item: (id: number) => path<ItemDetail>(`/api/items/${id}`),
   runs: () => path<Run[]>('/api/runs'),
   run: (id: number) => path<RunDetail>(`/api/runs/${id}`),
