@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util';
 import { openDb } from '../src/daemon/db.ts';
 import { createBus } from '../src/daemon/bus.ts';
 import { createStore } from '../src/daemon/store.ts';
+import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import { createApiServer } from '../src/daemon/http.ts';
 import { knownIn, learnMarkdown, type Challenge, type Learn } from '../src/daemon/template-learn.ts';
 import { planMarkdown } from '../src/daemon/template-plan.ts';
@@ -19,7 +20,7 @@ const db = openDb(join(dir, 'factory.db'));
 const bus = createBus();
 const store = createStore(db, bus);
 const mainHealth = values['main-red'] ? () => ({ sha: 'deadbeefcafe', status: 'red' as const, checked_at: new Date().toISOString() }) : undefined;
-const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), root: import.meta.dirname, maxParallel: 2, artifactsDir: join(dir, 'artifacts'), mainHealth });
+const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), root: import.meta.dirname, maxParallel: 2, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts'), mainHealth });
 await new Promise<void>((r) => server.listen(port, '127.0.0.1', r));
 const base = `http://127.0.0.1:${port}`;
 
