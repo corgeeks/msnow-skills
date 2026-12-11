@@ -282,7 +282,7 @@ test('nextStep: propose → gate → decision; cost cap; interrupted rows', () =
   assert.deepEqual(step([legacy, ig]), { kind: 'propose', iteration: 2 });
   assert.deepEqual(step([done, ic, nr(5, 'learn_gate', 'failed', INTERRUPTED)]), { kind: 'challenge', row: ic });
   assert.deepEqual(step([done, ig], [gate(3, 'learn_gate', 'learn')]), { kind: 'revive', row: ig }); // an opened gate is
-  assert.deepEqual(step([ip], [gate(3, 'propose', 'failure', 'reject', 'Item #1 has spent $2 (cap $2). Continue?')]), { kind: 'failure_reject' });
+  assert.deepEqual(step([ip], [gate(3, 'propose', 'failure', 'reject', 'Item #1 has spent $2 (cap $2). Continue?')]), { kind: 'stop' });
 });
 
 // ── renderLearnDigest ──

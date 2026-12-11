@@ -14,7 +14,7 @@ export type Step =
   | { kind: 'open_plan_gate'; row?: NodeRun }
   | { kind: 'open_cost_gate'; node: 'plan'; spent: number; cap: number }
   | { kind: 'revive'; row: NodeRun } // interrupted plan_gate row: back to running, then re-derive
-  | { kind: 'wait' | 'approve' | 'reject' | 'failure_reject' | 'retro' | 'done' };
+  | { kind: 'wait' | 'approve' | 'reject' | 'stop' | 'retro' | 'done' };
 
 /** Pure: validates the planner's final text. It must hold one JSON plan (the last fenced `json` block, else the outermost braces). Throws on anything invalid. */
 export function parsePlan(text: string): Plan {
@@ -78,7 +78,7 @@ export function nextStep(i: StepInput): Step {
 function derive({ run, nodeRuns, gates, retro }: StepInput): Step {
   const terminal = run.status === 'completed' || run.status === 'cancelled' || run.status === 'failed';
   const last = latest(gates);
-  if (last && isCostGate(last) && last.decision === 'reject') return terminal ? { kind: retro ? 'done' : 'retro' } : { kind: 'failure_reject' };
+  if (last && isCostGate(last) && last.decision === 'reject') return terminal ? { kind: retro ? 'done' : 'retro' } : { kind: 'stop' };
   const interrupted = nodeRuns.find((n) => n.status === 'failed' && n.output === INTERRUPTED);
   if (interrupted) return interrupted.node === 'plan_gate' ? { kind: 'revive', row: interrupted } : { kind: 'plan', row: interrupted };
   if (terminal) return { kind: retro ? 'done' : 'retro' };
@@ -119,7 +119,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
     catch (e) { console.error(`factory: run ${runId}: plan cleanup failed: ${errorMessage(e)}`); }
   };
 
-  async function exec(s: Step, r: Run, rows: NodeRun[]): Promise<void> {
+  async function exec(s: Step, r: Run, rows: NodeRun[], gates: Gate[]): Promise<void> {
     const w = r.worktree!;
     switch (s.kind) {
       case 'plan': {
@@ -213,8 +213,8 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
         cleanup(r);
         return;
       }
-      case 'failure_reject':
-        k.failureReject();
+      case 'stop': // D-119 Cancel item on a cost gate
+        await k.stop(latest(gates)!, () => k.writeRetro(1, []));
         return;
       case 'retro':
         k.atomic(() => k.writeRetro(1, []));
