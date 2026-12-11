@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { parseArgs } from 'node:util';
 import { loadConfig } from '../shared/config.ts';
@@ -11,7 +11,7 @@ import { createApiServer } from './http.ts';
 import { acquireInstanceLock, installSignalHandlers, onShutdown } from './lifecycle.ts';
 import { killAllSessions, runSession } from './omp.ts';
 import { resolvePaths, unignoredLocalConfig } from './paths.ts';
-import { createStateCommitter } from './state-commit.ts';
+import { createStateCommitter, seedLiveDb } from './state-commit.ts';
 import { createStore } from './store.ts';
 import * as worktrees from './worktrees.ts';
 
@@ -43,7 +43,14 @@ if (!config.git.commitState && !existsSync(paths.liveDb) && !existsSync(paths.co
 }
 
 mkdirSync(paths.liveDir, { recursive: true });
-if (!existsSync(paths.liveDb) && existsSync(paths.committedDb)) copyFileSync(paths.committedDb, paths.liveDb);
+if (!existsSync(paths.liveDb)) {
+  try {
+    seedLiveDb({ root: paths.root, dest: paths.liveDb, checkoutDb: paths.committedDb, shared: config.git.commitState });
+  } catch (e) {
+    console.error(`factory: cannot seed ${paths.liveDb}: ${(e as Error).message}`);
+    process.exit(1);
+  }
+}
 
 const db = openDb(paths.liveDb);
 const bus = createBus();
