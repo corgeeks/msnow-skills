@@ -431,3 +431,15 @@ test('a symlinked store root is refused when staging and when cleaning up; outsi
   assert.equal(f.store.getRun(a.runId).status, 'failed');
   assert.deepEqual(readdirSync(join(out, 'runs', String(a.runId))), ['keep.txt']);
 });
+
+test('the planner prompt lists a done sibling with its committed artifact folder', async (t) => {
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
+  const sib = f.store.createItem({ title: 'Survey API', body: '', parent_id: f.root.id, status: 'done' });
+  const a = f.start(1);
+  const dir = join(a.wt.path, 'docs/factory/artifacts', `${sib.id}-survey-api`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'decision.md'), 'x');
+  await a.run();
+  assert.match(f.prompts[0], new RegExp(`## Finished sibling outputs[\\s\\S]*- #${sib.id} Survey API \\(template change\\) — PR none\\n  outputs: docs/factory/artifacts/${sib.id}-survey-api/ — decision\\.md\\n`));
+  assert.match(f.prompts[0], /must list it in `depends_on`/);
+});

@@ -17,6 +17,16 @@ This item is part of a larger plan. Each ancestor's body is context; plan only t
 
 {{human_notes}}
 {{/human_notes}}
+{{#sibling_outputs}}
+## Finished sibling outputs
+
+These siblings are merged and their outputs are in this worktree. Read the relevant ones before starting. Decisions recorded there bind this item unless the human's notes say otherwise.
+
+{{sibling_outputs}}
+
+A child that needs a sibling's output must list it in `depends_on`, so the output reaches the child automatically.
+
+{{/sibling_outputs}}
 {{#previous_proposal}}
 ## Previous proposal (attempt {{previous_attempt}})
 

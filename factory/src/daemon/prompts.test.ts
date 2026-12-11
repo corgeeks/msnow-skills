@@ -6,9 +6,9 @@ import { buildExecutorPrompt, buildPlannerPrompt, buildReviewerPrompt, parseVerd
 
 const exec: ExecutorVars = {
   item_id: 7, title: 'Do thing', body: 'item body', spec: 'SPEC TEXT', spec_path: 'docs/prd/x/specs/a.md', test_cmd: 'npm test',
-  interrupted: false, human_notes: '', failure_output: '', opinion: '', review_findings: '', architecture_doc: 'docs/factory/architecture.md', artifacts_dir: '/tmp/art', spent: '1.25', cap: '8',
+  interrupted: false, human_notes: '', failure_output: '', opinion: '', review_findings: '', sibling_outputs: '', architecture_doc: 'docs/factory/architecture.md', artifacts_dir: '/tmp/art', spent: '1.25', cap: '8',
 };
-const rev: ReviewerVars = { item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'DIFF', test_output: 'ok', human_notes: '', architecture_doc: 'docs/factory/architecture.md' };
+const rev: ReviewerVars = { item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'DIFF', test_output: 'ok', human_notes: '', sibling_outputs: '', architecture_doc: 'docs/factory/architecture.md' };
 const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
 
 test('executor (D-162): the item, the facts and the meter; no process and no rules', () => {
@@ -48,7 +48,7 @@ test('reviewer (D-162): one opinion for the human, without a veto and without se
 });
 
 test('architecture doc: configured path appears in all three prompts; null omits every reference', () => {
-  const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/tmp/art' };
+  const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', sibling_outputs: '', previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/tmp/art' };
   const withDoc = [buildExecutorPrompt({ ...exec, architecture_doc: 'notes/arch.md' }), buildReviewerPrompt({ ...rev, architecture_doc: 'notes/arch.md' }), buildPlannerPrompt({ ...plan, architecture_doc: 'notes/arch.md' })];
   for (const out of withDoc) assert.ok(out.includes('notes/arch.md') && !out.includes('docs/factory/architecture.md') && !/\{\{/.test(out));
   const without = [buildExecutorPrompt({ ...exec, architecture_doc: null }), buildReviewerPrompt({ ...rev, architecture_doc: null }), buildPlannerPrompt({ ...plan, architecture_doc: null })];
@@ -93,4 +93,15 @@ test('parseVerdict severities', () => {
 test('executor: a note from a closed learn gate is tagged with its action label', () => {
   const g = { id: 1, run_id: 1, kind: 'learn', node: 'learn_gate', question: 'q', decision: 'reject', note: 'too vague', closed_at: 'x' } as Gate;
   assert.match(buildExecutorPrompt({ ...exec, human_notes: humanNotes([g]) }), /## From the human\n\n- \(learn gate, Cancel item\) too vague/);
+});
+
+test('## Finished sibling outputs renders in the executor, reviewer and planner prompts only when non-empty', () => {
+  const sib = '- #3 Survey (template change) — PR none';
+  const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', architecture_doc: null, previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/a' };
+  for (const build of [(v: string) => buildExecutorPrompt({ ...exec, sibling_outputs: v }), (v: string) => buildReviewerPrompt({ ...rev, sibling_outputs: v }), (v: string) => buildPlannerPrompt({ ...plan, sibling_outputs: v })]) {
+    assert.match(build(sib), /\n## Finished sibling outputs\n\nThese siblings are merged[^\n]*\n\n- #3 Survey \(template change\) — PR none\n/);
+    assert.doesNotMatch(build(''), /sibling/i);
+  }
+  assert.match(buildPlannerPrompt({ ...plan, sibling_outputs: sib }), /must list it in `depends_on`/);
+  assert.doesNotMatch(buildExecutorPrompt({ ...exec, sibling_outputs: sib }), /depends_on/);
 });

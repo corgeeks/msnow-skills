@@ -39,6 +39,14 @@ The human has seen the pull request and asked for changes (above). Before that, 
 
 {{review_findings}}
 {{/review_findings}}
+{{#sibling_outputs}}
+
+## Finished sibling outputs
+
+These siblings are merged and their outputs are in this worktree. Read the relevant ones before starting. Decisions recorded there bind this item unless the human's notes say otherwise.
+
+{{sibling_outputs}}
+{{/sibling_outputs}}
 
 ## Where you are
 

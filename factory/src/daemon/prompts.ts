@@ -3,18 +3,18 @@ import { readFileSync } from 'node:fs';
 /** opinion: the second opinion's findings, '' before there is one; review_findings: after a Request changes, every finding of the latest completed review, else ''; spent/cap: the item's cost meter in dollars; interrupted: an earlier session on this build was cut off. */
 export interface ExecutorVars {
   item_id: number; title: string; body: string; spec: string; spec_path: string; test_cmd: string; interrupted: boolean;
-  human_notes: string; failure_output: string; opinion: string; review_findings: string; architecture_doc: string | null; artifacts_dir: string; spent: string; cap: string;
+  human_notes: string; failure_output: string; opinion: string; review_findings: string; sibling_outputs: string; architecture_doc: string | null; artifacts_dir: string; spent: string; cap: string;
 }
 export interface ReviewerVars {
   item_id: number; title: string; body: string; spec: string; spec_path: string; test_cmd: string;
-  diff: string; test_output: string; human_notes: string; architecture_doc: string | null;
+  diff: string; test_output: string; human_notes: string; sibling_outputs: string; architecture_doc: string | null;
 }
 /**
  * ancestors: rendered ancestor titles/bodies, root first; human_notes: closed gates' notes across all of the item's runs;
- * previous_*: the latest earlier proposal (markdown, its attempt, its gate decision and note); '' on a first plan.
+ * sibling_outputs: `siblingOutputs`, '' if none; previous_*: the latest earlier proposal (markdown, its attempt, its gate decision and note); '' on a first plan.
  */
 export interface PlannerVars {
-  item_id: number; title: string; body: string; ancestors: string; human_notes: string; architecture_doc: string | null;
+  item_id: number; title: string; body: string; ancestors: string; human_notes: string; sibling_outputs: string; architecture_doc: string | null;
   previous_proposal: string; previous_attempt: number; previous_decision: string; artifacts_dir: string;
 }
 /** question: the item body (or a general-review instruction); digest: `renderLearnDigest` of the recent terminal runs. */
