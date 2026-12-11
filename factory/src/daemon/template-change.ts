@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { git, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
+import { artifactDir, siblingOutputs } from './artifacts.ts';
 import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
 import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
@@ -240,7 +241,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         const continued = opinion.length > 0 && !s.row && before?.status === 'completed' && before.model === model && before.session_file && existsSync(before.session_file)
           ? { file: before.session_file, costUsd: parse(before.output).session_cost_usd ?? before.cost_usd } : undefined;
         const prompt = buildExecutorPrompt({
-          ...common(i, w), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId), failure_output: failureOutput, artifacts_dir: k.stage(), interrupted: s.resume === true,
+          ...common(i, w), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId), failure_output: failureOutput, sibling_outputs: siblingOutputs(store, w, i), artifacts_dir: k.stage(), output_dir: artifactDir(i), interrupted: s.resume === true,
           opinion: opinion.map((f) => `- ${f.severity === 'blocking' ? 'Would not merge until this is dealt with: ' : ''}${f.text}`).join('\n'),
           review_findings: latestReview ? reviewFindings([latestReview]).map((f) => `- ${f}`).join('\n') : '',
           spent: r.cost_usd.toFixed(2), cap: String(config.caps.itemCostUsd[i.tier ?? 'standard']),
@@ -279,6 +280,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         const prompt = buildReviewerPrompt({
           ...common(i, w), diff: git(w, ['diff', 'origin/main...HEAD'], { maxBuffer: 256 << 20 }) /* node's 1 MiB default fails a large diff */,
           test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId),
+          sibling_outputs: siblingOutputs(store, w, i),
         });
         const o = await session(i, 'review', prompt, model, w);
         // No opinion is not a reason to hold the work: the human is told there was none.

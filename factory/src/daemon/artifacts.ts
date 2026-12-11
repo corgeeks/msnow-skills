@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
+import type { Store } from './store.ts';
+import type { WorkItem } from '../shared/types.ts';
 
 // D-112: review material an agent stages in `runs/<run_id>/` is copied into a content-addressed blob store when a gate opens.
 
@@ -115,4 +117,42 @@ export function ingest(stagingDir: string, blobsDir: string, generated?: { name:
     } catch (e) { skip(`unreadable: ${(e as NodeJS.ErrnoException).code ?? 'error'}`); } // one bad file never aborts the gate
   }
   return out;
+}
+
+// D-120: what a finished item commits under `docs/factory/artifacts/<id>-<slug>/` reaches its later siblings by path.
+const ARTIFACTS = 'docs/factory/artifacts';
+
+/** A title as one Markdown-escaped line: line breaks become spaces, and inline syntax (code spans, emphasis, links, HTML, heading markers) is backslash-escaped. */
+export const oneLine = (text: string) => text.replace(/\r\n?|\n/g, ' ').replace(/[\\`*_[\]<>|~&#]/g, '\\$&');
+/** A path as literal one-line text: plain names pass, anything else is JSON-quoted. */
+const literal = (path: string) => /^[\w.\/-]+$/.test(path) ? path : JSON.stringify(path);
+
+export const slug = (title: string): string => title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40).replace(/-$/, '');
+
+export const artifactDir = (item: Pick<WorkItem, 'id' | 'title'>): string => `${ARTIFACTS}/${item.id}-${slug(item.title)}`;
+
+/** The folder for item `id` whatever its title was when it was committed (the slug is not stable, the id is). */
+export function findArtifactDir(cwd: string, id: number): string | undefined {
+  try {
+    const name = readdirSync(join(cwd, ARTIFACTS), { withFileTypes: true }).filter((e) => e.isDirectory() && e.name.startsWith(`${id}-`)).map((e) => e.name).sort()[0];
+    return name && `${ARTIFACTS}/${name}`;
+  } catch { return undefined; }
+}
+
+/** Files under `dir` (relative to `cwd`), relative to `dir`, sorted, at most MAX_FILES. */
+export function listArtifactFiles(cwd: string, dir: string): string[] {
+  try {
+    return readdirSync(join(cwd, dir), { recursive: true, withFileTypes: true })
+      .filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name).slice(join(cwd, dir).length + 1)).sort().slice(0, MAX_FILES);
+  } catch { return []; }
+}
+
+/** Markdown lines for the done siblings of `item` (same parent), in id order; '' for a root item or when none is done. */
+export function siblingOutputs(store: Store, cwd: string, item: WorkItem): string {
+  if (item.parent_id === null) return '';
+  return store.getChildren(item.parent_id).filter((s) => s.id !== item.id && s.status === 'done').map((s) => {
+    const pr = store.listRuns({ item_id: s.id }).findLast((r) => r.status === 'completed')?.pr_url ?? 'none';
+    const dir = findArtifactDir(cwd, s.id);
+    return `- #${s.id} ${oneLine(s.title)} (template ${s.template}) — PR ${pr}` + (dir ? `\n  outputs: ${literal(`${dir}/`)} — ${listArtifactFiles(cwd, dir).map(literal).join(', ')}` : '');
+  }).join('\n');
 }

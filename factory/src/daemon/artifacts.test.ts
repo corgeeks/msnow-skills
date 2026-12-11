@@ -4,7 +4,10 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ingest, MAX_FILE, MAX_FILES } from './artifacts.ts';
+import { ingest, MAX_FILE, MAX_FILES, slug, artifactDir, findArtifactDir, listArtifactFiles, siblingOutputs } from './artifacts.ts';
+import { openDb } from './db.ts';
+import { createBus } from './bus.ts';
+import { createStore } from './store.ts';
 
 const dirs = (t: TestContext) => {
   const root = mkdtempSync(join(tmpdir(), 'factory-art-'));
@@ -228,4 +231,65 @@ test('an unsearchable store root is reported, not thrown', { skip: process.getui
   chmodSync(d.root, 0);
   try { assert.deepEqual(ingest(d.staging, d.blobs, { name: 'changes.diff', data: Buffer.from('x') }), { files: [], skipped: [{ name: '(artifact store)', reason: 'unreadable: EACCES' }] }); }
   finally { chmodSync(d.root, 0o755); }
+});
+
+test('slug: punctuation collapses, unicode is dropped, at most 40 chars with no trailing dash', () => {
+  assert.equal(slug('Hello, World! -- v2'), 'hello-world-v2');
+  assert.equal(slug('  Ünïcode café 日本'), 'n-code-caf');
+  assert.equal(slug('a'.repeat(39) + ' b'), 'a'.repeat(39));
+  assert.equal(slug('x'.repeat(60)), 'x'.repeat(40));
+  assert.equal(artifactDir({ id: 7, title: 'Survey: API' }), 'docs/factory/artifacts/7-survey-api');
+});
+
+test('findArtifactDir matches by id prefix after a title change; 1- does not match 10-', (t) => {
+  const { root } = dirs(t);
+  mkdirSync(join(root, 'docs/factory/artifacts/10-other'), { recursive: true });
+  mkdirSync(join(root, 'docs/factory/artifacts/1-old-title'), { recursive: true });
+  assert.equal(findArtifactDir(root, 1), 'docs/factory/artifacts/1-old-title');
+  assert.equal(findArtifactDir(root, 2), undefined);
+  assert.equal(findArtifactDir(join(root, 'nope'), 1), undefined);
+});
+
+test('listArtifactFiles: recursive, sorted, capped at 50', (t) => {
+  const { root } = dirs(t);
+  const d = join(root, 'a');
+  mkdirSync(join(d, 'sub'), { recursive: true });
+  writeFileSync(join(d, 'z.md'), ''); writeFileSync(join(d, 'sub', 'b.md'), '');
+  assert.deepEqual(listArtifactFiles(root, 'a'), ['sub/b.md', 'z.md']);
+  for (let n = 0; n < 60; n++) writeFileSync(join(d, `f${String(n).padStart(2, '0')}`), '');
+  assert.equal(listArtifactFiles(root, 'a').length, 50);
+});
+
+test('siblingOutputs: done siblings only, with PR and files; not self, other parents\' children or a root', (t) => {
+  const { root } = dirs(t);
+  const db = openDb(join(root, 'f.db'));
+  t.after(() => db.close());
+  const store = createStore(db, createBus());
+  const p = store.createItem({ title: 'p', body: '' });
+  const q = store.createItem({ title: 'q', body: '' });
+  const mk = (title: string, parent_id: number, status: 'done' | 'ready' = 'done') => store.createItem({ title, body: '', parent_id, status });
+  const a = mk('Survey API\n## Injected *x*', p.id);
+  const b = mk('No output', p.id);
+  const self = mk('Me', p.id, 'ready');
+  const pending = mk('Pending', p.id, 'ready');
+  const other = mk('Other', q.id);
+  let attempt = 0;
+  const mkRun = (item_id: number, status: 'completed' | 'failed', pr_url: string) => {
+    const r = store.createRun({ item_id, template: 'change', attempt: ++attempt });
+    store.updateRun(r.id, { pr_url });
+    store.transitionRun(r.id, 'pending', 'running'); store.transitionRun(r.id, 'running', status);
+  };
+  mkRun(a.id, 'failed', 'https://x/pr/1'); mkRun(a.id, 'completed', 'https://x/pr/2'); mkRun(a.id, 'failed', 'https://x/pr/3');
+  const dir = join(root, 'docs/factory/artifacts', `${a.id}-renamed`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'decision.md'), ''); writeFileSync(join(dir, 'notes.md'), ''); writeFileSync(join(dir, 'a\nb.md'), '');
+  mkdirSync(join(root, 'docs/factory/artifacts', `${other.id}-other`), { recursive: true });
+  assert.equal(siblingOutputs(store, root, self), [
+    `- #${a.id} Survey API \\#\\# Injected \\*x\\* (template change) — PR https://x/pr/2`,
+    `  outputs: docs/factory/artifacts/${a.id}-renamed/ — "a\\nb.md", decision.md, notes.md`,
+    `- #${b.id} No output (template change) — PR none`,
+  ].join('\n'));
+  assert.equal(siblingOutputs(store, root, p), '');
+  assert.equal(siblingOutputs(store, root, mk('Lone', mk('Parent', q.id, 'ready').id, 'ready')), '');
+  void pending;
 });

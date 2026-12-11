@@ -39,6 +39,14 @@ The human has seen the pull request and asked for changes (above). Before that, 
 
 {{review_findings}}
 {{/review_findings}}
+{{#sibling_outputs}}
+
+## Finished sibling outputs
+
+These siblings are merged and their outputs are in this worktree. Read the relevant ones before starting. Decisions recorded there bind this item unless the human's notes say otherwise.
+
+{{sibling_outputs}}
+{{/sibling_outputs}}
 
 ## Where you are
 
@@ -48,6 +56,6 @@ When you stop, the factory commits anything uncommitted, runs `{{test_cmd}}`, as
 {{#architecture_doc}}
 The design and its decisions are recorded in `{{architecture_doc}}`. The human reads it as the truth about the system; its decision log names entries after the item that made them, here `D-{{item_id}}`.
 {{/architecture_doc}}
-Files you put in `{{artifacts_dir}}` (outside the worktree) are shown to the human at the merge decision.
+Files you put in `{{artifacts_dir}}` (outside the worktree) are shown to the human at the merge decision. A document later siblings should read (a decision, a survey) is committed instead, in `{{output_dir}}/`.
 
 This item has cost ${{spent}} so far; the human is asked before it passes ${{cap}}.

@@ -205,6 +205,8 @@ export function createEngine(deps: EngineDeps) {
     if (stopped) return;
     try {
       if (e.type === 'item.updated' && e.item_id !== null && ['done', 'cancelled', 'blocked'].includes(e.data.status as string)) rollUp(e.item_id);
+      // D-120: a merge makes its dependents dispatchable on a main that now holds the merged files; the cached SHA predates it, so the next check fetches.
+      if (e.type === 'item.updated' && e.data.status === 'done') lastFetch = undefined;
       if (e.type === 'gate.closed' && e.run_id !== null && store.getRun(e.run_id).status === 'paused') launch(e.run_id);
     } catch (err) {
       log(`handling ${e.type} failed`, err);

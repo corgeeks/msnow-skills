@@ -1,4 +1,5 @@
 import type { Store } from './store.ts';
+import { oneLine } from './artifacts.ts';
 import { actionLabel } from './run-kit.ts';
 import { lastProposal } from './template-plan.ts';
 
@@ -10,8 +11,6 @@ const fence = (text: string) => {
   return `${f}\n${text.replace(/\r\n?/g, '\n')}\n${f}`;
 };
 
-/** A title as one Markdown-escaped line: line breaks become spaces, and inline syntax (code spans, emphasis, links, HTML, heading markers) is backslash-escaped. */
-const oneLine = (text: string) => text.replace(/\r\n?|\n/g, ' ').replace(/[\\`*_[\]<>|~&#]/g, '\\$&');
 
 /** Markdown snapshot of everything the store knows about an item, so a human can resume a planning session in a harness days later. */
 export function renderBrief(store: Store, itemId: number): string {
