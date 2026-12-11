@@ -40,11 +40,17 @@ Revise this proposal in light of the decision and notes instead of starting over
 
 Put material that helps the human review the plan in `{{artifacts_dir}}` (outside the worktree): screenshots, recordings as `.gif`/`.webm`/`.mp4`, mockups, single-file self-contained HTML prototypes, mermaid `.mmd` diagrams, markdown. Use plain file names (letters, digits, `.`, `_`, `-`), directly in that directory. Never commit it; it is attached to the next gate.
 
+## Templates
+
+- `change`: a code or doc change built, tested and reviewed by models. The default.
+- `plan`: a child too broad for one PR; it is planned again when it starts.
+- `external`: a step only a human with an outside tool can do, such as Claude Design mockups. The human puts the files in the item's worktree and approves; they are committed and merged like any output, and reach later siblings (list the item in their `depends_on`).
+
 ## Task
 
 1. Read {{#architecture_doc}}{{architecture_doc}}, then {{/architecture_doc}}the code this item touches. Ground the plan in what exists.
 2. Propose children for **this item only, one level deep**. Do not plan grandchildren.
-3. Prefer few children, each the size of one pull request. Mark a child `plan` only when it is itself too broad for one PR; otherwise `change`.
+3. Prefer few children, each the size of one pull request. Mark a child `plan` only when it is itself too broad for one PR; otherwise `change` (or `external`, see Templates).
 4. Each child body is a complete task spec that an executor can follow without this conversation. Use these sections:
    - **Do:** the concrete changes.
    - **Out of scope:** what this child must not do.
@@ -62,7 +68,7 @@ End your reply with exactly one fenced `json` block, and nothing after it:
 {
   "summary": "what the plan does and why it is split this way",
   "children": [
-    { "title": "...", "body": "**Do:** ...\n\n**Out of scope:** ...\n\n**Done when:** ...", "tier": "heavy" | "standard" | "light", "template": "change" | "plan", "depends_on": [] }
+    { "title": "...", "body": "**Do:** ...\n\n**Out of scope:** ...\n\n**Done when:** ...", "tier": "heavy" | "standard" | "light", "template": "change" | "plan" | "external", "depends_on": [] }
   ]
 }
 ```

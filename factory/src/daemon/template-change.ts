@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { git, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
-import { artifactDir, siblingOutputs } from './artifacts.ts';
+import { artifactDir, oneLine, siblingOutputs } from './artifacts.ts';
 import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
 import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
@@ -39,9 +39,14 @@ export type Step =
   | { kind: 'open_failure_gate'; node: 'build' | 'test' | 'review'; count: number; limit: number } // `review`: only gates opened before D-162
   | { kind: 'open_cost_gate'; node: 'build' | 'review'; spent: number; cap: number }
   | { kind: 'revive'; row: NodeRun } // interrupted merge_gate row: back to running, then re-derive
-  | { kind: 'wait' | 'finalize' | 'stop' | 'retro' | 'done' };
+  | { kind: 'open_human_gate' | 'collect'; iteration: number; row?: NodeRun } // external
+  | { kind: 'wait' | 'finalize' | 'stop' | 'retro' | 'done' | 'reject' };
 
-type Out = { pre_sha?: string; rules?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string };
+type Out = { pre_sha?: string; rules?: string; head_sha?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string; tail?: string };
+const HUMAN_STEP = 'Human-performed step; no model review';
+/** PR body and merge-gate section of an `external` run: the files its collect recorded, in place of a review. */
+const humanMarkdown = (collect: NodeRun | undefined) =>
+  ['## Files', '', ...(parse(collect?.output).tail ?? '').split('\n').filter(Boolean).map((f) => `- ${oneLine(f)}`), '', HUMAN_STEP].join('\n');
 const MERGE = GATE_ACTIONS.merge.forward!.label;
 const parse = (s: string | null | undefined): Out => { try { return JSON.parse(s ?? '') ?? {}; } catch { return {}; } };
 const findingsOf = (s: string | null | undefined): Finding[] => (parse(s).findings ?? []).map(asFinding);
@@ -53,7 +58,7 @@ export function testedSha(rows: NodeRun[]): string | undefined {
 }
 const lastRow = (rows: NodeRun[], node: string, iteration?: number) =>
   rows.findLast((n) => n.node === node && (iteration === undefined || n.iteration === iteration));
-const buildIteration = (rows: NodeRun[]) => Math.max(0, ...rows.filter((n) => n.node === 'build').map((n) => n.iteration));
+const buildIteration = (rows: NodeRun[]) => Math.max(0, ...rows.filter((n) => n.node === 'build' || n.node === 'human_gate').map((n) => n.iteration)); // a round: a build, or an `external` run's human gate
 
 /** Override context while the latest gate is an overridden failure gate; the tested SHA must still be recorded. */
 function overrideOf(rows: NodeRun[], gates: Gate[]): { sha: string; gate: Gate } | undefined {
@@ -101,14 +106,7 @@ function derive(i: StepInput): Step {
   const it = buildIteration(nodeRuns);
   // D-119 Request changes starts a new round at the next build iteration: `pr` and `merge_gate` rows of earlier rounds are history.
   const mg = lastRow(nodeRuns, 'merge_gate', it);
-  if (mg) {
-    // One merge gate per merge_gate row, opened after it: the row's gate exists once the counts match.
-    const mgGates = gates.filter((x) => x.node === 'merge_gate');
-    const g = mgGates.length === nodeRuns.filter((n) => n.node === 'merge_gate').length ? latest(mgGates) : undefined;
-    if (!g) return { kind: 'open_merge_gate', iteration: mg.iteration, row: mg.status === 'running' ? mg : undefined };
-    return g.decision === 'approve' ? { kind: 'merge', iteration: mg.iteration }
-      : g.decision === 'changes' ? { kind: 'build', iteration: it + 1 } : { kind: 'stop' };
-  }
+  if (mg) return afterMergeGate(nodeRuns, gates, mg, { kind: 'build', iteration: it + 1 });
   if (lastRow(nodeRuns, 'pr', it)?.status === 'completed') return { kind: 'open_merge_gate', iteration: it };
   const override = overrideOf(nodeRuns, gates);
   if (override) return { kind: 'pr', iteration: it, override };
@@ -140,6 +138,41 @@ function derive(i: StepInput): Step {
   }
   if (verdict === 'changes') return { kind: 'build', iteration: it + 1 }; // the builder reads the opinion and answers it
   throw new Error(`no next step (build #${it} ${build.status}, test ${test?.status ?? 'none'}, review ${review?.status ?? 'none'})`);
+}
+
+/** What follows the latest merge_gate row `mg`: its gate is opened once, after the row. `changes` is the step Request changes starts. */
+function afterMergeGate(rows: NodeRun[], gates: Gate[], mg: NodeRun, changes: Step): Step {
+  // One merge gate per merge_gate row, opened after it: the row's gate exists once the counts match.
+  const mgGates = gates.filter((x) => x.node === 'merge_gate');
+  const g = mgGates.length === rows.filter((n) => n.node === 'merge_gate').length ? latest(mgGates) : undefined;
+  if (!g) return { kind: 'open_merge_gate', iteration: mg.iteration, row: mg.status === 'running' ? mg : undefined };
+  return g.decision === 'approve' ? { kind: 'merge', iteration: mg.iteration } : g.decision === 'changes' ? changes : { kind: 'stop' };
+}
+
+/** Pure: the next step for an `external` run. Iteration n is one human gate and its collect; Request changes or a refused collect starts n + 1. */
+export function nextExternalStep({ run, nodeRuns, gates, retro }: StepInput): Step {
+  const terminal = run.status === 'completed' || run.status === 'cancelled' || run.status === 'failed';
+  const interrupted = nodeRuns.find((n) => n.status === 'failed' && n.output === INTERRUPTED);
+  if (interrupted) {
+    const { node, iteration } = interrupted;
+    return node === 'human_gate' || node === 'merge_gate' ? { kind: 'revive', row: interrupted } : { kind: node as 'collect', iteration, row: interrupted };
+  }
+  if (terminal) return { kind: retro ? 'done' : 'retro' };
+  const open = latest(gates);
+  if (open && open.closed_at === null) return { kind: 'wait' };
+  if (nodeRuns.some((n) => n.node === 'merge' && n.status === 'completed')) return { kind: 'finalize' };
+  const it = buildIteration(nodeRuns);
+  if (it === 0) return { kind: 'open_human_gate', iteration: 1 };
+  const mg = lastRow(nodeRuns, 'merge_gate', it);
+  if (mg) return afterMergeGate(nodeRuns, gates, mg, { kind: 'open_human_gate', iteration: it + 1 });
+  if (lastRow(nodeRuns, 'pr', it)?.status === 'completed') return { kind: 'open_merge_gate', iteration: it };
+  const collect = lastRow(nodeRuns, 'collect', it);
+  if (collect) return collect.status === 'completed' ? { kind: 'pr', iteration: it } : { kind: 'open_human_gate', iteration: it + 1 };
+  const hg = lastRow(nodeRuns, 'human_gate', it)!;
+  const hgGates = gates.filter((g) => g.node === 'human_gate');
+  const g = hgGates.length === nodeRuns.filter((n) => n.node === 'human_gate').length ? latest(hgGates) : undefined;
+  if (!g) return { kind: 'open_human_gate', iteration: it, row: hg.status === 'running' ? hg : undefined };
+  return { kind: g.decision === 'approve' ? 'collect' : 'reject', iteration: it };
 }
 
 /** `sh -c cmd` in cwd; stdout+stderr interleaved; process group killed at the timeout or when `signal` aborts. */
@@ -186,7 +219,12 @@ const overrideMarkdown = (g: Gate, review: NodeRun | undefined, earlier: Finding
 };
 
 /** Drives one `change` run until it is terminal or waiting on an open gate. Re-entrant: state lives in the store. */
-export async function runChange(ctx: ChangeContext): Promise<void> {
+export const runChange = (ctx: ChangeContext) => runLoop(ctx, nextStep);
+
+/** Drives one `external` run (D-124): human gate → collect → pr and on as in `change`. */
+export const runExternal = (ctx: ChangeContext) => runLoop(ctx, nextExternalStep);
+
+async function runLoop(ctx: ChangeContext, next: (i: StepInput) => Step): Promise<void> {
   const { store, config, paths, forge, worktrees: wt, runId } = ctx;
   const k = runKit(ctx);
   const { halt, run, item, setItem, setRun, resume, close, begin, end, atomic, session } = k;
@@ -221,7 +259,9 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
     const it = buildIteration(rows);
     // A decided merge gate's row completes before the next step: the merge, or a Request changes round's build (or the cost gate before it).
     const decided = lastRow(rows, 'merge_gate');
-    if ((s.kind === 'merge' || s.kind === 'build' || s.kind === 'open_cost_gate') && decided?.status === 'running') close(decided, 'completed');
+    if ((s.kind === 'merge' || s.kind === 'build' || s.kind === 'open_cost_gate' || s.kind === 'open_human_gate') && decided?.status === 'running') close(decided, 'completed');
+    const gated = s.kind === 'collect' ? lastRow(rows, 'human_gate') : undefined; // an approved human gate's row completes when its files are collected
+    if (gated?.status === 'running') close(gated, 'completed');
     switch (s.kind) {
       case 'build': {
         resume();
@@ -298,12 +338,13 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         const cmd = i.test_cmd ?? config.defaultTestCmd;
         const tail = testText(lastRow(rows, 'test', ov ? undefined : s.iteration)?.output ?? null).split('\n').slice(1).slice(-20).join('\n');
         const review = lastRow(rows, 'review');
-        const md = ov ? overrideMarkdown(ov.gate, review,
+        const collect = r.template === 'external' ? lastRow(rows, 'collect', s.iteration) : undefined;
+        const md = collect ? humanMarkdown(collect) : ov ? overrideMarkdown(ov.gate, review,
           rows.filter((n) => n.node === 'review' && n.status === 'completed' && n.id !== review?.id).flatMap((n) => findingsOf(n.output)).filter((f) => f.severity === 'advisory'))
           : opinionMarkdown(review!, rows);
         // D-119: a later round (Request changes) pushes to the same branch and PR, and records the request beside its opinion.
-        // The pushed and recorded head is the tested one, never whatever the checkout points at.
-        const head = ov?.sha ?? parse(lastRow(rows, 'test', s.iteration)?.output).head_sha ?? wt.headSha(w);
+        // The pushed and recorded head is the tested one (the collected one for `external`), never whatever the checkout points at.
+        const head = ov?.sha ?? parse((collect ?? lastRow(rows, 'test', s.iteration))?.output).head_sha ?? wt.headSha(w);
         if (r.pr_number !== null) { // a PR merged or closed on GitHub must not take a new round's head as if it were still under review
           const { state } = await forge.prState(r.pr_number);
           halt();
@@ -313,7 +354,7 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         halt();
         let n = r.pr_number;
         if (n === null) {
-          const body = [i.body, ...(i.spec_path ? [`Spec: ${i.spec_path}`] : []), `## Tests\n\n\`${cmd}\`: exit 0\n\n\`\`\`\n${tail}\n\`\`\``, md].join('\n\n');
+          const body = [i.body, ...(i.spec_path ? [`Spec: ${i.spec_path}`] : []), ...(collect ? [] : [`## Tests\n\n\`${cmd}\`: exit 0\n\n\`\`\`\n${tail}\n\`\`\``]), md].join('\n\n');
           const pr = await forge.openPr({ branch: r.branch!, title: `#${i.id} ${i.title}`, body });
           n = pr.number;
           // Written before the stop check: losing the number would open a duplicate PR on re-run.
@@ -342,7 +383,9 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         const diff = truncated ? cutDiff(data) : data;
         try { k.writeStaged('changes.diff', diff); } catch (e) { console.error(`factory: run ${runId}: staging changes.diff failed: ${errorMessage(e)}`); }
         const last = latest(gates);
-        const gate = k.attach(last?.decision === 'override'
+        const gate = k.attach(r.template === 'external'
+          ? `${MERGE} — a human put the files in; no model reviewed them.\n\n${humanMarkdown(lastRow(rows, 'collect', s.iteration))}`
+          : last?.decision === 'override'
           ? `${MERGE} — tests pass, but the failure gate was overridden by the human; unresolved review findings are listed on it.\n\nOverride note: ${last.note ?? '(none)'}`
           : `${MERGE} — tests pass, the second opinion has no veto; it and the builder's reply follow.\n\n${opinionMarkdown(lastRow(rows, 'review')!, rows)}`, { generated: { name: 'changes.diff', data: diff } });
         atomic(() => {
@@ -383,8 +426,55 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
         return;
       }
       case 'wait': {
-        if (latest(gates)!.kind === 'failure') setItem('active', 'blocked');
+        if (['failure', 'human'].includes(latest(gates)!.kind)) setItem('active', 'blocked');
         setRun('running', 'paused');
+        return;
+      }
+      case 'open_human_gate': {
+        resume(); // a refused collect or a merge gate's Request changes left the run paused
+        const i = item();
+        const prev = lastRow(rows, 'collect', s.iteration - 1);
+        const why = s.iteration === 1 ? '' : prev?.status === 'failed' ? `\n\nThe previous attempt was refused: ${parse(prev.output).tail}`
+          : `\n\nChanges requested at the merge gate: ${latest(gates)?.note ?? '(no note)'}`;
+        k.cur = s.row ?? begin('human_gate', s.iteration);
+        atomic(() => {
+          setItem('active', 'blocked');
+          store.openGate({
+            run_id: runId, node: 'human_gate', kind: 'human', recommendation: i.body,
+            question: `Human step for #${i.id} ${i.title}: put the results in ${w}/${artifactDir(i)}/, then approve${why}`,
+          });
+          setRun('running', 'paused');
+        });
+        k.cur = undefined; // stays running until the gate is decided
+        return;
+      }
+      case 'collect': {
+        resume();
+        const i = item();
+        begin('collect', s.iteration, s.row);
+        const dir = artifactDir(i);
+        wt.commitAll(w, `factory: #${i.id} ${i.title}`);
+        const names = git(w, ['diff', '--name-only', '--no-renames', '-z', 'origin/main...HEAD']).split('\0').filter(Boolean);
+        const inside = names.filter((n) => n.startsWith(`${dir}/`));
+        const outside = names.filter((n) => !n.startsWith(`${dir}/`));
+        const problems = [...(inside.length ? [] : [`no files in ${dir}/`]), ...(outside.length ? [`changes outside ${dir}/: ${outside.join(', ')}`] : [])];
+        end(problems.length ? 'failed' : 'completed', { output: JSON.stringify({ exit: problems.length ? 1 : 0, head_sha: wt.headSha(w), tail: (problems.length ? problems : inside).join('\n') }) });
+        return;
+      }
+      case 'reject': { // Cancel item at a human gate
+        if (r.pr_number !== null) { await k.stop(latest(gates)!, writeRetro); return; } // a Request changes round: the open PR is closed by the stop rule
+        const hg = rows.findLast((n) => n.node === 'human_gate');
+        if (hg?.status === 'running') k.cur = hg;
+        halt();
+        atomic(() => {
+          if (hg?.status === 'running') end('failed');
+          setRun(run().status, 'cancelled');
+          const { status } = item();
+          if (status !== 'done' && status !== 'cancelled') setItem(status, 'ready');
+          writeRetro();
+        });
+        // D-52: after the outcome is committed, best-effort.
+        try { k.unstage(); wt.removeWorktree(paths.root, w, { deleteBranch: r.branch }); } catch (e) { console.error(`factory: run ${runId}: cleanup failed: ${errorMessage(e)}`); }
         return;
       }
       case 'revive':
@@ -441,5 +531,5 @@ export async function runChange(ctx: ChangeContext): Promise<void> {
     }
   }
 
-  await drive(ctx, k, { next: nextStep, exec, findings: reviewFindings });
+  await drive(ctx, k, { next, exec, findings: reviewFindings });
 }

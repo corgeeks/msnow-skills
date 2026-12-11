@@ -8,7 +8,7 @@ export interface TemplateGraph {
 
 const ids = (...n: string[]) => n.map((id) => ({ id, label: id }));
 
-// Mirrors docs/factory/architecture.md sections 5 (change), 5a (plan) and 5b (learn); update together. Unknown templates have no graph.
+// Mirrors docs/factory/architecture.md sections 5 (change), 5a (plan), 5b (learn) and 5c (external); update together. Unknown templates have no graph.
 export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
   // D-162: `review` is one second opinion that the builder answers once; it does not loop.
   change: {
@@ -22,6 +22,13 @@ export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
   plan: {
     nodes: ids('plan', 'plan_gate', 'retro'),
     edges: [{ from: 'plan', to: 'plan_gate' }, { from: 'plan_gate', to: 'retro' }],
+  },
+  external: {
+    nodes: ids('human_gate', 'collect', 'pr', 'merge_gate', 'merge', 'retro'),
+    edges: [
+      { from: 'human_gate', to: 'collect' }, { from: 'collect', to: 'pr' }, { from: 'pr', to: 'merge_gate' },
+      { from: 'merge_gate', to: 'merge' }, { from: 'merge', to: 'retro' }, { from: 'collect', to: 'human_gate', back: true },
+    ],
   },
   learn: {
     nodes: ids('propose', 'challenge', 'learn_gate', 'retro'),
