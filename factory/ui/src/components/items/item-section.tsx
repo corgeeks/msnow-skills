@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router';
+import { Collapsible } from '@base-ui/react/collapsible';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
-import { useId } from 'react';
+import { useId, type CSSProperties } from 'react';
 import type { ItemSummary } from '@/lib/api';
 import { StatusBadge } from '@/components/status-badge';
 import { cn } from '@/lib/utils';
@@ -42,20 +43,31 @@ function Title({ row }: { row: SectionRow }) {
   );
 }
 
-function Rows({ rows, id }: { rows: SectionRow[]; id?: string }) {
+/** Blocked-by and closed text, shown on rows and section headers alike. */
+function Facts({ item: i }: { item: ItemSummary }) {
   return (
-    <ul id={id}>
+    <>
+      {i.open_deps > 0 && <span className="text-xs font-normal whitespace-nowrap">blocked by {i.open_deps}</span>}
+      {i.closed_at && <span className="text-xs font-normal whitespace-nowrap">closed {i.closed_at.slice(0, 10)}</span>}
+    </>
+  );
+}
+
+function Rows({ rows }: { rows: SectionRow[] }) {
+  return (
+    <ul>
       {rows.map((r) => {
         const { item: i, depth, matched, progress } = r;
         return (
           <li key={i.id}>
             <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t px-3 py-1.5 text-sm', !matched && 'text-muted-foreground italic')}>
               <Ident item={i} className="sm:w-40" />
-              <span className="order-last flex min-w-0 basis-full flex-wrap items-baseline gap-x-2 sm:order-none sm:basis-0 sm:flex-1" style={{ paddingLeft: `${(depth - 1) * 1.25}rem` }}>
+              {/* below sm the title wraps to its own line, indented one step past the section title (pl-8) */}
+              <span className="order-last flex min-w-0 basis-full flex-wrap items-baseline gap-x-2 pl-[calc(3.25rem+var(--d)*1.25rem)] sm:order-none sm:basis-0 sm:flex-1 sm:pl-[calc(var(--d)*1.25rem)]"
+                style={{ '--d': depth - 1 } as CSSProperties}>
                 <span className="min-w-0"><Title row={r} /></span>
                 {progress && <span className="text-xs whitespace-nowrap"><span className="sr-only">done: </span>{progress.done}/{progress.total}</span>}
-                {i.open_deps > 0 && <span className="text-xs whitespace-nowrap">blocked by {i.open_deps}</span>}
-                {i.closed_at && <span className="text-xs whitespace-nowrap">closed {i.closed_at.slice(0, 10)}</span>}
+                <Facts item={i} />
               </span>
               <StatusBadge status={i.status} />
             </div>
@@ -72,26 +84,29 @@ export function ItemSection({ section: { head, progress, hidden }, expanded, onT
   const id = useId();
   const i = head.item;
   const collapsible = head.kids.length > 0;
+  const footer = hidden > 0 && (
+    <p className="border-t px-3 py-1.5 pl-11 text-xs text-muted-foreground">{hidden} done {hidden === 1 ? 'item' : 'items'} hidden</p>
+  );
   return (
     <section aria-labelledby={`${id}-title`} className="overflow-hidden rounded-xl bg-surface ring-1 ring-foreground/10">
-      <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2', !head.matched && 'text-muted-foreground')}>
-        {collapsible ? (
-          <button type="button" onClick={onToggle} aria-expanded={expanded} aria-controls={`${id}-rows`} aria-label={`${expanded ? 'Collapse' : 'Expand'} ${i.title}`}
-            className={cn('flex size-6 shrink-0 items-center justify-center rounded-sm border border-muted-foreground hover:bg-muted', ring)}>
-            {expanded ? <ChevronDownIcon aria-hidden className="size-4" /> : <ChevronRightIcon aria-hidden className="size-4" />}
-          </button>
-        ) : <span className="size-6 shrink-0" />}
-        <Ident item={i} />
-        <h2 id={`${id}-title`} className={cn('min-w-0 basis-full pl-8 font-semibold sm:basis-0 sm:flex-1 sm:pl-0', !head.matched && 'italic')}><Title row={head} /></h2>
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-8 sm:pl-0">
-          <StatusBadge status={i.status} />
-          <ProgressBar {...progress} labelledBy={`${id}-title`} />
-        </span>
-      </div>
-      {collapsible && expanded && <Rows rows={head.kids} id={`${id}-rows`} />}
-      {hidden > 0 && (expanded || !collapsible) && (
-        <p className="border-t px-3 py-1.5 pl-11 text-xs text-muted-foreground">{hidden} done {hidden === 1 ? 'item' : 'items'} hidden</p>
-      )}
+      <Collapsible.Root open={collapsible && expanded} onOpenChange={onToggle}>
+        <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2', !head.matched && 'text-muted-foreground')}>
+          {collapsible ? (
+            <Collapsible.Trigger aria-label={`${expanded ? 'Collapse' : 'Expand'} ${i.title}`}
+              className={cn('flex size-6 shrink-0 items-center justify-center rounded-sm border border-muted-foreground hover:bg-muted', ring)}>
+              {expanded ? <ChevronDownIcon aria-hidden className="size-4" /> : <ChevronRightIcon aria-hidden className="size-4" />}
+            </Collapsible.Trigger>
+          ) : <span className="size-6 shrink-0" />}
+          <Ident item={i} />
+          <h2 id={`${id}-title`} className={cn('min-w-0 basis-full pl-8 font-semibold sm:basis-0 sm:flex-1 sm:pl-0', !head.matched && 'italic')}><Title row={head} /></h2>
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-8 sm:pl-0">
+            <Facts item={i} />
+            <StatusBadge status={i.status} />
+            <ProgressBar {...progress} labelledBy={`${id}-title`} />
+          </span>
+        </div>
+        {collapsible ? <Collapsible.Panel><Rows rows={head.kids} />{footer}</Collapsible.Panel> : footer}
+      </Collapsible.Root>
     </section>
   );
 }

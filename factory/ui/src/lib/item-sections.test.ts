@@ -17,11 +17,22 @@ test('status → bucket for all seven statuses', () => {
 });
 
 test('sections: active, next, backlog; priority DESC, then sort/dir', () => {
-  const items = [item(1, null, 'draft'), item(2, null, 'ready'), item(3, null, 'blocked'), item(4, null, 'queued', { priority: 5 }), item(5, null, 'active'), item(6, null, 'ready')];
-  assert.deepEqual(heads(itemSections(items, {})), [3, 5, 4, 2, 6, 1]);
-  assert.deepEqual(heads(itemSections(items, { dir: 'desc' })), [5, 3, 4, 6, 2, 1]);
-  assert.deepEqual(heads(itemSections(items, { sort: 'opened', dir: 'desc' })), [5, 3, 4, 6, 2, 1]);
-  assert.deepEqual(itemSections(items, {}).map((s) => s.bucket), ['active', 'active', 'next', 'next', 'next', 'backlog']);
+  // opened dates of the ready items disagree with their ids, so each of the four orders differs
+  const items = [
+    item(1, null, 'draft'), item(2, null, 'ready', { created_at: '2026-02-01' }), item(3, null, 'blocked'), item(4, null, 'queued', { priority: 5 }),
+    item(5, null, 'active'), item(6, null, 'ready', { created_at: '2026-01-10' }), item(7, null, 'ready', { created_at: '2026-01-20' }),
+  ];
+  assert.deepEqual(heads(itemSections(items, {})), [3, 5, 4, 2, 6, 7, 1]);
+  assert.deepEqual(heads(itemSections(items, { dir: 'desc' })), [5, 3, 4, 7, 6, 2, 1]);
+  assert.deepEqual(heads(itemSections(items, { sort: 'opened' })), [3, 5, 4, 6, 7, 2, 1]);
+  assert.deepEqual(heads(itemSections(items, { sort: 'opened', dir: 'desc' })), [5, 3, 4, 2, 7, 6, 1]);
+  assert.deepEqual(itemSections(items, {}).map((s) => s.bucket), ['active', 'active', 'next', 'next', 'next', 'next', 'backlog']);
+});
+
+test('a context header ranks by the best matched row at any depth, past a matched middle row', () => {
+  const items = [item(1, null, 'done'), item(2, 1, 'draft'), item(3, 2, 'active'), item(4, null, 'ready')];
+  const s = itemSections(items, {});
+  assert.deepEqual(s.map((x) => [x.head.item.id, x.head.matched, x.bucket]), [[1, false, 'active'], [4, true, 'next']]);
 });
 
 test('rows inside a section follow the same order at depth > 1', () => {
@@ -95,4 +106,9 @@ test('parent cycles neither hang nor drop items', () => {
   assert.deepEqual(all(itemSections(items, {})), [1, 2, 4]);
   assert.deepEqual(all(itemSections(items, { status: ['done'], parents: false })), [3]);
   assert.deepEqual(all(itemSections(items, { status: ['done'] })), [1, 2, 3]);
+});
+
+test('a parent cycle that treeRows puts at the root without a match is not a section', () => {
+  const items = [item(1, 2, 'done'), item(2, 3), item(3, 2)];
+  assert.deepEqual(itemSections(items, { status: ['done'] }).map((s) => flat(s.head)), [[1]]);
 });

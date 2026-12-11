@@ -32,6 +32,7 @@ export function itemSections(items: ItemSummary[], search: ItemsSearch): Section
 
   const kidsOf = new Map<number, ItemSummary[]>();
   for (const i of items) if (i.parent_id !== null) kidsOf.set(i.parent_id, [...(kidsOf.get(i.parent_id) ?? []), i]);
+  // ponytail: one walk per shown parent, O(depth × n); memoize per item (cycle members excepted) if lists reach thousands.
   const progress = (root: ItemSummary): Progress => {
     const p = { done: 0, total: 0 };
     const seen = new Set<number>(); // parent cycles end
@@ -57,25 +58,25 @@ export function itemSections(items: ItemSummary[], search: ItemsSearch): Section
     stack.push(node);
   }
 
-  // A row ranks by its own bucket; a context row (not matched) by the best bucket among its shown rows.
+  // A matched row ranks by its own bucket; a context row (not matched) by the best bucket among the matched rows
+  // under it, at any depth. A section with no matched row (a parent cycle treeRows puts at the root) is dropped.
   // Stable sorts keep treeRows' sort/dir order as the last tie-break.
   const rank = new Map<SectionRow, number>();
   const order = (nodes: SectionRow[]) =>
     nodes.sort((a, b) => rank.get(a)! - rank.get(b)! || b.item.priority - a.item.priority);
-  const rankOf = (n: SectionRow): number => {
-    const kids = n.kids.map(rankOf);
+  const best = (n: SectionRow): number => { // Infinity when no row in n's subtree matches
+    const kids = Math.min(...n.kids.map(best));
     order(n.kids);
-    const r = n.matched || !kids.length ? BUCKETS.indexOf(bucketOf(n.item.status)) : Math.min(...kids);
-    rank.set(n, r);
-    return r;
+    const own = BUCKETS.indexOf(bucketOf(n.item.status));
+    rank.set(n, n.matched ? own : kids);
+    return n.matched ? Math.min(own, kids) : kids;
   };
-  roots.forEach(rankOf);
-  order(roots);
+  const shown = order(roots.filter((r) => best(r) !== Infinity));
 
   // Hidden closed items count toward the section of their nearest shown ancestor.
   const sectionOf = new Map<number, number>();
   const mark = (n: SectionRow, root: number) => { sectionOf.set(n.item.id, root); n.kids.forEach((k) => mark(k, root)); };
-  roots.forEach((r) => mark(r, r.item.id));
+  shown.forEach((r) => mark(r, r.item.id));
   const hidden = new Map<number, number>();
   if (!showDone) {
     const byId = new Map(items.map((i) => [i.id, i]));
@@ -88,7 +89,7 @@ export function itemSections(items: ItemSummary[], search: ItemsSearch): Section
     }
   }
 
-  return roots.map((head) => ({
+  return shown.map((head) => ({
     head, bucket: BUCKETS[rank.get(head)!], progress: head.progress ?? progress(head.item), hidden: hidden.get(head.item.id) ?? 0,
   }));
 }
