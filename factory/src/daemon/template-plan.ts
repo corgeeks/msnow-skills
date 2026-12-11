@@ -14,7 +14,7 @@ export type Step =
   | { kind: 'open_plan_gate'; row?: NodeRun }
   | { kind: 'open_cost_gate'; node: 'plan'; spent: number; cap: number }
   | { kind: 'revive'; row: NodeRun } // interrupted plan_gate row: back to running, then re-derive
-  | { kind: 'wait' | 'approve' | 'reject' | 'stop' | 'retro' | 'done' };
+  | { kind: 'wait' | 'approve' | 'changes' | 'reject' | 'stop' | 'retro' | 'done' };
 
 /** Pure: validates the planner's final text. It must hold one JSON plan (the last fenced `json` block, else the outermost braces). Throws on anything invalid. */
 export function parsePlan(text: string): Plan {
@@ -87,7 +87,7 @@ function derive({ run, nodeRuns, gates, retro }: StepInput): Step {
   if (pg) {
     const g = latest(gates.filter((x) => x.node === 'plan_gate'));
     if (!g) return { kind: 'open_plan_gate', row: pg.status === 'running' ? pg : undefined };
-    return { kind: g.decision === 'approve' ? 'approve' : 'reject' };
+    return { kind: g.decision === 'approve' || g.decision === 'changes' ? g.decision : 'reject' };
   }
   const plan = nodeRuns.findLast((n) => n.node === 'plan');
   if (!plan) return { kind: 'plan' };
@@ -184,13 +184,15 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
       case 'approve': {
         const i = k.item();
         const plan = planOf(rows);
+        const note = latest(gates.filter((x) => x.node === 'plan_gate'))!.note?.trim();
         const pg = rows.findLast((n) => n.node === 'plan_gate');
         if (pg?.status === 'running') k.cur = pg; // an unexpected error below fails this node too
         k.halt(); // a stop before the outcome commits leaves the run paused behind its closed gate, so recovery relaunches it
         k.atomic(() => {
           if (pg?.status === 'running') k.end('completed');
           store.createItemsBatch(plan.children.map((c, n) => ({
-            ref: String(n), title: c.title, body: c.body, tier: c.tier, template: c.template, test_cmd: c.test_cmd ?? null,
+            ref: String(n), title: c.title, body: note ? `## Note from the plan gate\n\n${note}\n\n${c.body}` : c.body, // before the body: Done when stays last (D-85)
+            tier: c.tier, template: c.template, test_cmd: c.test_cmd ?? null,
             depends_on_refs: c.depends_on.map(String), status: 'ready',
           })), i.id);
           k.setItem('blocked', 'ready'); // now a container: roll-up takes over
@@ -200,14 +202,15 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
         cleanup(r); // no push, no PR: the worktree only held the planner's read-only session
         return;
       }
-      case 'reject': {
+      case 'changes': // Re-plan: the next dispatch starts a new attempt
+      case 'reject': { // Cancel item
         const pg = rows.findLast((n) => n.node === 'plan_gate');
         if (pg?.status === 'running') k.cur = pg;
         k.halt();
         k.atomic(() => {
           if (pg?.status === 'running') k.end('failed');
           k.setRun('paused', 'cancelled');
-          k.setItem('blocked', 'ready');
+          k.setItem('blocked', s.kind === 'changes' ? 'queued' : 'cancelled');
           k.writeRetro(1, []);
         });
         cleanup(r);

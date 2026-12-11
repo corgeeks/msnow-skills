@@ -9,7 +9,7 @@ export type Tier = (typeof TIERS)[number];
 /** Run templates. Validated in app code, not by a DB CHECK, so adding one needs no migration. */
 export const TEMPLATES = ['change', 'plan', 'learn'] as const;
 export type Template = (typeof TEMPLATES)[number];
-export type GateDecision = 'approve' | 'reject' | 'override';
+export type GateDecision = 'approve' | 'reject' | 'override' | 'changes';
 export type EventType =
   | 'item.created' | 'item.updated' | 'run.created' | 'run.updated' | 'project.created'
   | 'node.updated' | 'gate.opened' | 'gate.closed' | 'retro.recorded' | 'main.red' | 'main.green' | 'session.denied';

@@ -2,18 +2,19 @@ import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
 import { createStore } from './store.ts';
 import { runSession, type SessionOptions } from './omp.ts';
 import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
-import { git } from './git.ts';
+import { createQueue, git } from './git.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
 import { nextStep, parsePlan, planMarkdown } from './template-plan.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
-import { RUNNERS } from './engine.ts';
-import type { Forge } from './forge.ts';
+import { RUNNERS, createEngine } from './engine.ts';
+import { createForge, type Forge } from './forge.ts';
 import type { Gate, NodeRun, Run } from '../shared/types.ts';
 
 // ── parsePlan ──
@@ -79,6 +80,7 @@ test('nextStep: plan → gate → decision; cost cap; interrupted rows', () => {
   assert.deepEqual(step([done, pg], [gate(3, 'plan_gate', 'plan')]), { kind: 'wait' });
   assert.deepEqual(step([done, pg], [gate(3, 'plan_gate', 'plan', 'approve')]), { kind: 'approve' });
   assert.deepEqual(step([done, pg], [gate(3, 'plan_gate', 'plan', 'reject')]), { kind: 'reject' });
+  assert.deepEqual(step([done, pg], [gate(3, 'plan_gate', 'plan', 'changes')]), { kind: 'changes' });
   const ip = nr(1, 'plan', 'failed', INTERRUPTED);
   assert.deepEqual(step([ip]), { kind: 'plan', row: ip });
   const ig = nr(2, 'plan_gate', 'failed', INTERRUPTED);
@@ -99,32 +101,48 @@ const goodPlan = plan([
 function setup(t: TestContext, vars: (n: number) => string[]) {
   const repos = makeRepos();
   const db = openDb(join(repos.dir, 'f.db'));
-  const store = createStore(db, createBus());
+  const bus = createBus();
+  const store = createStore(db, bus);
   t.after(() => { db.close(); rmSync(repos.dir, { recursive: true, force: true }); });
   const root = store.createItem({ title: 'root', body: 'ROOT BODY' });
   const item = store.createItem({ title: 'big', body: 'BIG BODY', parent_id: root.id, template: 'plan', status: 'active' });
   const forgeCalls: string[] = [];
   const forge = new Proxy({}, { get: (_, name) => async () => { forgeCalls.push(String(name)); } }) as Forge;
   const prompts: string[] = [];
+  const session = (prompt: string, opts: SessionOptions) => {
+    assert.equal(opts.model, config.roles.executor.heavy);
+    prompts.push(prompt);
+    return runSession(prompt, { ...opts, command: ['env', ...vars(prompts.length), process.execPath, fakeOmp], graceMs: { ready: 2000, exit: 500, abort: 500 } });
+  };
+  const paths = { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') };
   const start = (attempt: number, wt_api: typeof worktrees = worktrees) => {
     const wt = worktrees.createWorktree(repos.root, { itemId: item.id, attempt, base: 'origin/main' });
     const run = store.createRun({ item_id: item.id, template: 'plan', attempt });
     store.updateRun(run.id, { branch: wt.branch, worktree: wt.path });
     store.transitionRun(run.id, 'pending', 'running');
     const ctx: ChangeContext = {
-      runId: run.id, stopped: () => false, store, bus: createBus(), config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') },
-      worktrees: wt_api, forge, committer: { flush: async () => {} },
-      runSession: (prompt: string, opts: SessionOptions) => {
-        assert.equal(opts.model, config.roles.executor.heavy);
-        prompts.push(prompt);
-        return runSession(prompt, { ...opts, command: ['env', ...vars(prompts.length), process.execPath, fakeOmp], graceMs: { ready: 2000, exit: 500, abort: 500 } });
-      },
+      runId: run.id, stopped: () => false, store, bus: createBus(), config, paths,
+      worktrees: wt_api, forge, committer: { flush: async () => {} }, runSession: session,
     };
     return { wt, runId: run.id, run: () => RUNNERS.plan(ctx) };
   };
-  const decide = (runId: number, decision: 'approve' | 'reject', note?: string) =>
+  const decide = (runId: number, decision: 'approve' | 'changes' | 'reject', note?: string) =>
     store.decideGate(store.listGates({ run_id: runId, open: true })[0].id, decision, note);
-  return { repos, db, store, item, root, start, decide, prompts, forgeCalls };
+  /** Real dispatch: an engine on the same store starts (restart recovery first), ticks once, and is stopped once `done` holds. */
+  const dispatch = async (done: () => boolean) => {
+    git(repos.root, ['worktree', 'add', '--detach', repos.mainWorktree, 'origin/main']);
+    const engine = createEngine({
+      store, bus, config, paths, runSession: session, worktrees, committer: { flush: async () => {} }, tickMs: 60_000,
+      forge: createForge({ root: repos.root, mainWorktree: repos.mainWorktree, queue: createQueue() }),
+    });
+    try {
+      await engine.start();
+      for (const end = Date.now() + 10_000; !done(); await sleep(20)) if (Date.now() > end) throw new Error('timed out');
+    } finally { await engine.stop(); }
+  };
+  /** Everything a repeated outcome would change. */
+  const snapshot = (runId: number) => ({ run: store.getRun(runId), item: store.getItem(item.id), kids: store.getChildren(item.id), rows: store.listNodeRuns(runId), runs: store.listRuns({ item_id: item.id }).length });
+  return { repos, db, store, item, root, start, decide, dispatch, snapshot, prompts, forgeCalls };
 }
 
 test('approve creates the children with mapped deps; item ready, run completed, no PR; planner edits are reverted', async (t) => {
@@ -171,45 +189,95 @@ test('approve creates the children with mapped deps; item ready, run completed, 
   assert.ok(!existsSync(a.wt.path));
   assert.throws(() => git(f.repos.root, ['rev-parse', '--verify', `refs/heads/${a.wt.branch}`]));
   assert.equal(existsSync(join(f.repos.dir, 'artifacts', 'runs', String(a.runId))), false);
+  assert.equal(kids[0].body, '**Do:** a\n\n**Out of scope:** b\n\n**Done when:** c'); // no note: bodies as proposed
 });
 
-test('reject cancels the run; the next attempt\'s planner prompt carries the note', async (t) => {
+test('approve with a note puts a note section before each child\'s body', async (t) => {
   const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
   const a = f.start(1);
   await a.run();
-  f.decide(a.runId, 'reject', 'fewer children please');
+  f.decide(a.runId, 'approve', ' keep each child small \n');
+  await a.run();
+  const kids = f.store.getChildren(f.item.id);
+  assert.equal(kids[0].body, '## Note from the plan gate\n\nkeep each child small\n\n**Do:** a\n\n**Out of scope:** b\n\n**Done when:** c');
+  assert.deepEqual(kids.slice(1).map((k) => k.body), ['## Note from the plan gate\n\nkeep each child small\n\nb', '## Note from the plan gate\n\nkeep each child small\n\nb']);
+});
+
+test('changes re-plans: run cancelled, item queued; the next dispatch runs attempt 2 whose planner prompt carries the note', async (t) => {
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
+  const a = f.start(1);
+  await a.run();
+  f.decide(a.runId, 'changes', 'fewer children please');
   await a.run();
   assert.equal(f.store.getRun(a.runId).status, 'cancelled');
-  assert.equal(f.store.getItem(f.item.id).status, 'ready');
+  assert.equal(f.store.getItem(f.item.id).status, 'queued');
+  assert.equal(f.store.listNodeRuns(a.runId).find((n) => n.node === 'plan_gate')!.status, 'failed');
   assert.ok(f.store.getRetro(a.runId));
   assert.equal(f.store.getChildren(f.item.id).length, 0);
   assert.ok(!existsSync(a.wt.path));
+  assert.throws(() => git(f.repos.root, ['rev-parse', '--verify', `refs/heads/${a.wt.branch}`]));
+  const first = f.snapshot(a.runId);
 
-  f.store.transitionItem(f.item.id, 'ready', 'active'); // as dispatch would after `factory start`
-  const b = f.start(2);
-  await b.run();
-  assert.match(f.prompts[1], /- \(plan gate, reject\) fewer children please/);
-  assert.match(f.prompts[1], /## Previous proposal \(attempt 1\)\n\nGate decision: reject: fewer children please\n/);
+  // A restart: recovery does not relaunch the cancelled run, and dispatch starts attempt 2.
+  await f.dispatch(() => f.store.listGates({ open: true }).length === 1);
+  const runs = f.store.listRuns({ item_id: f.item.id });
+  assert.deepEqual(runs.map((r) => [r.attempt, r.status]), [[1, 'cancelled'], [2, 'paused']]);
+  assert.deepEqual({ ...f.snapshot(a.runId), item: first.item, runs: 1 }, first);
+  assert.equal(f.prompts.length, 2);
+  assert.match(f.prompts[1], /- \(plan gate, changes\) fewer children please/);
+  assert.match(f.prompts[1], /## Previous proposal \(attempt 1\)\n\nGate decision: changes: fewer children please\n/);
   assert.match(f.prompts[1], /split in three\n\n1\. \*\*first\*\*/);
   assert.doesNotMatch(f.prompts[0], /Previous proposal/);
-  assert.equal(f.store.listGates({ run_id: b.runId, open: true }).length, 1);
+  assert.equal(f.store.getItem(f.item.id).status, 'blocked');
 });
+
+test('reject cancels the item and the run; nothing is dispatched afterwards', async (t) => {
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
+  const a = f.start(1);
+  await a.run();
+  f.decide(a.runId, 'reject', 'not worth it');
+  await a.run();
+  assert.equal(f.store.getRun(a.runId).status, 'cancelled');
+  assert.equal(f.store.getItem(f.item.id).status, 'cancelled');
+  assert.equal(f.store.listNodeRuns(a.runId).find((n) => n.node === 'plan_gate')!.status, 'failed');
+  assert.ok(f.store.getRetro(a.runId));
+  assert.equal(f.store.getChildren(f.item.id).length, 0);
+  assert.ok(!existsSync(a.wt.path));
+  const first = f.snapshot(a.runId);
+  await f.dispatch(() => true);
+  assert.deepEqual(f.snapshot(a.runId), first);
+  assert.equal(f.prompts.length, 1);
+});
+
+for (const decision of ['approve', 'changes', 'reject'] as const) {
+  test(`${decision}: a relaunch after the committed outcome repeats nothing`, async (t) => {
+    const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
+    const a = f.start(1);
+    await a.run();
+    f.decide(a.runId, decision, 'a note');
+    await a.run();
+    const first = f.snapshot(a.runId);
+    await a.run(); // as recovery would relaunch a run it found unfinished
+    assert.deepEqual(f.snapshot(a.runId), first);
+    assert.equal(f.prompts.length, 1);
+  });
+}
 
 test('a re-plan carries only the latest earlier proposal, with its decision', async (t) => {
   const proposals = [1, 2, 3].map((n) => plan([child({ title: `proposal ${n} child` })], `summary of attempt ${n}`));
   const f = setup(t, (n) => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${proposals[n - 1]}`]);
   const a = f.start(1);
   await a.run();
-  f.decide(a.runId, 'reject', 'first note');
+  f.decide(a.runId, 'changes', 'first note');
   await a.run();
-  f.store.transitionItem(f.item.id, 'ready', 'active');
+  f.store.transitionItem(f.item.id, 'queued', 'active');
   const b = f.start(2);
   await b.run();
-  f.decide(b.runId, 'reject', 'second note');
+  f.decide(b.runId, 'changes', 'second note');
   await b.run();
-  f.store.transitionItem(f.item.id, 'ready', 'active');
+  f.store.transitionItem(f.item.id, 'queued', 'active');
   await f.start(3).run();
-  assert.match(f.prompts[2], /## Previous proposal \(attempt 2\)\n\nGate decision: reject: second note\n/);
+  assert.match(f.prompts[2], /## Previous proposal \(attempt 2\)\n\nGate decision: changes: second note\n/);
   assert.equal(f.prompts[2].match(/## Previous proposal/g)!.length, 1);
   assert.match(f.prompts[2], /summary of attempt 2\n\n1\. \*\*proposal 2 child\*\*/);
   assert.doesNotMatch(f.prompts[2], /attempt 1\b[^\n]*\n\n1\. \*\*proposal 1|proposal 1 child|summary of attempt 1/);
@@ -282,16 +350,16 @@ test('a rejected cost gate cancels the item and removes the worktree and local b
   assert.deepEqual(f.forgeCalls, []);
 });
 
-for (const decision of ['approve', 'reject'] as const) {
+for (const decision of ['approve', 'changes', 'reject'] as const) {
   test(`${decision}: a cleanup that throws is logged and does not lose the decision`, async (t) => {
     const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${goodPlan}`]);
     const errors = t.mock.method(console, 'error', () => {});
     const a = f.start(1, { ...worktrees, removeWorktree: () => { throw new Error('permission denied'); } });
     await a.run();
-    f.decide(a.runId, decision);
+    f.decide(a.runId, decision, 'a note');
     await a.run();
     assert.equal(f.store.getRun(a.runId).status, decision === 'approve' ? 'completed' : 'cancelled');
-    assert.equal(f.store.getItem(f.item.id).status, 'ready');
+    assert.equal(f.store.getItem(f.item.id).status, { approve: 'ready', changes: 'queued', reject: 'cancelled' }[decision]);
     assert.equal(f.store.getChildren(f.item.id).length, decision === 'approve' ? 3 : 0);
     assert.ok(f.store.getRetro(a.runId));
     assert.ok(errors.mock.calls.some((c) => /plan cleanup failed: permission denied/.test(String(c.arguments[0]))));
