@@ -1,20 +1,25 @@
 #!/usr/bin/env node
 import { once } from 'node:events';
+import { realpathSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { loadConfig } from '../shared/config.ts';
-import { resolvePaths } from '../daemon/paths.ts';
+import { mainWorktreeRoot, resolvePaths } from '../daemon/paths.ts';
 import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type Gate, type GateView, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type RunDetail, type WorkItem } from '../shared/types.ts';
 import { takenAction } from '../shared/gate-actions.ts';
 import { ApiError, createClient, DaemonUnreachableError, eventPages, latestSeq, retryTransient, type Client, type Frame } from './client.ts';
 import { buildImportBatch } from './import.ts';
+import { applyInit, checkInit, failed, formatReport, InitRefused, planInit } from './init.ts';
 import { deriveStatus, statusSequence, type ReportedState, type StatusSnapshot } from './herdr-status.ts';
 
 const USAGE = `usage: factory <command> [--port n]
 
 commands:
   daemon [--port n]                       run the daemon in the foreground
+  init --check [--json] [--port n]        check this repository's prerequisites (writes nothing; exit 1 if any is missing)
+  init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) --state personal|shared [--port n] [--dry-run] [--force]
+                                          write .factory/config.json, .factory/.gitignore and, for a non-default port, .factory/config.local.json
   status [--json]                         counts, active items, open gates, waiting items
   show <id> [--json]                      item detail with runs and gates
   brief <id>                              markdown brief: item, children, runs, gates, latest plan proposal, last retro
@@ -34,7 +39,7 @@ commands:
   watch [id...] [--activity] [--json] [--report-status]  follow events live (of the items and their descendants, or all); Ctrl-C exits 0; --report-status shows the scope's status in herdr (on a terminal)
   wait <id> [--timeout sec]               block until the item (or a descendant) needs you or is finished
 
-exit codes: 0 ok (wait: item done), 1 API or import error, 2 daemon unreachable, 64 usage;
+exit codes: 0 ok (wait: item done), 1 API or import error, or the daemon on the port serves another repository, 2 daemon unreachable, 64 usage;
   wait only: 3 a gate is open, 4 timeout, 5 item cancelled
 
 If \`factory\` is not on PATH: node <factory-checkout>/factory/src/cli/main.ts <command>
@@ -48,6 +53,10 @@ const err = (s: string) => void process.stderr.write(s + '\n');
 type Opts = NonNullable<ParseArgsConfig['options']>;
 const COMMANDS: Record<string, Opts> = {
   daemon: {},
+  init: {
+    check: { type: 'boolean' }, json: { type: 'boolean' }, 'test-cmd': { type: 'string' }, 'architecture-doc': { type: 'string' },
+    'no-architecture-doc': { type: 'boolean' }, state: { type: 'string' }, 'dry-run': { type: 'boolean' }, force: { type: 'boolean' },
+  },
   status: { json: { type: 'boolean' } },
   show: { json: { type: 'boolean' } },
   brief: {},
@@ -91,7 +100,23 @@ export async function main(argv: string[]): Promise<number> {
     const port = v.port !== undefined ? int(v.port as string, '--port') : undefined;
     if (port !== undefined && port > 65535) throw new UsageError('--port must be at most 65535'); // fetch rejects such a URL before connecting
     if (cmd === 'daemon') return await daemon(port);
-    const api = createClient(port ?? loadConfig(resolvePaths().configFile).port);
+    if (cmd === 'init') return await init(v, port, pos);
+    let api: Client;
+    if (port !== undefined) api = createClient(port);
+    else {
+      // The port comes from this repo's config, which may be the default another repo's daemon holds: check whose daemon answers.
+      const root = mainWorktreeRoot();
+      const paths = resolvePaths(root);
+      const configured = loadConfig(paths.configFile, paths.localConfig).port;
+      api = createClient(configured);
+      if (!(cmd === 'import' && v['dry-run'])) {
+        const theirs: unknown = (await api.get('/api/health')).root;
+        if (typeof theirs === 'string' && !sameDir(theirs, root)) {
+          err(`factory: the daemon on port ${configured} serves ${theirs}, not ${root}. Give this repository its own port (factory init --check shows a free one; set "port" in .factory/config.local.json), start its daemon, or pass --port to talk to another daemon on purpose.`);
+          return 1;
+        }
+      }
+    }
     const one = (what: string) => {
       if (pos.length !== 1) throw new UsageError(`${cmd} takes exactly one ${what}`);
       return pos[0];
@@ -650,6 +675,46 @@ function printTree(items: BatchItem[]): void {
     const deps = it.depends_on_refs?.length ? ` ← deps: ${it.depends_on_refs.join(', ')}` : '';
     out(`${'  '.repeat(d)}${it.type ?? 'task'} ${it.title} [${it.status ?? 'draft'}] (${it.source_ref ?? it.ref})${deps}`);
   }
+}
+
+/** Same directory on disk (symlinks resolved); a path that does not exist here is not this repo. */
+function sameDir(a: string, b: string): boolean {
+  try { return realpathSync(a) === realpathSync(b); } catch { return false; }
+}
+
+async function init(v: Record<string, string | boolean | undefined>, port: number | undefined, pos: string[]): Promise<number> {
+  if (pos.length) throw new UsageError('init takes no positional arguments');
+  const writes = ['test-cmd', 'architecture-doc', 'no-architecture-doc', 'state', 'dry-run', 'force'].filter((k) => v[k] !== undefined);
+  if (v.check) {
+    if (writes.length) throw new UsageError(`init --check takes no --${writes.join(', --')}`);
+    const report = await checkInit(process.cwd(), process.env, port);
+    out(v.json ? JSON.stringify(report) : formatReport(report));
+    return failed(report) ? 1 : 0;
+  }
+  if (v.json) throw new UsageError('--json goes with init --check');
+  if (typeof v['test-cmd'] !== 'string' || !v['test-cmd'].trim()) throw new UsageError('init requires --test-cmd C (or --check)');
+  if ((v['architecture-doc'] === undefined) === (v['no-architecture-doc'] !== true)) throw new UsageError('init takes exactly one of --architecture-doc PATH or --no-architecture-doc');
+  if (v['architecture-doc'] === '') throw new UsageError('--architecture-doc must not be empty');
+  if (v.state !== 'personal' && v.state !== 'shared') throw new UsageError('init requires --state personal|shared');
+  if (port === 0) throw new UsageError('--port must be at least 1');
+  const root = mainWorktreeRoot();
+  let changes;
+  try {
+    changes = planInit(root, { testCmd: v['test-cmd'], architectureDoc: (v['architecture-doc'] as string | undefined) ?? null, state: v.state, port, force: v.force === true });
+  } catch (e) {
+    if (e instanceof InitRefused) { err(`factory: ${e.message}`); return 1; }
+    throw e;
+  }
+  const rel = (p: string) => p.slice(root.length + 1);
+  if (v['dry-run']) {
+    for (const c of changes) out(`would ${c.created ? 'create' : 'change'} ${rel(c.path)}:\n${c.content}`);
+    if (!changes.length) out('nothing to change');
+    return 0;
+  }
+  applyInit(changes);
+  for (const c of changes) out(`${c.created ? 'created' : 'changed'} ${rel(c.path)}`);
+  if (!changes.length) out('nothing to change');
+  return 0;
 }
 
 function daemon(port: number | undefined): Promise<number> {

@@ -46,10 +46,11 @@ async function sse(url: string, n: number, headers: Record<string, string> = {},
 }
 
 test('health, items CRUD, PATCH CAS, validation, unknown route', async (t) => {
-  const { call } = await setup(t);
+  const { call, dir } = await setup(t);
   const h = await call('GET', '/api/health');
   assert.equal(h.json.ok, true);
   assert.equal(h.json.pid, process.pid);
+  assert.equal(h.json.root, dir);
   assert.equal(h.json.maxParallel, 3);
   assert.ok(h.json.schemaVersion >= 1);
 
