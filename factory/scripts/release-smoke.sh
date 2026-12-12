@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Release smoke test (D-172): packs two versions, serves them as GitHub releases on localhost, installs the
-# older one with the skill's install-factory.sh into a temp HOME (no checkout on the path), checks
-# `factory --version`, `factory import --dry-run`, and that `factory daemon` in a scratch repo serves
-# /api/health and the UI index, then `factory upgrade` to the newer one. Needs factory/ui/dist.
+# older one with the skill's install-factory.sh into a temp HOME (no checkout on the path; XDG paths with
+# shell metacharacters), checks `factory --version`, `factory import --dry-run`, and that `factory daemon` in a
+# scratch repo serves /api/health and the UI index, then `factory upgrade` to the newer one, a no-op upgrade
+# that must keep the running daemon's version, a repair, and a pinned downgrade. Needs factory/ui/dist.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -39,11 +40,13 @@ export HOME=$work/home FACTORY_RELEASES_API=$base/releases PATH="$work/home/.loc
 unset XDG_DATA_HOME XDG_BIN_HOME XDG_CONFIG_HOME GIT_CONFIG_GLOBAL FACTORY_DATA_DIR FACTORY_BIN_DIR
 mkdir -p "$HOME"
 # A custom prefix given only for the install: `factory upgrade` must keep using it (the shim carries it).
-data=$HOME/xdg-data/msnow-factory bin=$HOME/xdg-bin
+# Spaces, `$` and a quote in it check that the shim never expands its paths.
+xdg="$HOME/x \$d'q" bin="$HOME/b \$b'q"
+data=$xdg/msnow-factory
 export PATH="$bin:$PATH"
 
 releases 0.0.1
-XDG_DATA_HOME=$HOME/xdg-data XDG_BIN_HOME=$bin bash "$repo/skills/software-factory/scripts/install-factory.sh"
+XDG_DATA_HOME=$xdg XDG_BIN_HOME=$bin bash "$repo/skills/software-factory/scripts/install-factory.sh"
 [[ $(command -v factory) == "$bin/factory" ]] || fail "factory on PATH is $(command -v factory)"
 [[ $(factory --version) == 0.0.1 ]] || fail "factory --version printed $(factory --version), want 0.0.1"
 # Loaded only when an omp session starts, which this test never does: check it is where omp.ts resolves it.
@@ -79,6 +82,14 @@ factory upgrade
 [[ $(factory --version) == 0.0.2 ]] || fail "after upgrade factory --version printed $(factory --version), want 0.0.2"
 [[ $(readlink "$data/current") == 0.0.2 && -d $data/0.0.1 ]] || fail "current is $(readlink "$data/current"), or 0.0.1 was not kept"
 [[ ! -e $data/0.0.0 && -d $data/backup ]] || fail "pruning: 0.0.0 should be gone, backup kept: $(ls "$data")"
+factory upgrade # the same version again: must not prune 0.0.1, which the running daemon still serves from
+[[ -d $data/0.0.1 ]] || fail "a no-op upgrade pruned 0.0.1: $(ls "$data")"
+curl -fsS "$url/" | cmp -s - "$data/0.0.1/factory/ui/dist/index.html" || fail "the 0.0.1 daemon lost its UI after a no-op upgrade"
+# Repair: the bootstrap restores a damaged install of the same version from the verified payload.
+rm "$data/0.0.2/factory/src/cli/main.ts" "$data/0.0.2/factory/ui/dist/index.html"
+XDG_DATA_HOME=$xdg XDG_BIN_HOME=$bin bash "$repo/skills/software-factory/scripts/install-factory.sh" --version 0.0.2
+[[ $(factory --version) == 0.0.2 && -f $data/0.0.2/factory/ui/dist/index.html && -d $data/0.0.1 ]] \
+  || fail "repair of 0.0.2 left $(factory --version), $(ls "$data/0.0.2/factory/ui/dist")"
 factory upgrade --version 0.0.1
 [[ $(factory --version) == 0.0.1 ]] || fail "upgrade --version 0.0.1 left $(factory --version)"
 [[ ! -e $HOME/.local ]] || fail "upgrade wrote to the default prefix $HOME/.local"

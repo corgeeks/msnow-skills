@@ -70,27 +70,35 @@ node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.ex
   || die "Node >= 24.15 is required, found $(node -v)"
 
 dest=$DATA/$version
-if [[ ! -d $dest ]]; then
-  mkdir -p "$DATA"
-  stage=$(mktemp -d "$DATA/.install-XXXXXX"); trap 'rm -rf "$stage"' EXIT
-  (cd "$stage" && curl -fsSLO "$from/$PAYLOAD" && curl -fsSLO "$from/SHA256SUMS") || die "cannot download factory-v$version"
-  (cd "$stage" && check "$PAYLOAD")
-  mkdir "$stage/root"
-  tar -xzf "$stage/$PAYLOAD" -C "$stage/root"
-  mv "$stage/root" "$dest"
-fi
+mkdir -p "$DATA"
+stage=$(mktemp -d "$DATA/.install-XXXXXX"); trap 'rm -rf "$stage"' EXIT
+(cd "$stage" && curl -fsSLO "$from/$PAYLOAD" && curl -fsSLO "$from/SHA256SUMS") || die "cannot download factory-v$version"
+(cd "$stage" && check "$PAYLOAD")
+mkdir "$stage/root"
+tar -xzf "$stage/$PAYLOAD" -C "$stage/root"
+# Always from the verified payload, also when <version>/ exists: that repairs a damaged or partial install.
+# The old copy goes into the stage and is deleted with it; a running process with an open file keeps its inode.
+if [[ -e $dest ]]; then mv "$dest" "$stage/old"; fi
+mv "$stage/root" "$dest"
 
 prev=$(readlink "$DATA/current" 2>/dev/null || true)
 ln -sfn "$version" "$DATA/current"
-for d in "$DATA"/*; do
-  n=${d##*/}
-  # Only version directories this script made; anything else in <data> is the user's.
-  [[ ! -L $d && -d $d && $n =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $n != "$version" && $n != "$prev" ]] && rm -rf "$d"
-done
+# Keep the selected and the previous version; a same-version run (a no-op upgrade or a repair) prunes nothing,
+# so the version an unrestarted daemon may still run from survives it.
+if [[ $prev != "$version" ]]; then
+  for d in "$DATA"/*; do
+    n=${d##*/}
+    # Only version directories this script made; anything else in <data> is the user's.
+    if [[ ! -L $d && -d $d && $n =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && $n != "$version" && $n != "$prev" ]]; then rm -rf "$d"; fi
+  done
+fi
 
 mkdir -p "$BIN"
 # Node resolves the symlinked main module, so a running daemon keeps its version directory until restarted.
-printf '#!/bin/sh\nexport FACTORY_DATA_DIR="%s" FACTORY_BIN_DIR="%s"\nexec node "%s/current/factory/src/cli/main.ts" "$@"\n' "$DATA" "$BIN" "$DATA" >"$BIN/factory.tmp"
+# Paths go into the shim as single-quoted literals, so `$`, quotes or spaces in them are never expanded.
+lit() { local s=${1//"'"/"'\\''"}; printf "'%s'" "$s"; }
+printf '#!/bin/sh\nexport FACTORY_DATA_DIR=%s FACTORY_BIN_DIR=%s\nexec node %s/current/factory/src/cli/main.ts "$@"\n' \
+  "$(lit "$DATA")" "$(lit "$BIN")" "$(lit "$DATA")" >"$BIN/factory.tmp"
 chmod +x "$BIN/factory.tmp"
 mv -f "$BIN/factory.tmp" "$BIN/factory"
 

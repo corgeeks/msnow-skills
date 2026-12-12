@@ -338,7 +338,7 @@ The daemon does not restart itself after an update (D-35). With a release instal
 factory upgrade                    # newest published release; --version X.Y.Z installs that one (also a rollback)
 ```
 
-`factory upgrade` downloads the new release's own installer and runs it: it unpacks the new version next to the old one and moves `current` and the shim to it, keeping the previous version. A running daemon keeps its old files until you restart it. In a msnow-skills checkout, update with `git pull`, `npm ci --prefix factory` and `npm run build:ui --prefix factory` instead (`factory upgrade` refuses there).
+`factory upgrade` downloads the new release's own installer and runs it: it unpacks the new version next to the old one and moves `current` and the shim to it, keeping the previous version. A running daemon keeps its old files until you restart it. To repair a damaged install, run the skill's `install-factory.sh --version <the installed version>`: it unpacks that release again over the broken copy. In a msnow-skills checkout, update with `git pull`, `npm ci --prefix factory` and `npm run build:ui --prefix factory` instead (`factory upgrade` refuses there).
 
 Then stop the running daemon (Ctrl-C, or `systemctl --user restart factory`) and start it again in each target repository. Database migrations run when the daemon opens its DB and are forward-only: there is no downgrade, so after upgrading do not run an older version against the same DB, including with `factory upgrade --version`.
 
