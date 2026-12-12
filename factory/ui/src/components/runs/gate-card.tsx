@@ -8,8 +8,9 @@ import { TONE } from '@/components/status-badge';
 import { Markdown } from '@/components/markdown';
 import { decideGate, type Direction, type GateActionView, type GateView } from '@/lib/api';
 
-// Gates whose recommendation the daemon writes as Markdown: a plan, learn proposals, a decision's ADR draft, a design's README.
-const MARKDOWN: Record<string, string> = { plan: 'Plan', learn: 'Learn', decision: 'Decision', design: 'Design' };
+// Gates whose recommendation the daemon writes as Markdown: a plan, learn proposals, a decision's ADR draft, a design's README,
+// a merge gate's second opinion and builder's reply, a human step's item body. A failure gate's is raw output and stays plain text.
+const MARKDOWN: Record<string, string> = { plan: 'Plan', learn: 'Learn', decision: 'Decision', design: 'Design', merge: 'Merge', human: 'Human step' };
 
 const artifactUrl = (id: number) => `/api/artifacts/${id}`;
 
