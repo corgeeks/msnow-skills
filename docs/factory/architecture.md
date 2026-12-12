@@ -539,6 +539,8 @@ Decision-log entries are named after the work item that makes them: `D-<item id>
 - Decision: graphify and codebase-memory-mcp; language servers via omp.
 - Consequences: Wiring them in is sf11.
 
+_Superseded by D-167_
+
 ### D-17 TypeScript on Node with `better-sqlite3`
 - Context: TS/Bun, TS/Node, Python, or Go/Rust?
 - Decision: TypeScript on Node with a React UI, originally on `better-sqlite3`.
@@ -964,7 +966,7 @@ _Implements the API of D-119 (child of #141)._
 | sf8 Templates and planner | Template library (dependency-update, feature, research, decision, design); the planner composes and nests them; the skill writes items straight to the daemon. Done: the `plan` template and plan gate (section 5a). |
 | sf9 Nested loops and artifacts | Loops spawn child loops whose outputs (ADRs, docs, wireframes) are first-class and feed the parent. |
 | sf10 Learn gate | Retro proposes edits to committed knowledge behind an approval gate; the planner reads it. Done: the `learn` template, learn gate and personal/committed routing (section 5b, D-130a–c). Project suggestions for clusters of unassigned items (D-132). Cross-family challenge of proposals (D-131). Open: automatic learn runs. |
-| sf11 Code intelligence | graphify and codebase-memory-mcp in planner context and reviewer impact analysis. |
+| sf11 Code intelligence | graphify and codebase-memory-mcp in planner context and reviewer impact analysis. Deferred by D-167: neither is wired in. |
 | sf12 Configurable gates | Per-node gate configuration with the D-07 defaults. |
 
 ### D-90 Projects in the UI: scoped tree, Project filter, `KEY-n` labels
@@ -1027,6 +1029,11 @@ _Implements the API of D-119 (child of #141)._
 - Context: the Work Items tree mixed open and closed work in id order; the owner wanted open work first, a sense of progress per top-level item, and closed items out of the way. #164 chose the design (option 1, `docs/factory/artifacts/164-design-work-items-page-as-collapsible-se/`).
 - Decision: `/` and `/projects/$key` render sections built by `itemSections` (`lib/item-sections.ts`) over `treeRows`, unchanged. A section is a depth-0 row of `treeRows` (the D-90 root rule; with Show parents off, a match whose ancestors are unshown). Buckets: active = `active`, `blocked`; next = `queued`, `ready`; backlog = `draft`; closed = `done`, `cancelled`. Every row, at every depth, ranks by its own bucket, or, for a context row that does not match the filters, by the best bucket among the matching rows under it at any depth (a matching middle row does not hide a better-ranked descendant); a depth-0 row with no matching row under it (a parent cycle `treeRows` puts at the root) is not a section; then `priority` DESC; then the `sort`/`dir` comparator (id asc by default), so the sort control reads `Then sort by`. Progress = done leaves over leaves of the item's whole subtree in the scoped list (a leaf has no children in the scope; cancelled leaves left out; a childless item is its own leaf), whatever the filters or the done switch hide; sections draw it as a bar plus `n/m done`, nested parents as plain `n/m`. Closed items are hidden unless `?done=true` (absent when off) or the Status filter selects `done` or `cancelled`; then the Show done switch is drawn on and disabled. A closed item that matches the other filters but is hidden by the switch counts in the `n done items hidden` footer of its nearest shown ancestor's section. Active sections start expanded, next and backlog collapsed, and every section expands while `type`, `status`, `project` or `q` is set; a chevron toggle is kept in memory per root id and wins over the default.
 - Consequences: Collapse state is lost on reload and is not in the URL. An explicit sort never overrides the buckets. Rows drop the Opened date (it is on the item page); closed rows show their closed date. A closed ancestor of an open item stays as a muted `(context)` row while done is hidden.
+
+### D-167 No optional code-intelligence tools for factory sessions, for now
+- Context: D-16 named graphify and codebase-memory-mcp and left wiring to sf11. #167 compared them for this repository (123 TS files plus this document). graphify was run here (rebuild 1.4 s, two probes against `lsp references`); codebase-memory-mcp is not installed and was assessed from its upstream README only.
+- Decision: Neither. Planner, builder and reviewer sessions use omp's language servers, `grep`, `read` and this document. Supersedes D-16. Full ADR with the options and evidence: [`docs/factory/artifacts/167-decide-whether-this-repository-s-agents/README.md`](artifacts/167-decide-whether-this-repository-s-agents/README.md).
+- Consequences: No `.mcp.json`, profile or prompt change, and no `.gitignore` entry for `graphify-out/` or `.codebase-memory/`. sf11 is deferred. The policy's `default:` branch still does not check MCP tool writes (`shadcn` already passes through it); plan and review containment reverts worktree writes only. The question reopens when a measured need appears, or if the factory targets a much larger repository; a new ADR must then settle ignore entries and MCP write policy first.
 
 ### D-170 `factory move` changes one item's project; children do not follow
 - Context: `PATCH /api/items/:id` already took `project_key` (null clears; unknown project 404), but no CLI command sent it. Children inherit a parent's project only at creation (D-63), so a move needed a stated effect on them.
