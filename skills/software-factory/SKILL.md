@@ -1,6 +1,6 @@
 ---
 name: software-factory
-description: Drive the local software factory (the `factory` CLI and daemon) on the human's behalf — file work items, queue them, follow them, and put gate decisions in front of the human. USE WHEN the user mentions the factory, work items, gates, or wants something built or planned through it.
+description: Set up a repository for the local software factory (the `factory` CLI and daemon), then drive it on the human's behalf — file work items, queue them, follow them, and put gate decisions in front of the human. USE WHEN the user says they want to use, set up, install, start or add the factory in a repo or project, mentions the factory, work items or gates, or wants something built or planned through it.
 ---
 
 You drive the software factory for the human: you write work items, start them, follow them and bring gates to the human. You never decide a gate yourself.
@@ -9,14 +9,18 @@ You drive the software factory for the human: you write work items, start them, 
 
 A local daemon that takes a work item through **Intake → Plan → Split → Build → Verify → Merge → Learn**: a planner splits big goals into child items, an executor model builds each leaf in its own git worktree, tests run, a model from another family gives one review opinion, a PR is opened, and a **gate** asks the human to merge. Items are a tree; state lives in `.factory/` of the target repository. Design and decisions: [docs/factory/architecture.md](https://github.com/corgeeks/msnow-skills/blob/main/docs/factory/architecture.md) (also in the factory checkout).
 
+## Setting up a repository
+
+"I want to use the factory in this repo" (or close: set up, install, add, start the factory here) means: follow [workflows/Setup.md](workflows/Setup.md). It finds or installs the program, checks the prerequisites, asks the person's choices, shows a dry run, and on an explicit yes writes the config, pushes it to `origin/main` and starts the daemon. It stops there: it adds and starts no work items.
+
 ## Reaching it
 
 Run commands from the target repository root (the CLI reads `.factory/config.json` there).
 
-- `factory <command>` if on PATH, else `node <factory-checkout>/factory/src/cli/main.ts <command>`.
-- `factory status` exit **2** = daemon unreachable. Start `factory daemon` (one per repo; port is `port` in `.factory/config.json`, default 7317, `--port n` overrides) as a **long-lived background service** using your harness's service facility, a systemd `--user` unit, or a tmux/herdr tab. Never run it in the foreground of your own shell: it never exits and blocks you. Re-run `factory status` to confirm.
-- If `port` is set in `config.local.json`, client commands do not see it: pass `--port n` to each.
-- The client finds the daemon by **localhost port only**, not by repository. Two repos on the same port means `status` in one can answer from the other's daemon. Give each concurrently used repo its own `port`, and before changing anything check the daemon's startup line (`factory daemon listening on … (root <path>)`, in its service log or tab) names this repo.
+- `factory <command>`: the installed program, a launcher at `~/.local/bin/factory` that `scripts/install-factory.sh` (next to this file) writes. It needs a published release, Node ≥ 24.15, `curl` and `tar`. This skill needs **factory ≥ 0.0.1** (`factory --version`; `dev` is a msnow-skills checkout, which is also fine). Missing or older: Setup.md step 1 installs it, after telling the person what and where. Update an installed program with `factory upgrade` (then restart each repository's daemon; migrations only go forward); `npx skills update` updates this skill, not the program. In a checkout without the launcher: `node <checkout>/factory/src/cli/main.ts <command>`.
+- `factory status` exit **2** = daemon unreachable. Start `factory daemon` (one per repo; port is `port` in `.factory/config.json`, default 7317, `--port n` overrides) as a **long-lived background service** using your harness's service facility, a systemd `--user` unit (`WorkingDirectory=<repo>`, `ExecStart=%h/.local/bin/factory daemon`, `node` on its `PATH`), or a tmux/herdr tab. Never run it in the foreground of your own shell: it never exits and blocks you. Re-run `factory status` to confirm.
+- If `port` is set in `config.local.json`, client commands read it too (and `factory init --port n` writes it there); `--port n` still overrides.
+- The client finds the daemon by **localhost port**, and without `--port` refuses (exit 1) when the daemon there serves another repository. Give each concurrently used repo its own `port` (`factory init --check` shows the first free one); an explicit `--port n` skips that check on purpose, so before using one check the daemon's startup line (`factory daemon listening on … (root <path>)`, in its service log or tab) names this repo.
 - Exit codes everywhere: 0 ok, 1 API error, 2 daemon unreachable, 64 usage. `wait` adds 3, 4, 5 (below).
 
 ## Commands
@@ -84,7 +88,7 @@ For a goal that is too large for one item: `add --template plan --ready`, `start
 
 - **Background wait (default)**: start `factory wait <id>` as a background job in your harness and act on its exit code when it finishes: **0** an item in scope is done; **3** a gate is open (the gate id, question, recommendation and PR are printed: go to Gates); **4** `--timeout` reached (nothing wrong; wait again); **5** an item in scope is cancelled; 1 API error; 2 daemon down. `wait` on a parent reports the **first finished item in its tree** (the printed `#<id> done|cancelled` line says which), not the whole tree, and re-running it can report the same child at once. Read that id, then use `factory show <parent>` for what remains and wait on an unfinished leaf, or `watch <parent>` for the tree. Don't poll `status` in a loop.
 - **Live feed**: `factory watch <id>` streams events (`--activity` adds what the model is doing, `--json` JSON output). It runs until Ctrl-C, so run it only as a background job or in a tab, never in your own foreground shell.
-- **herdr**: open `factory watch --report-status` in its own tab so herdr's agent list shows the scope's status (`working`, `done`, `blocked` for an open gate, `error` when main is red): `herdr-app do tab.new --name factory --argv '["factory","watch","--report-status"]'`. Add an id to follow one tree. Use `node <factory-checkout>/factory/src/cli/main.ts watch --report-status` if `factory` is not on PATH.
+- **herdr**: open `factory watch --report-status` in its own tab so herdr's agent list shows the scope's status (`working`, `done`, `blocked` for an open gate, `error` when main is red): `herdr-app do tab.new --name factory --argv '["factory","watch","--report-status"]'`. Add an id to follow one tree.
 - **Any other terminal harness** (aoe, tmux): run plain `factory watch [id]` in a pane.
 
 ## Gates
