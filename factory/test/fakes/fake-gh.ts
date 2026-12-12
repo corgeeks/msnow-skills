@@ -51,8 +51,9 @@ switch (sub) {
     break;
   }
   case 'view': {
-    const { pos } = parse(['json']);
+    const { flags, pos } = parse(['json']);
     const p = pr(pos[0]);
+    if (flags.json === 'title') { process.stdout.write(JSON.stringify({ title: p.title }) + '\n'); break; }
     let mergeable = 'MERGEABLE';
     if ((p.unknownViews ?? 0) > 0) { p.unknownViews!--; mergeable = 'UNKNOWN'; save(); }
     const headRefOid = p.state === 'MERGED' ? p.headSha! : remoteSha(p.branch) || p.headSha || '';
@@ -60,7 +61,7 @@ switch (sub) {
     break;
   }
   case 'merge': {
-    const { flags, pos } = parse(['match-head-commit'], ['squash']);
+    const { flags, pos } = parse(['match-head-commit', 'subject'], ['squash']);
     if (!flags.squash) die(2, 'fake-gh: only --squash is supported');
     const p = pr(pos[0]);
     if (p.state !== 'OPEN') die(1, `fake-gh: pull request ${p.number} is ${p.state}`);
@@ -72,7 +73,7 @@ switch (sub) {
       const w = join(dir, 'w');
       git(w, ['checkout', 'main']);
       git(w, ['merge', '--squash', `origin/${p.branch}`]);
-      git(w, [...DAEMON_COMMIT_FLAGS, 'commit', '-m', `${p.title} (#${p.number})`]);
+      git(w, [...DAEMON_COMMIT_FLAGS, 'commit', '-m', flags.subject ?? 'branch commit subject']); // without --subject GitHub may use the branch's own subject
       git(w, ['push', 'origin', 'main']);
     } catch (e) {
       die(1, `fake-gh: merge failed: ${(e as Error).message}`);

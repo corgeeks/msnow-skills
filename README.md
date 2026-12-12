@@ -340,7 +340,7 @@ factory start --all       # queue every ready leaf
 - `watch [id...] [--activity] [--json]` — follow the event stream live for the given items and their descendants, or for everything. Ctrl-C exits 0.
 - `wait <id> [--timeout sec]` — block until the item or a descendant needs you or is finished. Exit codes: 0 done, 3 a gate is open (prints it), 4 timeout, 5 cancelled; 1 API or import error, 2 daemon unreachable, 64 usage.
 
-Factory-made commits are unsigned (`commit.gpgsign=false`), because an interactive signer can't run unattended.
+Factory-made commits are unsigned (`commit.gpgsign=false`) and skip the repository's Git hooks (`core.hooksPath=/dev/null`), because an interactive signer or a failing hook can't be answered unattended.
 
 **Follow the factory in herdr.** Run `factory watch --report-status` in its own herdr tab. It reports the scope's status (`idle`, `working`, `done`, `blocked` when a gate is open, `error` when main is red) to herdr's agent list, once per change. Open it with `herdr-app do tab.new --name factory --argv '["factory","watch","--report-status"]'`, or `node <factory-checkout>/factory/src/cli/main.ts watch --report-status` when `factory` is not on PATH. Add an item id to follow one item's tree. Plain `factory watch` works the same in aoe or tmux; without a terminal, `--report-status` writes nothing.
 
@@ -362,7 +362,15 @@ The factory needs none. If the repository already has CI, its check results are 
 
 ### 7. Release management
 
-release-please cuts releases (D-171, D-172); nobody tags by hand. It keeps a release PR open that bumps `factory/package.json` and `factory/CHANGELOG.md` from the Conventional Commit subjects on `main` that touch `factory/`: `fix(factory): …` is PATCH, `feat(factory): …` MINOR, `feat(factory)!: …` or a `BREAKING CHANGE:` footer MAJOR (a removed or renamed config key, or a DB migration older versions cannot read). Other subjects are not released; a `Release-As: X.Y.Z` footer forces a version. When you squash-merge a factory PR, type such a subject in the commit title field of the merge dialog: with the repository's current `squash_merge_commit_title` setting, a single-commit PR otherwise lands under its commit's subject, not the PR title (D-171).
+release-please cuts releases (D-171, D-172); nobody tags by hand. It keeps a release PR open that bumps `factory/package.json` and `factory/CHANGELOG.md` from the Conventional Commit subjects on `main` that touch `factory/`: `fix(factory): …` is PATCH, `feat(factory): …` MINOR, `feat(factory)!: …` or a `BREAKING CHANGE:` footer MAJOR (a removed or renamed config key, or a DB migration older versions cannot read). Other subjects are not released; a `Release-As: X.Y.Z` footer forces a version.
+
+**Commit subjects.** Every commit subject and every pull request title in this repository is a Conventional Commit header, `type(scope): description`. The types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore` and `revert` (`factory` is the daemon's own). Three things hold the rule:
+
+- **Locally:** a commit-msg hook run by [prek](https://prek.j178.dev). Once per clone: `prek install --allow-missing-config` (the flag lets you commit on an older branch that has no `prek.toml`).
+- **On GitHub:** the `Commit subject` workflow checks each pull request title, and again when the title is edited.
+- **In the factory:** give an item a conventional title (`factory add --title "feat(factory): move an item"`). Its PR is titled `feat(factory): #170 move an item`, and the daemon merges under that title (D-171a). An item titled without a type lands under a subject release-please ignores; fix the PR title on GitHub before you approve the merge gate.
+
+When you merge by hand, check the commit title field of the merge dialog: with the repository's current `squash_merge_commit_title` setting, a single-commit PR lands under its commit's subject, not the PR title (D-171).
 
 Merging the release PR creates the tag `factory-vX.Y.Z` and a draft release. The `Release` workflow then runs the checks and `factory/scripts/release-smoke.sh`, uploads `msnow-factory.tar.gz`, `install-factory.sh` and `SHA256SUMS`, downloads them again to verify, and publishes the release; installers see only published releases. If that run fails, the release stays a draft: fix the cause and run the `Release` workflow by hand ("Run workflow") with the tag. A published release is never changed; fix it with a new patch release.
 

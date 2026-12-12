@@ -87,8 +87,10 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
     },
     commentPr: async (n: number, body: string) => { withBody(body, (f) => gh(['pr', 'comment', String(n), '--body-file', f])); },
     prState,
+    /** Squash-merges under `<PR title> (#n)`, read from the PR at merge time (a title edited on GitHub counts), so the subject on `main` does not depend on the repository's squash setting or on the branch's commits (D-171). */
     mergePr: (n: number, headSha: string) => run(async () => {
-      gh(['pr', 'merge', String(n), '--squash', '--match-head-commit', headSha]);
+      const title = String(JSON.parse(gh(['pr', 'view', String(n), '--json', 'title'])).title ?? '').trim();
+      gh(['pr', 'merge', String(n), '--squash', '--match-head-commit', headSha, ...(title ? ['--subject', `${title} (#${n})`] : [])]);
       const deadline = Date.now() + 30_000;
       while ((await prState(n)).state !== 'MERGED') {
         if (Date.now() >= deadline) throw new Error(`PR #${n} not merged within 30s`);

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ingest, MAX_FILE, MAX_FILES, slug, artifactDir, findArtifactDir, listArtifactFiles, siblingOutputs, RESEARCH, DECISION, DESIGN } from './artifacts.ts';
+import { prTitle, ingest, MAX_FILE, MAX_FILES, slug, artifactDir, findArtifactDir, listArtifactFiles, siblingOutputs, RESEARCH, DECISION, DESIGN } from './artifacts.ts';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
 import { createStore } from './store.ts';
@@ -384,4 +384,13 @@ test('siblingOutputs: done siblings only, with PR and files; not self, other par
   assert.equal(siblingOutputs(store, root, p), '');
   assert.equal(siblingOutputs(store, root, mk('Lone', mk('Parent', q.id, 'ready').id, 'ready')), '');
   void pending;
+});
+
+test('prTitle: a Conventional Commit item title keeps its prefix, with the item id after it; any other title is `#id title`', () => {
+  assert.equal(prTitle(170, 'feat(factory): move an item'), 'feat(factory): #170 move an item');
+  assert.equal(prTitle(170, 'fix(factory)!: drop the key'), 'fix(factory)!: #170 drop the key');
+  assert.equal(prTitle(170, 'docs: release steps'), 'docs: #170 release steps');
+  assert.equal(prTitle(170, 'Move an existing item'), '#170 Move an existing item');
+  assert.equal(prTitle(170, 'Design: Work Items page'), '#170 Design: Work Items page'); // a capitalised word is not a type
+  assert.equal(prTitle(170, 'factory init: check prerequisites'), '#170 factory init: check prerequisites'); // a space before the colon is not a type
 });

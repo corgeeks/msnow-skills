@@ -74,6 +74,7 @@ test('branch flow: push, open, comment, view, merge, sync', async () => {
   await s.forge.mergePr(1, sha);
   assert.equal((await s.forge.prState(1)).state, 'MERGED');
   await s.forge.syncMain();
+  assert.equal(git(s.mainWorktree, ['log', '-1', '--format=%s']), 'Feature (#1)'); // the squash subject is the PR title, whatever the branch's commits say
   assert.equal(readFileSync(join(s.mainWorktree, 'feature.txt'), 'utf8'), 'hello\n');
 });
 

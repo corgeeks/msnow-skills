@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { git, gitBlob, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
-import { artifactDir, fence, MAX_FILE, oneLine, siblingOutputs, type ArtifactProfile } from './artifacts.ts';
+import { artifactDir, fence, MAX_FILE, oneLine, prTitle, siblingOutputs, type ArtifactProfile } from './artifacts.ts';
 import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, render, templateBrief, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
 import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
@@ -508,7 +508,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         let n = r.pr_number;
         if (n === null) {
           const body = [i.body, ...(i.spec_path ? [`Spec: ${i.spec_path}`] : []), ...(collect ? [] : [`## Tests\n\n\`${cmd}\`: exit 0\n\n\`\`\`\n${tail}\n\`\`\``]), md].join('\n\n');
-          const pr = await forge.openPr({ branch: r.branch!, title: `#${i.id} ${i.title}`, body });
+          const pr = await forge.openPr({ branch: r.branch!, title: prTitle(i.id, i.title), body });
           n = pr.number;
           // Written before the stop check: losing the number would open a duplicate PR on re-run.
           store.updateRun(runId, { pr_number: pr.number, pr_url: pr.url, head_sha: head });
