@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { git, gitBlob, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
-import { artifactDir, MAX_FILE, oneLine, siblingOutputs, type ArtifactProfile } from './artifacts.ts';
+import { artifactDir, fence, MAX_FILE, oneLine, siblingOutputs, type ArtifactProfile } from './artifacts.ts';
 import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, render, templateBrief, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
 import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
@@ -547,7 +547,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         // An interrupted/failed review row has no verdict; the last completed one holds the findings.
         const latestReview = rows.findLast((n) => n.node === 'review' && n.status === 'completed');
         const findings = reviewFindings(rows.filter((n) => n === latestReview));
-        k.openCostGate(s, findings.length ? findings.join('\n') : `no review findings — inspect worktree ${w}`);
+        k.openCostGate(s, findings.length ? findings.map((f) => `- ${f}`).join('\n') : `no review findings — inspect worktree \`${w}\``);
         return;
       }
       case 'open_failure_gate': {
@@ -563,7 +563,9 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
           store.openGate({
             run_id: runId, node: s.node, kind: 'failure',
             question: `#${i.id} ${i.title}: ${s.node === 'review' ? 'review requested changes' : `${s.node} failed`} ${s.count} times (budget ${s.limit}).`,
-            ...k.attach(`${GATE_ACTIONS[s.node === 'review' ? 'review_budget' : 'build_budget'].stop!.label} — latest ${s.node} ${s.node === 'review' ? 'findings' : 'output'}:\n${why.join('\n') || '(none recorded)'}\n\ninspect worktree ${w}`),
+            // Markdown, as every gate's recommendation is: findings as a list, raw output fenced so nothing in it is read as formatting.
+            ...k.attach(`${GATE_ACTIONS[s.node === 'review' ? 'review_budget' : 'build_budget'].stop!.label} — latest ${s.node} ${s.node === 'review' ? 'findings' : 'output'}:\n\n${
+              s.node === 'review' ? why.map((f) => `- ${f}`).join('\n') || '(none recorded)' : fence(why.join('\n') || '(none recorded)')}\n\ninspect worktree \`${w}\``, { markdown: true }),
           });
           setRun('running', 'paused');
         });

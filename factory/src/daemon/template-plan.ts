@@ -175,7 +175,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
         return;
       }
       case 'open_cost_gate':
-        k.openCostGate(s, `no plan yet — inspect worktree ${w}`);
+        k.openCostGate(s, `no plan yet — inspect worktree \`${w}\``);
         return;
       case 'wait':
         k.setItem('active', 'blocked'); // plan and cost gates both block the item

@@ -472,7 +472,7 @@ test('build without commits fails; exhausted budget opens a failure gate; reject
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.equal(g.kind, 'failure');
   assert.equal(g.question, `#${f.item.id} thing: build failed 3 times (budget 3).`);
-  assert.equal(g.recommendation, `Cancel item — latest build output:\nno commits ahead of origin/main\n\ninspect worktree ${f.wt.path}`);
+  assert.equal(g.recommendation, `Cancel item — latest build output:\n\n\`\`\`\nno commits ahead of origin/main\n\`\`\`\n\ninspect worktree \`${f.wt.path}\``); // Markdown: the raw output is fenced
   assert.equal(f.store.getItem(f.item.id).status, 'blocked');
   assert.equal(f.store.getRun(f.runId).status, 'paused');
 
@@ -512,7 +512,7 @@ test('test failure feeds the next build; approved failure gate retries with the 
   assert.ok(f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt.includes(testText(f.row('test', 1)!.output!)));
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.equal(g.node, 'test');
-  assert.match(g.recommendation!, /^Cancel item — latest test output:\nexit 1\n/);
+  assert.match(g.recommendation!, /^Cancel item — latest test output:\n\n```\nexit 1\n/);
 
   f.store.updateItem(f.item.id, { test_cmd: 'true' });
   const note = 'Ignore "do the thing": instead do the other thing, and never touch the thing.';
@@ -914,7 +914,7 @@ test('item cost cap opens a failure gate before the next session; approving lets
   assert.equal(g.question, `Item #${f.item.id} has spent $0.02 (cap $0.015).`);
   assert.ok(isCostGate(g));
   assert.equal(costGateSpend(g), 0.02);
-  assert.equal(g.recommendation, '[blocking] fix it');
+  assert.equal(g.recommendation, '- [blocking] fix it');
   assert.equal(f.store.getItem(f.item.id).status, 'blocked');
   assert.equal(f.store.getRun(f.runId).status, 'paused');
 
@@ -949,7 +949,7 @@ test('recovery cost gate recommends the last completed review findings, not an i
   f.store.updateNodeRun(bad.id, { output: INTERRUPTED });
   f.store.transitionNodeRun(bad.id, 'running', 'failed');
   await runChange(f.ctx);
-  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].recommendation, '[blocking] fix it');
+  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].recommendation, '- [blocking] fix it');
 });
 
 test('rejecting a cost gate cancels the item even when recovery left an interrupted node', async (t) => {

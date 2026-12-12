@@ -93,6 +93,30 @@ function DocSection({ node, children, ...props }: ComponentProps<'section'> & { 
  * `inert` (learn gates): show an image as its source text and a mermaid fence as code, so opening the page loads nothing from a URL in the text.
  * `links` (gates with artifacts): file name → URL. An inline code span that is such a name, or a path ending in `/<name>`, links to it.
  */
+const INLINE = ['p', 'code', 'em', 'strong', 'del', 'a', 'br'];
+
+/**
+ * One line of daemon or human text (a gate's question, an action's consequence) inside other text: inline Markdown only, in a `span`.
+ * Block syntax is unwrapped to its text, an image stays out, and `plain` (inside a link) also unwraps links.
+ */
+export function InlineMarkdown({ text, plain = false }: { text: string; plain?: boolean }) {
+  return (
+    <span className="[&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:font-mono [&_code]:text-[0.9em] [&_a]:underline">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        allowedElements={plain ? INLINE.filter((e) => e !== 'a') : INLINE}
+        unwrapDisallowed
+        components={{
+          p: ({ node: _node, ...props }) => <span {...props} />,
+          a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
+        }}
+      >
+        {text}
+      </ReactMarkdown>
+    </span>
+  );
+}
+
 export function Markdown({ text, acceptance = false, inert = false, links }: { text: string; acceptance?: boolean; inert?: boolean; links?: Record<string, string> }) {
   const doc = (
     <ReactMarkdown

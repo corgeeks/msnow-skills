@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { InlineMarkdown } from '@/components/markdown';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { FlowGraph } from '@/components/flow/flow-graph';
 import { Inline, Stack, Surface } from '@/components/layout';
@@ -44,7 +45,7 @@ function Page() {
           <Surface key={d.run.id} data-run={d.run.id} title={<RunTitle d={d} />}>
             {d.gates.filter((g) => g.closed_at === null).map((g) => (
               <Link key={g.id} to="/runs/$id" params={{ id: String(d.run.id) }} hash={`gate-${g.id}`} className="block rounded-md border border-amber-500 px-3 py-2 text-sm underline">
-                Gate #{g.id} · {g.kind} ({g.node}): {g.question}
+                Gate #{g.id} · {g.kind} ({g.node}): <InlineMarkdown text={g.question} plain />
               </Link>
             ))}
           </Surface>

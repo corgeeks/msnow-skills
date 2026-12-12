@@ -471,7 +471,7 @@ export async function runLearn(ctx: ChangeContext): Promise<void> {
         return;
       }
       case 'open_cost_gate':
-        k.openCostGate(s, s.node === 'propose' ? `no proposals yet — inspect worktree ${w}` : `proposals are ready; the challenge has not run — inspect worktree ${w}`);
+        k.openCostGate(s, s.node === 'propose' ? `no proposals yet — inspect worktree \`${w}\`` : `proposals are ready; the challenge has not run — inspect worktree \`${w}\``);
         return;
       case 'wait':
         k.setItem('active', 'blocked');
