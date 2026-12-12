@@ -1,7 +1,8 @@
 import { execFileSync, spawn } from 'node:child_process';
 
-// Daemon identity for every factory-made commit; unsigned (global signers block unattended).
-export const DAEMON_COMMIT_FLAGS = ['-c', 'user.name=factory', '-c', 'user.email=factory@localhost', '-c', 'commit.gpgsign=false'];
+// Daemon identity for every factory-made commit; unsigned (global signers block unattended) and without the repository's Git hooks
+// (a commit-msg or pre-commit hook must not stop an unattended commit; the subject that reaches `main` is the PR title, see `prTitle`).
+export const DAEMON_COMMIT_FLAGS = ['-c', 'user.name=factory', '-c', 'user.email=factory@localhost', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null'];
 
 /** Appends `pairs` as GIT_CONFIG_COUNT entries after any already in `base`, so earlier config is kept and later entries win per key. Multi-valued keys keep their order. */
 function appendGitConfig(base: NodeJS.ProcessEnv, pairs: [string, string][]): Record<string, string> {

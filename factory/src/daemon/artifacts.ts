@@ -128,6 +128,15 @@ export function ingest(stagingDir: string, blobsDir: string, generated: Generate
 // D-120: what a finished item commits under `docs/factory/artifacts/<id>-<slug>/` reaches its later siblings by path.
 const ARTIFACTS = 'docs/factory/artifacts';
 
+/**
+ * The PR title of an item, which is also the squash subject on `main` (D-171). An item title that is a Conventional Commit header
+ * (`type(scope)!: description`) keeps its prefix, with the item id after it: `feat(factory): #170 move items`. Any other title is `#170 title`.
+ */
+export const prTitle = (id: number, title: string) => {
+  const m = /^([a-z]+(?:\([^()\s]+\))?!?): +(\S.*)$/s.exec(title);
+  return m ? `${m[1]}: #${id} ${m[2]}` : `#${id} ${title}`;
+};
+
 /** A title as one Markdown-escaped line: line breaks become spaces, and inline syntax (code spans, emphasis, links, HTML, heading markers) is backslash-escaped. */
 export const oneLine = (text: string) => text.replace(/\r\n?|\n/g, ' ').replace(/[\\`*_[\]<>|~&#]/g, '\\$&');
 /** A path as literal one-line text: plain names pass, anything else is JSON-quoted. */

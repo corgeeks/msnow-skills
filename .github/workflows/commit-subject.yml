@@ -1,0 +1,22 @@
+# The pull request title becomes the squash subject on `main`, and release-please reads those subjects to cut
+# factory releases, so the title must be a Conventional Commit header. Runs again when the title is edited.
+name: Commit subject
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-title:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+      - name: Pull request title is a Conventional Commit subject
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: node .github/scripts/check-commit-subject.mjs --pr-title

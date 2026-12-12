@@ -1,0 +1,9 @@
+# Git hooks for this repository, run by prek (https://prek.j178.dev). Once per clone: prek install
+# Subjects on `main` must be Conventional Commits: release-please reads them to cut factory releases (README.md, "Release management").
+default_install_hook_types = ["commit-msg"]
+
+[[repos]]
+repo = "local"
+hooks = [
+  { id = "conventional-commit-subject", name = "Conventional Commit subject", language = "system", entry = "node .github/scripts/check-commit-subject.mjs", stages = ["commit-msg"] },
+]
