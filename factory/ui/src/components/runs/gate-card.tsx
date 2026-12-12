@@ -5,11 +5,11 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Textarea } from '@/components/ui/textarea';
 import { formatBytes, formatTime } from '@/lib/format';
 import { TONE } from '@/components/status-badge';
-import { Markdown } from '@/components/markdown';
+import { InlineMarkdown, Markdown } from '@/components/markdown';
 import { decideGate, type Direction, type GateActionView, type GateView } from '@/lib/api';
 
-// Gates whose recommendation the daemon writes as Markdown: a plan, learn proposals, a decision's ADR draft, a design's README.
-const MARKDOWN: Record<string, string> = { plan: 'Plan', learn: 'Learn', decision: 'Decision', design: 'Design' };
+// Every gate's text is Markdown: the daemon writes it that way (raw output fenced), and questions and notes carry item titles and code spans.
+const KIND: Record<string, string> = { plan: 'Plan', learn: 'Learn', decision: 'Decision', design: 'Design', merge: 'Merge', human: 'Human step', failure: 'Failure' };
 
 const artifactUrl = (id: number) => `/api/artifacts/${id}`;
 
@@ -108,8 +108,8 @@ function DecisionForm({ gate }: { gate: GateView }) {
                 )}
                 <span className="text-muted-foreground text-xs">{a.direction}</span>
               </div>
-              {a.consequence && <p className="text-muted-foreground text-xs">{a.consequence}</p>}
-              {a.note && <p className="text-muted-foreground text-xs"><span className="font-medium">Note goes to:</span> {a.note}</p>}
+              {a.consequence && <p className="text-muted-foreground text-xs"><InlineMarkdown text={a.consequence} /></p>}
+              {a.note && <p className="text-muted-foreground text-xs"><span className="font-medium">Note goes to:</span> <InlineMarkdown text={a.note} /></p>}
             </li>
           );
         })}
@@ -139,28 +139,26 @@ export function GateCard({ gate, context }: { gate: GateView; context?: ReactNod
         {context && <div className="text-muted-foreground text-sm">{context}</div>}
       </CardHeader>
       <CardContent className="space-y-2 text-sm">
-        <p className="whitespace-pre-wrap break-words">{gate.question}</p>
+        <div className="break-words"><Markdown text={gate.question} inert /></div>
         {gate.pr_url && (
           <p className="break-all"><span className="font-medium">Pull request:</span>{' '}
             <a href={gate.pr_url} target="_blank" rel="noreferrer" className="underline">{gate.pr_number === null ? gate.pr_url : `PR #${gate.pr_number}`}</a>
           </p>
         )}
-        {gate.recommendation && (Object.hasOwn(MARKDOWN, gate.kind) ? (
+        {gate.recommendation && (
           <div className="space-y-1">
             <p className="font-medium">Recommendation:</p>
-            <div role="region" aria-label={`${MARKDOWN[gate.kind]} recommendation`} tabIndex={0} className="max-h-[60vh] overflow-y-auto rounded border p-3 prose-code:before:content-none prose-code:after:content-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">
+            <div role="region" aria-label={`${KIND[gate.kind] ?? gate.kind} recommendation`} tabIndex={0} className="max-h-[60vh] overflow-y-auto rounded border p-3 prose-code:before:content-none prose-code:after:content-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">
               <Markdown text={gate.recommendation} inert={gate.kind === 'learn'} links={Object.fromEntries((gate.artifacts ?? []).map((a) => [a.name, artifactUrl(a.id)]))} />
             </div>
           </div>
-        ) : (
-          <p className="whitespace-pre-wrap"><span className="font-medium">Recommendation:</span> {gate.recommendation}</p>
-        ))}
+        )}
         <Artifacts gate={gate} />
         <p className="text-muted-foreground">
           Opened {formatTime(gate.opened_at)}
           {gate.closed_at !== null && <> · closed {formatTime(gate.closed_at)}</>}
         </p>
-        {gate.closed_at !== null && gate.note && <p><span className="font-medium">Note:</span> {gate.note}</p>}
+        {gate.closed_at !== null && gate.note && <div><p className="font-medium">Note:</p><Markdown text={gate.note} inert /></div>}
         {gate.closed_at === null && <DecisionForm gate={gate} />}
       </CardContent>
     </Card>

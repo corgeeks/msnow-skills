@@ -1,15 +1,8 @@
 import type { Store } from './store.ts';
-import { oneLine } from './artifacts.ts';
+import { fence, oneLine } from './artifacts.ts';
 import { actionLabel } from './run-kit.ts';
 import { lastProposal } from './template-plan.ts';
 
-/** Free text (body, proposal, gate note, retro notes or finding) as a fenced block. The fence is longer than any backtick run in the text, so nothing inside can close it, and the text stays literal: reference definitions and escapes in it are not parsed. CRLF and bare CR are line breaks to Markdown, so they are normalized to LF; nothing else changes. One string per block keeps huge inputs off the argument list. */
-const fence = (text: string) => {
-  let longest = 0;
-  for (const run of text.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
-  const f = '`'.repeat(Math.max(3, longest + 1));
-  return `${f}\n${text.replace(/\r\n?/g, '\n')}\n${f}`;
-};
 
 
 /** Markdown snapshot of everything the store knows about an item, so a human can resume a planning session in a harness days later. */

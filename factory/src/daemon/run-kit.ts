@@ -291,7 +291,7 @@ export function runKit(ctx: ChangeContext) {
         setItem('active', 'blocked');
         store.openGate({
           run_id: runId, node: s.node, kind: 'failure',
-          question: `${costGatePrefix(i.id)}${spent(s.spent)} (cap $${spent(s.cap)}).`, ...attach(recommendation),
+          question: `${costGatePrefix(i.id)}${spent(s.spent)} (cap $${spent(s.cap)}).`, ...attach(recommendation, { markdown: true }),
         });
         setRun('running', 'paused');
       });

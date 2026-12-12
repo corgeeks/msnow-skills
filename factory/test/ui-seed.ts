@@ -115,7 +115,7 @@ for (const i of [1, 2, 3]) node(R3, 'build', 'failed', i);
 const g3 = store.openGate({
   run_id: R3, node: 'build', kind: 'failure',
   question: `#${ids.t4} Flaky test: build failed 3 times (budget 3).`,
-  recommendation: 'Cancel item — latest build output:\nthe test depends on wall-clock time; mock the clock first.',
+  recommendation: 'Cancel item — latest build output:\n\n```\nerror: expected 2 * 3 to be `6`\n  at clock_test.ts:12 #flaky\nthe test depends on wall-clock time; mock the clock first.\n```\n\ninspect worktree `/tmp/factory/worktrees/6-1`',
 }).id;
 
 // An open merge gate as the daemon leaves it: run paused, merge_gate node still running, item active.
@@ -171,7 +171,7 @@ const g10 = store.openGate({ run_id: R10, node: 'review', kind: 'failure', quest
 // Cost gate: the item's spend reached its cap before a build session.
 const R11 = run(ids.cg, 'paused', { branch: `factory/${ids.cg}-1` });
 node(R11, 'build', 'completed', 1, { model: 'anthropic/claude-sonnet-5-5', cost_usd: 3.2 });
-const g11 = store.openGate({ run_id: R11, node: 'build', kind: 'failure', question: `Item #${ids.cg} has spent $3.2 (cap $${DEFAULT_CONFIG.caps.itemCostUsd[store.getItem(ids.cg).tier ?? 'standard']}).`, recommendation: 'inspect worktree' }).id;
+const g11 = store.openGate({ run_id: R11, node: 'build', kind: 'failure', question: `Item #${ids.cg} has spent $3.2 (cap $${DEFAULT_CONFIG.caps.itemCostUsd[store.getItem(ids.cg).tier ?? 'standard']}).`, recommendation: 'no review findings — inspect worktree `/tmp/factory/worktrees/13-1`' }).id;
 
 // Learn run paused at an open learn gate: committed, personal, ask, refuted and project proposals. Approving needs `route 3 ...` in the note.
 const proposal = (title: string, over: Record<string, unknown>) => ({
