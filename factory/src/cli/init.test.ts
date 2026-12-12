@@ -25,13 +25,13 @@ function repo(origin?: string, originMain = false): string {
   return dir;
 }
 
-/** A PATH holding git, a gh that is logged in and finds no protection, and `omp` only when asked. */
-function stubPath(withOmp: boolean): string {
+/** A PATH holding git, a gh that is logged in and whose protection read fails with `protection404`, and `omp` only when asked. */
+function stubPath(withOmp: boolean, protection404 = 'Branch not protected'): string {
   const dir = tmp('factory-path-');
   const realGit = process.env.PATH!.split(path.delimiter).map((d) => path.join(d, 'git')).find((f) => fs.existsSync(f))!;
   fs.symlinkSync(realGit, path.join(dir, 'git'));
   const script = (name: string, body: string) => fs.writeFileSync(path.join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-  script('gh', 'case "$*" in *protection*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;; api*) echo "[]";; esac');
+  script('gh', `case "$*" in *protection*) echo "gh: ${protection404} (HTTP 404)" >&2; exit 1;; api*) echo "[]";; esac`);
   if (withOmp) script('omp', 'exit 0');
   return dir;
 }
@@ -55,8 +55,8 @@ async function cli(cwd: string, args: string[], PATH?: string): Promise<number> 
   }
 }
 
-async function check(dir: string, withOmp: boolean) {
-  const code = await cli(dir, ['init', '--check', '--json'], stubPath(withOmp));
+async function check(dir: string, withOmp: boolean, protection404?: string) {
+  const code = await cli(dir, ['init', '--check', '--json'], stubPath(withOmp, protection404));
   const report: InitReport = JSON.parse(stdout);
   return { code, report, item: (name: string) => report.checks.find((c) => c.name === name)! };
 }
@@ -96,6 +96,8 @@ test('--check: omp missing from PATH exits 1; with it the same repo passes, and 
   assert.equal(ok.item('jq').optional, true);
   assert.equal(ok.report.facts!.mainProtection, 'no branch protection; no rulesets');
   assert.ok(ok.report.facts!.firstFreePort >= DEFAULT_CONFIG.port);
+  // a bare 404 is also what a token without access to the settings gets: not proof of no protection
+  assert.match((await check(dir, true, 'Not Found')).report.facts!.mainProtection, /^branch protection unknown \(gh: Not Found/);
 });
 
 test('candidate test commands of a package.json repo, at the root and one level down; design docs', async () => {
@@ -170,4 +172,46 @@ test('a client whose configured port answers for another repo is refused with ex
   assert.equal(await cli(dir, ['status']), 1);
   assert.match(stderr, new RegExp(`daemon on port ${d.port} serves .*, not ${dir}\\.`));
   assert.equal(await cli(dir, ['status', '--port', d.port]), 0, 'an explicit --port names the daemon');
+});
+
+test('without --port, an argument error is still exit 64 when no daemon listens', async () => {
+  const dir = repo();
+  fs.mkdirSync(path.join(dir, '.factory'));
+  fs.writeFileSync(path.join(dir, '.factory/config.json'), JSON.stringify({ port: 1 })); // nothing listens on port 1
+  assert.equal(await cli(dir, ['add']), 64);
+  assert.match(stderr, /add requires --title/);
+  assert.equal(await cli(dir, ['status']), 2);
+});
+
+test('init refuses symlinked targets, a local commitState that contradicts --state, and a port git would not ignore', async () => {
+  const outside = tmp('factory-outside-');
+  fs.writeFileSync(path.join(outside, 'ignore'), 'mine\n');
+  const linked = repo();
+  fs.mkdirSync(path.join(linked, '.factory'));
+  fs.symlinkSync(path.join(outside, 'ignore'), path.join(linked, '.factory/.gitignore'));
+  assert.equal(await init(linked), 1);
+  assert.match(stderr, /\.gitignore is a symlink/);
+  assert.equal(fs.readFileSync(path.join(outside, 'ignore'), 'utf8'), 'mine\n');
+  assert.equal(fs.existsSync(path.join(linked, '.factory/config.json')), false);
+
+  const dangling = repo();
+  fs.mkdirSync(path.join(dangling, '.factory'));
+  fs.symlinkSync(path.join(outside, 'absent.json'), path.join(dangling, '.factory/config.json'));
+  assert.equal(await init(dangling), 1);
+  assert.match(stderr, /config\.json is a symlink/);
+  assert.equal(fs.existsSync(path.join(outside, 'absent.json')), false);
+
+  const state = repo();
+  fs.mkdirSync(path.join(state, '.factory'));
+  fs.writeFileSync(path.join(state, '.factory/config.local.json'), JSON.stringify({ git: { commitState: false } }));
+  assert.equal(await init(state), 1, 'shared asked, personal in effect');
+  assert.match(stderr, /sets git\.commitState to false, which overrides --state shared/);
+
+  const negated = repo();
+  fs.mkdirSync(path.join(negated, '.factory'));
+  fs.writeFileSync(path.join(negated, '.factory/.gitignore'), '*.local.*\n!config.local.json\n');
+  assert.equal(await init(negated, '--port', '7318'), 1);
+  assert.match(stderr, /git does not ignore .*config\.local\.json, so the port was not written/);
+  assert.equal(fs.existsSync(path.join(negated, '.factory/config.local.json')), false);
+  assert.match(stdout, /created \.factory\/config\.json/);
 });

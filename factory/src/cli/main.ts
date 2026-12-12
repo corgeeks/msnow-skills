@@ -10,7 +10,7 @@ import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, 
 import { takenAction } from '../shared/gate-actions.ts';
 import { ApiError, createClient, DaemonUnreachableError, eventPages, latestSeq, retryTransient, type Client, type Frame } from './client.ts';
 import { buildImportBatch } from './import.ts';
-import { applyInit, checkInit, failed, formatReport, InitRefused, planInit } from './init.ts';
+import { applyInit, checkInit, failed, formatReport, InitRefused, planInit, type FileChange } from './init.ts';
 import { deriveStatus, statusSequence, type ReportedState, type StatusSnapshot } from './herdr-status.ts';
 
 const USAGE = `usage: factory <command> [--port n]
@@ -101,22 +101,8 @@ export async function main(argv: string[]): Promise<number> {
     if (port !== undefined && port > 65535) throw new UsageError('--port must be at most 65535'); // fetch rejects such a URL before connecting
     if (cmd === 'daemon') return await daemon(port);
     if (cmd === 'init') return await init(v, port, pos);
-    let api: Client;
-    if (port !== undefined) api = createClient(port);
-    else {
-      // The port comes from this repo's config, which may be the default another repo's daemon holds: check whose daemon answers.
-      const root = mainWorktreeRoot();
-      const paths = resolvePaths(root);
-      const configured = loadConfig(paths.configFile, paths.localConfig).port;
-      api = createClient(configured);
-      if (!(cmd === 'import' && v['dry-run'])) {
-        const theirs: unknown = (await api.get('/api/health')).root;
-        if (typeof theirs === 'string' && !sameDir(theirs, root)) {
-          err(`factory: the daemon on port ${configured} serves ${theirs}, not ${root}. Give this repository its own port (factory init --check shows a free one; set "port" in .factory/config.local.json), start its daemon, or pass --port to talk to another daemon on purpose.`);
-          return 1;
-        }
-      }
-    }
+    // Without --port, the port comes from this repo's config, which may be the default another repo's daemon holds: the first request checks whose daemon answers.
+    const api = port !== undefined ? createClient(port) : rootChecked(mainWorktreeRoot());
     const one = (what: string) => {
       if (pos.length !== 1) throw new UsageError(`${cmd} takes exactly one ${what}`);
       return pos[0];
@@ -682,6 +668,31 @@ function sameDir(a: string, b: string): boolean {
   try { return realpathSync(a) === realpathSync(b); } catch { return false; }
 }
 
+/**
+ * A client for the port in this repo's config (`config.json` overlaid by `config.local.json`). Its first request reads `/api/health` and
+ * fails with exit 1 when the daemon there serves another repository; a health without `root` (a daemon from before D-173) is not checked.
+ * Lazy, so argument errors are still reported without a daemon.
+ */
+function rootChecked(root: string): Client {
+  const paths = resolvePaths(root);
+  const port = loadConfig(paths.configFile, paths.localConfig).port;
+  const api = createClient(port);
+  let checked: Promise<void> | undefined;
+  const check = () => (checked ??= api.get('/api/health').then(({ root: theirs }) => {
+    if (typeof theirs === 'string' && !sameDir(theirs, root)) {
+      throw new ApiError(409, 'wrong_daemon', `the daemon on port ${port} serves ${theirs}, not ${root}. Give this repository its own port (factory init --check shows a free one; set "port" in .factory/config.local.json) and start its daemon, or pass --port to talk to another daemon on purpose.`);
+    }
+  }, (e) => { checked = undefined; throw e; })); // unreachable is retried by callers that retry
+  return {
+    get: async (path, signal) => { await check(); return api.get(path, signal); },
+    text: async (path) => { await check(); return api.text(path); },
+    post: async (path, body) => { await check(); return api.post(path, body); },
+    patch: async (path, body) => { await check(); return api.patch(path, body); },
+    del: async (path) => { await check(); return api.del(path); },
+    async *follow(after, signal) { await check(); yield* api.follow(after, signal); },
+  };
+}
+
 async function init(v: Record<string, string | boolean | undefined>, port: number | undefined, pos: string[]): Promise<number> {
   if (pos.length) throw new UsageError('init takes no positional arguments');
   const writes = ['test-cmd', 'architecture-doc', 'no-architecture-doc', 'state', 'dry-run', 'force'].filter((k) => v[k] !== undefined);
@@ -698,21 +709,23 @@ async function init(v: Record<string, string | boolean | undefined>, port: numbe
   if (v.state !== 'personal' && v.state !== 'shared') throw new UsageError('init requires --state personal|shared');
   if (port === 0) throw new UsageError('--port must be at least 1');
   const root = mainWorktreeRoot();
-  let changes;
+  const rel = (p: string) => p.slice(root.length + 1);
+  const written = (cs: FileChange[]) => { for (const c of cs) out(`${c.created ? 'created' : 'changed'} ${rel(c.path)}`); };
+  let changes: FileChange[] = [];
   try {
     changes = planInit(root, { testCmd: v['test-cmd'], architectureDoc: (v['architecture-doc'] as string | undefined) ?? null, state: v.state, port, force: v.force === true });
+    if (v['dry-run']) {
+      for (const c of changes) out(`would ${c.created ? 'create' : 'change'} ${rel(c.path)}:\n${c.content}`);
+    } else {
+      applyInit(root, changes);
+      written(changes);
+    }
   } catch (e) {
-    if (e instanceof InitRefused) { err(`factory: ${e.message}`); return 1; }
-    throw e;
+    if (!(e instanceof InitRefused)) throw e;
+    written(changes.filter((c) => c.path !== resolvePaths(root).localConfig)); // applyInit refuses only before the local file, after the others
+    err(`factory: ${e.message}`);
+    return 1;
   }
-  const rel = (p: string) => p.slice(root.length + 1);
-  if (v['dry-run']) {
-    for (const c of changes) out(`would ${c.created ? 'create' : 'change'} ${rel(c.path)}:\n${c.content}`);
-    if (!changes.length) out('nothing to change');
-    return 0;
-  }
-  applyInit(changes);
-  for (const c of changes) out(`${c.created ? 'created' : 'changed'} ${rel(c.path)}`);
   if (!changes.length) out('nothing to change');
   return 0;
 }

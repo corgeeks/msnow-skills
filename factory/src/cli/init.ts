@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { accessSync, constants, existsSync, globSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, globSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { delimiter, join } from 'node:path';
 import { DEFAULT_CONFIG, loadConfig } from '../shared/config.ts';
@@ -104,7 +104,8 @@ function mainProtection(repo: string | null, ghReady: boolean, root: string, env
   if (!repo) return 'not checked: origin is not a GitHub repository';
   if (!ghReady) return 'not checked: gh is missing or not logged in';
   const p = run('gh', ['api', `repos/${repo}/branches/main/protection`], root, env);
-  const prot = p.ok ? 'branch protection on' : /Not Found|404/.test(p.err + p.out) ? 'no branch protection' : `branch protection unknown (${firstLine(p.err)})`;
+  // 404 also means "no access" to a token that can read the repo but not its settings: only GitHub's own wording proves the branch is unprotected.
+  const prot = p.ok ? 'branch protection on' : /Branch not protected/.test(p.err + p.out) ? 'no branch protection' : `branch protection unknown (${firstLine(p.err)})`;
   const r = run('gh', ['api', `repos/${repo}/rules/branches/main`], root, env);
   let rules: string;
   try { rules = r.ok ? `${(JSON.parse(r.out) as unknown[]).length} ruleset rules` : `rulesets unknown (${firstLine(r.err)})`; } catch { rules = 'rulesets unknown (unreadable reply)'; }
@@ -208,6 +209,13 @@ const readOrNull = (f: string) => { try { return readFileSync(f, 'utf8'); } catc
 /** The files `factory init` would create or change under `root`, with their full contents. Writes nothing. */
 export function planInit(root: string, o: InitOptions): FileChange[] {
   const p = resolvePaths(root);
+  const ignorePath = join(p.factoryDir, '.gitignore');
+  // A symlink (dangling or not) would send the write, or the existence check, somewhere else.
+  for (const f of [p.factoryDir, p.configFile, ignorePath, p.localConfig]) {
+    let link = false;
+    try { link = lstatSync(f).isSymbolicLink(); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
+    if (link) throw new InitRefused(`${f} is a symlink; init writes only regular files inside the repository. Replace it with a regular file or directory, then run init again.`);
+  }
   const changes: FileChange[] = [];
   const put = (path: string, content: string, before: string | null) => { if (content !== before) changes.push({ path, content, created: before === null }); };
 
@@ -216,23 +224,35 @@ export function planInit(root: string, o: InitOptions): FileChange[] {
   put(p.configFile, json({ defaultTestCmd: o.testCmd, architectureDoc: o.architectureDoc, git: { commitState: o.state === 'shared' } }), config);
 
   // An existing .gitignore keeps its other lines; shared mode commits factory.db, so it must not be ignored there.
-  const ignorePath = join(p.factoryDir, '.gitignore');
   const ignore = readOrNull(ignorePath);
   const want = [...IGNORES, ...(o.state === 'personal' ? ['factory.db'] : [])];
   const kept = (ignore ?? '').split('\n').filter((l, i, a) => !(o.state === 'shared' && l.trim() === 'factory.db') && !(i === a.length - 1 && l === ''));
   put(ignorePath, [...kept, ...want.filter((l) => !kept.some((k) => k.trim() === l))].join('\n') + '\n', ignore);
 
-  if (o.port !== undefined) {
-    const local = readOrNull(p.localConfig);
-    const cur = local === null ? null : JSON.parse(local);
-    if (o.port !== DEFAULT_CONFIG.port || cur?.port !== undefined) put(p.localConfig, json({ ...cur, port: o.port }), local);
+  const local = readOrNull(p.localConfig);
+  let cur: Record<string, any> | null;
+  try { cur = local === null ? null : JSON.parse(local); } catch (e) { throw new InitRefused(`${p.localConfig}: ${(e as Error).message}`); }
+  const localState = cur?.git?.commitState;
+  if (typeof localState === 'boolean' && localState !== (o.state === 'shared')) {
+    throw new InitRefused(`${p.localConfig} sets git.commitState to ${localState}, which overrides --state ${o.state}. Remove git.commitState from it, or choose --state ${localState ? 'shared' : 'personal'}.`);
   }
+  if (o.port !== undefined && (o.port !== DEFAULT_CONFIG.port || cur?.port !== undefined)) put(p.localConfig, json({ ...cur, port: o.port }), local);
   return changes;
 }
 
-export function applyInit(changes: FileChange[]): void {
-  for (const c of changes) {
+/** Writes the planned files; a file planned as new is created exclusively. The machine-local config is written last, and only once git ignores it. */
+export function applyInit(root: string, changes: FileChange[]): void {
+  const localConfig = resolvePaths(root).localConfig;
+  const write = (c: FileChange) => {
     mkdirSync(join(c.path, '..'), { recursive: true });
-    writeFileSync(c.path, c.content);
+    writeFileSync(c.path, c.content, { flag: c.created ? 'wx' : 'w' });
+  };
+  changes.filter((c) => c.path !== localConfig).forEach(write);
+  const local = changes.find((c) => c.path === localConfig);
+  if (!local) return;
+  // The effective rules decide (a later `!config.local.json`, a tracked copy), not whether init's own lines are present.
+  if (spawnSync('git', ['check-ignore', '-q', localConfig], { cwd: root }).status !== 0) {
+    throw new InitRefused(`git does not ignore ${localConfig}, so the port was not written there. Remove the rule that negates '*.local.*' (or 'git rm --cached' a tracked copy), then run init again.`);
   }
+  write(local);
 }
