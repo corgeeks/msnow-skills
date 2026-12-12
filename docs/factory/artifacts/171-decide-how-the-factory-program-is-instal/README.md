@@ -1,6 +1,6 @@
 # How the factory program is installed and updated without a checkout (#171)
 
-Status: Proposed
+Status: Accepted
 
 ## Context
 
@@ -128,3 +128,53 @@ Option 1 becomes the better choice if the factory gains runtime npm dependencies
 2. **Where it installs:** `${XDG_DATA_HOME:-$HOME/.local/share}/msnow-factory/<version>/`, with a `current` symlink and the shim `${XDG_BIN_HOME:-$HOME/.local/bin}/factory`. Keep `current` and the previous version. [INFERENCE] Node resolves the main module's symlinks by default, so a running daemon keeps its own version directory until it is restarted. The systemd unit's `ExecStart` becomes `%h/.local/bin/factory daemon`.
 3. **The exact update command:** `factory upgrade`, then restart each repository's daemon. A first install, or a repair, is `bash <skill-dir>/scripts/install-factory.sh`, with an optional `--version X.Y.Z` to pin a version.
 4. **Docs:** `skills/software-factory/SKILL.md` "Reaching it" gets the install script, the minimum version and `factory upgrade`. `README.md` sections 2, 5 and 7 describe the release install; the checkout path stays as the contributor path. The architecture doc gets D-171, and D-56's `factory import` sentence changes to "from the factory package".
+
+## Decision
+
+**Option 3: a GitHub Release tarball with a prebuilt UI, installed and upgraded by a script. release-please runs the release process.**
+
+The human's note at the decision gate: "Option 3 is correct. We should use `release-please` to manage the release process itself. I will eventually want to switch from a nodejs package to a compiled rust program; so using the github releases is best."
+
+This changes the draft's Recommendation in two places:
+
+- **release-please cuts releases. Nobody pushes tags by hand.** The repository gets a release-please manifest config with one package at path `factory`, release type `node` and component `factory`. Its tags then come out as `factory-vX.Y.Z`, the scheme `README.md:334-345` already uses. release-please keeps a release PR open that bumps `factory/package.json` `version` and `factory/CHANGELOG.md`. Merging that PR creates the tag and the GitHub Release. The same workflow run then builds the tarball and uploads it to that release. It cannot be a separate workflow, because a release created with `GITHUB_TOKEN` does not trigger other workflows (<https://github.com/googleapis/release-please-action/blob/main/README.md>). The upload step runs only when the action's path output `factory--release_created` is true, and it reads the tag from `factory--tag_name` (the action prefixes path outputs with `<path>--`, `src/index.ts` `setPathOutput`). Because the release PR writes the version into `factory/package.json`, the draft's step "write the tag's version into `factory/package.json`" goes away.
+- **The install contract must outlive a change of runtime.** The human plans to replace the Node program with a compiled Rust binary. GitHub Releases can carry any artifact, while an npm package works only for Node, so Option 1 would have to be thrown away at that switch. The parts the user and the skill touch stay the same across the switch: the release tag, the asset names, `SHA256SUMS`, the versioned install directory, the `current` symlink, the `factory` shim, `factory --version` and `factory upgrade`. Only what is inside the asset changes. For that to hold, `factory upgrade` must run the installer from the **new** release, not the one under `current`. Otherwise an old installer would try to install a new release whose layout it does not know.
+
+Options 1 and 2 are rejected for the reasons in the Recommendation. Option 1 is also rejected because of the planned Rust switch.
+
+## Consequences
+
+These replace items 1 and 3 of the draft's "Consequences for the build child". Items 2 and 4 stand, with the additions below.
+
+**For the build child:**
+
+1. **Release workflow:** `.github/workflows/release.yml`, run `on: push` to `main`, with `permissions: contents: write, pull-requests: write`. The repository also needs `release-please-config.json` and `.release-please-manifest.json` at its root. The job has these steps:
+   1. Run `googleapis/release-please-action@v4` with the built-in `GITHUB_TOKEN`.
+   2. Stop here unless `factory--release_created` is true.
+   3. Run the checks in `.github/workflows/ci.yml:30` on the tagged commit, including `build:ui`.
+   4. Build `msnow-factory.tar.gz`. It contains `factory/package.json`, `factory/src/**` (without `*.test.ts`), `factory/ui/dist/**` and `skills/prd/scripts/lib/yq-compat.sh`, all at their repository paths.
+   5. Upload three assets with `gh release upload "$tag"`: the tarball, `install-factory.sh` (the full installer, as its own asset) and `SHA256SUMS` covering both files.
+2. **Repository setting:** turn on "Allow GitHub Actions to create and approve pull requests" so that `GITHUB_TOKEN` can open the release PR. This needs no secrets and no npm account. A PR opened with `GITHUB_TOKEN` does not trigger `ci.yml`. That is acceptable: repository CI is informational (D-78), and the release job runs the checks itself before it builds.
+3. **Commit subjects must be Conventional Commits.** release-please computes the bump from `feat`/`fix`/`!` commits that touch `factory/`. Today's `main` subjects (`#170 Move an existing item …`, `factory: state (…)`) are not conventional, so release-please would find nothing to release. The PR titles the daemon opens become the squash-merge subjects (`factory/src/daemon/forge.ts:81`), so they must carry a type and scope, for example `feat(factory): #170 Move …` or `fix(factory): …`. Map the bump rules in `README.md:334-345` onto the types: `feat!` or a `BREAKING CHANGE:` footer is MAJOR, `feat` is MINOR, `fix` is PATCH. The `factory: state (…)` commits touch only `.factory/`, so they stay ignored, which is correct. A `Release-As: X.Y.Z` footer forces a version when needed (for example the first release).
+4. **Skill bootstrap:** `skills/software-factory/scripts/install-factory.sh` is a short bootstrap, not the installer itself. It finds the newest release whose tag starts with `factory-v` (or the one `--version X.Y.Z` names). It does not use `releases/latest`, so a second release-please component later cannot break it. It downloads that release's `install-factory.sh` and `SHA256SUMS`, checks the hash and runs the installer. Because every installer comes from the release it installs, the skill's copy (which `npx skills update` moves on its own schedule, fact d) never has to know the asset layout.
+5. **The exact update command:** `factory upgrade`, then restart each repository's daemon (D-35). `factory upgrade` does what the bootstrap does: it fetches the target release's installer and runs it. First install or repair: `bash <skill-dir>/scripts/install-factory.sh [--version X.Y.Z]`.
+6. **Docs:** in `README.md`, section 7 becomes "merge the release PR". The manual `git tag` and `gh release create` steps are removed, and the Conventional Commit rule is added. Sections 2 and 5 describe the release install and `factory upgrade`, and the checkout stays as the contributor path. `skills/software-factory/SKILL.md` "Reaching it" gets the bootstrap, the minimum version and `factory upgrade`. In `docs/factory/architecture.md`, D-56's `factory import` sentence changes to "from the factory package".
+
+**Good:**
+
+- No npm account, no trusted-publishing setup and no secrets. The only credential is `GITHUB_TOKEN`.
+- Users install the same `.ts` files that CI tested, with no compile step (facts a and a′). `factory import` keeps working unchanged (fact c).
+- Version bumps, the changelog and the release notes are generated, not typed by hand.
+- The switch to Rust becomes an ordinary `factory upgrade`. The release swaps its tarball for per-target binaries (for example `factory-<target-triple>.tar.gz`), and its installer picks one from `uname -sm`. release-please's release type becomes `rust` (`Cargo.toml`), and Node stops being a prerequisite. The skill and the user's commands do not change.
+
+**Bad:**
+
+- We write and maintain the bootstrap and the installer: download, hash check, extract, `current` symlink, shim and pruning old versions.
+- `SHA256SUMS` catches a corrupt download, not a compromised release. Signed provenance (`actions/attest-build-provenance`, checked with `gh attestation verify`) remains optional extra work.
+- Every commit that touches `factory/` must follow Conventional Commits. A wrongly typed PR title produces the wrong bump, or no release at all.
+- A release takes one more merge: the release PR.
+- A change that touches only `skills/prd/scripts/lib/yq-compat.sh` is outside `factory/`, so it does not trigger a release on its own. It ships with the next `factory/` change.
+- Installed users always get `touches_factory` = false, so they never see the restart hint. Their program changes only through `factory upgrade`. Contributors running from a checkout keep today's behaviour.
+- Rollback is `install-factory.sh --version X.Y.Z`, but DB migrations are forward-only (`README.md:328`). An older program may not be able to read a DB that a newer one has migrated, and only a MAJOR bump warns about that.
+
+**Ruled out:** npm as the distribution channel (Option 1), building on the user's machine (Option 2), tags or releases cut by hand, and an installer that reads the old release's layout to install a new one.
