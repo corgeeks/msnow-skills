@@ -366,6 +366,143 @@ test('a green main is not fetched while nothing is dispatchable', async (t) => {
   assert.notEqual(engine.mainHealth()?.sha, first);
 });
 
+test('a slot freeing while checkMain waits does not dispatch on the cached SHA', async (t) => {
+  const { store, engine, calls, queue, pushMain } = setup(t, 1);
+  store.createItem({ title: 'a', status: 'queued' });
+  await engine.tick();
+  assert.equal(calls.length, 1); // slot full, main green and cached
+  store.createItem({ title: 'b', status: 'queued' });
+  const gate = Promise.withResolvers<void>();
+  const held = queue.run(() => gate.promise);
+  const ticking = engine.tick(); // eligible() is empty: checkMain(false) waits in the forge queue
+  const fresh = pushMain({ ok: '1' });
+  store.transitionRun(calls[0].ctx.runId, 'running', 'completed');
+  gate.resolve();
+  await held;
+  await ticking;
+  assert.equal(calls.length, 2);
+  assert.equal(engine.mainHealth()?.sha, fresh);
+  assert.equal(git(calls[1].ctx.paths.root, ['rev-parse', 'factory/2-1']), fresh);
+});
+
+test('a dependent\'s worktree contains its dep\'s merge, inside the poll window', async (t) => {
+  const { store, engine, calls, pushMain } = setup(t, 2, false, 60_000);
+  await engine.start();
+  const a = store.createItem({ title: 'a', status: 'queued' });
+  const b = store.createItem({ title: 'b', status: 'queued', depends_on: [a.id] });
+  await engine.tick(); // fetched; the poll window is open
+  assert.equal(calls.length, 1);
+  const merged = pushMain({ 'a.txt': 'code' });
+  store.transitionItem(a.id, 'active', 'done');
+  await until(() => calls.length === 2);
+  assert.equal(store.getItem(b.id).status, 'active');
+  git(calls[1].ctx.paths.root, ['merge-base', '--is-ancestor', merged, `factory/${b.id}-1`]);
+});
+
+test('a dep created as done inside the poll window invalidates the cached base', async (t) => {
+  const { store, engine, calls, pushMain } = setup(t, 2, false, 60_000);
+  await engine.start(); // fetched; the poll window is open
+  const merged = pushMain({ 'a.txt': 'code' });
+  const a = store.createItem({ title: 'a', status: 'done' });
+  const b = store.createItem({ title: 'b', status: 'queued', depends_on: [a.id] });
+  await engine.tick();
+  assert.equal(calls.length, 1);
+  git(calls[0].ctx.paths.root, ['merge-base', '--is-ancestor', merged, `factory/${b.id}-1`]);
+});
+
+test('a dependent created while an idle check waits is dispatched on the next pass, not on the timer', async (t) => {
+  const { store, engine, calls, queue, pushMain } = setup(t, 2, false, 60_000);
+  await engine.start();
+  const a = store.createItem({ title: 'a', status: 'done' }); // invalidates the cache; nothing dispatchable yet
+  const gate = Promise.withResolvers<void>();
+  const held = queue.run(() => gate.promise);
+  const ticking = engine.tick(); // sampled empty: checkMain(false) waits in the forge queue
+  const merged = pushMain({ 'a.txt': 'code' });
+  const b = store.createItem({ title: 'b', status: 'queued', depends_on: [a.id] });
+  gate.resolve();
+  await held;
+  await ticking;
+  assert.equal(calls.length, 1);
+  git(calls[0].ctx.paths.root, ['merge-base', '--is-ancestor', merged, `factory/${b.id}-1`]);
+});
+
+test('a dep that merges after a failed fetch is not dispatched on the old SHA; the retry waits for the poll interval', async (t) => {
+  let now = 0;
+  const { repos, store, engine, calls, pushMain } = setup(t, 2, false, 60_000, () => now);
+  await engine.start();
+  const a = store.createItem({ title: 'a', status: 'queued' });
+  const b = store.createItem({ title: 'b', status: 'queued', depends_on: [a.id] });
+  await engine.tick();
+  assert.equal(calls.length, 1);
+  const merged = pushMain({ 'a.txt': 'code' });
+  const good = git(repos.root, ['remote', 'get-url', 'origin']);
+  git(repos.root, ['remote', 'set-url', 'origin', join(repos.dir, 'missing.git')]);
+  store.transitionItem(a.id, 'active', 'done');
+  await engine.tick(); // forced fetch fails
+  git(repos.root, ['remote', 'set-url', 'origin', good]);
+  now = 59_999;
+  await engine.tick();
+  assert.equal(calls.length, 1);
+  assert.equal(store.getItem(b.id).status, 'queued');
+  now = 60_000;
+  await engine.tick();
+  assert.equal(calls.length, 2);
+  git(calls[1].ctx.paths.root, ['merge-base', '--is-ancestor', merged, `factory/${b.id}-1`]);
+});
+
+test('a dep that merges while the main check runs is not dispatched on the SHA under test', async (t) => {
+  let now = 0;
+  const { repos, config, store, engine, calls, testRuns, pushMain } = setup(t, 2, false, 60_000, () => now);
+  await engine.start();
+  const a = store.createItem({ title: 'a', status: 'queued' });
+  await engine.tick();
+  assert.equal(calls.length, 1);
+  now = 60_000; // the next check is due
+  const flag = join(repos.dir, 'release');
+  config.defaultTestCmd = `echo run >> ${join(repos.dir, 'main-tests.log')}; while [ ! -e ${flag} ]; do sleep 0.05; done`;
+  pushMain({ ok: '1' }); // a new SHA, so the check runs the test command
+  const b = store.createItem({ title: 'b', status: 'queued' }); // sampled: eligible when the check is asked
+  void engine.tick();
+  await until(() => testRuns() === 2);
+  store.addDep(b.id, a.id); // now blocked on a ...
+  const merged = pushMain({ 'a.txt': 'code' }); // ... which merges after the fetch, while the test runs
+  store.transitionItem(a.id, 'active', 'done');
+  writeFileSync(flag, '');
+  await until(() => calls.length === 2);
+  assert.equal(store.getItem(b.id).status, 'active');
+  git(calls[1].ctx.paths.root, ['merge-base', '--is-ancestor', merged, `factory/${b.id}-1`]);
+});
+
+test('an item that became eligible during the check and outranks a sampled one is dispatched first', async (t) => {
+  const { store, engine, calls, queue } = setup(t, 2);
+  const low = store.createItem({ title: 'low', status: 'queued' });
+  const gate = Promise.withResolvers<void>();
+  const held = queue.run(() => gate.promise);
+  const ticking = engine.tick(); // sampled: [low]
+  const high = store.createItem({ title: 'high', status: 'queued', priority: 5 });
+  gate.resolve();
+  await held;
+  await ticking;
+  assert.equal(calls.length, 2);
+  assert.equal(store.getRun(calls[0].ctx.runId).item_id, high.id);
+  assert.equal(store.getRun(calls[1].ctx.runId).item_id, low.id);
+});
+
+test('a done to done write does not invalidate the cached base', async (t) => {
+  const { store, engine, calls, pushMain } = setup(t, 2, false, 60_000);
+  await engine.start();
+  const a = store.createItem({ title: 'a', status: 'done' }); // a real merge: the next due check fetches
+  store.createItem({ title: 'b', status: 'queued', depends_on: [a.id] });
+  await engine.tick(); // fetches
+  assert.equal(calls.length, 1);
+  const merged = pushMain({ 'a.txt': 'code' }); // inside the poll window
+  store.transitionItem(a.id, 'done', 'done'); // no-op write
+  const c = store.createItem({ title: 'c', status: 'queued', depends_on: [a.id] });
+  await engine.tick();
+  assert.equal(calls.length, 2);
+  assert.notEqual(git(calls[1].ctx.paths.root, ['rev-parse', `factory/${c.id}-1`]), merged);
+});
+
 test('red main keeps polling at the poll interval so main.green fires', async (t) => {
   let now = 0;
   const { engine, pushMain, mainEvents } = setup(t, 2, false, 60_000, () => now);

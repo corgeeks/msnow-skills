@@ -61,7 +61,11 @@ export function createEngine(deps: EngineDeps) {
   type MainResult = Omit<MainHealth, 'sha'> & { exit_code: number | string; output: string };
   const mainResults = new Map<string, MainResult>();
   let main: MainHealth | undefined;
-  let lastFetch: number | undefined;
+  let lastFetch: number | undefined; // cleared when an item is marked done, so the next due check fetches
+  // Done transitions seen so far, and how many of them were already done when the fetch behind `main` started.
+  // A dependent is only dispatched on a `main` that covers every done transition (the fetch can fail, or finish before a dep merges).
+  let doneSeen = 0;
+  let mainCovers = 0;
   const clock = deps.clock ?? (() => performance.now());
   const mainPollMs = deps.mainPollMs ?? 60_000;
 
@@ -78,16 +82,17 @@ export function createEngine(deps: EngineDeps) {
   /**
    * Syncs `.factory/main` (in the forge queue) and tests it unless its SHA, or its code, was already tested.
    * Fetches at most once per `mainPollMs`; a green main is not re-fetched while nothing is dispatchable.
-   * Returns the SHA when main is green (the dispatch base), else undefined. Throws on infra errors, so dispatch stays closed.
+   * Throws on infra errors, so dispatch stays closed. The caller reads `greenBase()` after the await: a `done` event can land between the check's end and the caller's resumption.
    */
-  async function checkMain(dispatchable: boolean): Promise<string | undefined> {
-    const green = () => (!stopped && main?.status === 'green' ? main.sha : undefined);
+  async function checkMain(dispatchable: boolean): Promise<void> {
+    let fetchedAt = 0; // done transitions seen when this call's fetch started (conservative: events during the fetch are not counted)
     // Decided inside the queue, at the fetch attempt: a failed fetch (no cached result) or a queue delay cannot cause a second fetch within the interval.
     const due = () => {
       if (main?.status === 'green' && !dispatchable) return false;
       const t = clock();
       if (lastFetch !== undefined && t - lastFetch < mainPollMs) return false;
       lastFetch = t;
+      fetchedAt = doneSeen;
       return true;
     };
     await forge.withMain(async ({ sha, path }) => {
@@ -108,9 +113,12 @@ export function createEngine(deps: EngineDeps) {
       if (r.status === 'red' && was !== 'red') store.recordEvent('main.red', { sha, exit_code: r.exit_code, output: r.output });
       else if (r.status === 'green' && was !== 'green') store.recordEvent('main.green', { sha });
       main = { sha, status: r.status, checked_at: r.checked_at };
+      mainCovers = fetchedAt;
     }, due);
-    return green();
   }
+
+  /** The dispatch base: main's SHA when it is green and its fetch started after the last `done` transition, else undefined. Read it synchronously, right before use. */
+  const greenBase = () => (!stopped && main?.status === 'green' && mainCovers === doneSeen ? main.sha : undefined);
 
   function launch(runId: number) {
     if (stopped || inFlight.has(runId)) return;
@@ -145,9 +153,16 @@ export function createEngine(deps: EngineDeps) {
       const free = config.loop.maxParallel - store.listRuns({}).filter((r) => r.status === 'running').length;
       return store.dispatchableItems().filter((i) => store.getChildren(i.id).length === 0).slice(0, Math.max(0, free));
     };
-    const base = await checkMain(eligible().length > 0);
+    const sampled = new Set(eligible().map((i) => i.id));
+    await checkMain(sampled.size > 0);
+    // Only items eligible when the check was asked: with `dispatchable=false` a green main was not fetched, so the base may be stale.
+    const ready = eligible();
+    // Stop at the first unsampled item: later ones wait for the next pass, so priority order holds.
+    const cut = ready.findIndex((i) => !sampled.has(i.id));
+    const items = cut < 0 ? ready : ready.slice(0, cut);
+    if (items.length < ready.length) again = true; // became eligible during the check (even with no base to dispatch on): tick again, now asking with dispatchable=true
+    const base = greenBase(); // after eligible(): the same synchronous stretch as the dispatches below
     if (!base) return;
-    const items = eligible();
     for (const item of items) {
       if (stopped) return;
       try {
@@ -208,6 +223,9 @@ export function createEngine(deps: EngineDeps) {
 
   function onEvent(e: FactoryEvent) {
     if (stopped) return;
+    // An item created as done (import) is a merge too.
+    // A same-status done → done write is not a merge.
+    if ((e.type === 'item.updated' || e.type === 'item.created') && e.data.status === 'done' && e.data.from !== 'done') { doneSeen++; lastFetch = undefined; }
     try {
       if (e.type === 'item.updated' && e.item_id !== null && ['done', 'cancelled', 'blocked'].includes(e.data.status as string)) rollUp(e.item_id);
       // D-120: a merge makes its dependents dispatchable on a main that now holds the merged files; the cached SHA predates it, so the next check fetches.
