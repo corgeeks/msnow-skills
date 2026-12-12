@@ -2,6 +2,7 @@ import { useEffect, useId, useState, useSyncExternalStore, type ComponentProps }
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { remarkDoneWhen } from '@/lib/done-when';
+import { Surface } from '@/components/layout';
 
 // Raw HTML is escaped by react-markdown by default; never add rehype-raw here.
 
@@ -74,42 +75,56 @@ function MermaidBlock({ code }: { code: string }) {
   return <div className="my-4 overflow-x-auto [&_svg]:mx-auto" dangerouslySetInnerHTML={{ __html: out.svg }} />;
 }
 
+const PROSE = 'prose prose-sm dark:prose-invert max-w-none';
+
+// `acceptance`: the two parts of an item body (D-85) are Surfaces, siblings in the page's Stack. Any other section (GFM's footnotes) keeps its markup and prose styling, without a Surface.
+function DocSection({ node, children, ...props }: ComponentProps<'section'> & { node?: { properties: Record<string, unknown> } }) {
+  const part = node?.properties.dataPart;
+  if (!part) return <div className={PROSE}><section {...props}>{children}</section></div>;
+  return (
+    <Surface title={part === 'acceptance' ? 'Acceptance Criteria' : 'Description'}>
+      <div className={PROSE}>{children}</div>
+    </Surface>
+  );
+}
+
 /**
- * `acceptance` (item page only): wrap the body from its `Done when` marker on in an acceptance-criteria section.
+ * `acceptance` (item page only): the body's two parts, Description and Acceptance Criteria from the first `Done when` marker on, as sibling Surfaces (D-85).
  * `inert` (learn gates): show an image as its source text and a mermaid fence as code, so opening the page loads nothing from a URL in the text.
  * `links` (gates with artifacts): file name → URL. An inline code span that is such a name, or a path ending in `/<name>`, links to it.
  */
 export function Markdown({ text, acceptance = false, inert = false, links }: { text: string; acceptance?: boolean; inert?: boolean; links?: Record<string, string> }) {
-  return (
-    <div className="prose prose-sm dark:prose-invert max-w-none">
-      <ReactMarkdown
-        remarkPlugins={acceptance ? [remarkGfm, remarkDoneWhen] : [remarkGfm]}
-        components={{
-          ...(inert && { img: ({ alt, src }: { alt?: string; src?: string }) => <span>{`![${alt ?? ''}](${src ?? ''})`}</span> }),
-          a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noreferrer" />,
-          ...(links && {
-            code: ({ node: _node, children, ...props }: ComponentProps<'code'> & { node?: unknown }) => {
-              const name = typeof children === 'string' ? children.slice(children.lastIndexOf('/') + 1) : '';
-              const code = <code {...props}>{children}</code>;
-              return Object.hasOwn(links, name) ? <a href={links[name]} target="_blank" rel="noreferrer">{code}</a> : code;
-            },
-          }),
-          pre: ({ node, ...props }) => {
-            const code = node?.children[0];
-            if (!inert && code?.type === 'element' && [code.properties.className].flat().includes('language-mermaid')) {
-              return <MermaidBlock code={code.children.map((c) => (c.type === 'text' ? c.value : '')).join('')} />;
-            }
-            return <pre {...props} />;
+  const doc = (
+    <ReactMarkdown
+      remarkPlugins={acceptance ? [remarkGfm, remarkDoneWhen] : [remarkGfm]}
+      components={{
+        ...(acceptance && { section: DocSection }),
+        ...(inert && { img: ({ alt, src }: { alt?: string; src?: string }) => <span>{`![${alt ?? ''}](${src ?? ''})`}</span> }),
+        // Same-document links (footnote references and backlinks) stay in this tab; external links open in a new one.
+        a: ({ node: _node, ...props }) => (props.href?.startsWith('#') ? <a {...props} /> : <a {...props} target="_blank" rel="noreferrer" />),
+        ...(links && {
+          code: ({ node: _node, children, ...props }: ComponentProps<'code'> & { node?: unknown }) => {
+            const name = typeof children === 'string' ? children.slice(children.lastIndexOf('/') + 1) : '';
+            const code = <code {...props}>{children}</code>;
+            return Object.hasOwn(links, name) ? <a href={links[name]} target="_blank" rel="noreferrer">{code}</a> : code;
           },
-          table: ({ node: _node, ...props }) => (
-            <div className="w-0 min-w-full overflow-x-auto">
-              <table {...props} />
-            </div>
-          ),
-        }}
-      >
-        {text}
-      </ReactMarkdown>
-    </div>
+        }),
+        pre: ({ node, ...props }) => {
+          const code = node?.children[0];
+          if (!inert && code?.type === 'element' && [code.properties.className].flat().includes('language-mermaid')) {
+            return <MermaidBlock code={code.children.map((c) => (c.type === 'text' ? c.value : '')).join('')} />;
+          }
+          return <pre {...props} />;
+        },
+        table: ({ node: _node, ...props }) => (
+          <div className="w-0 min-w-full overflow-x-auto">
+            <table {...props} />
+          </div>
+        ),
+      }}
+    >
+      {text}
+    </ReactMarkdown>
   );
+  return acceptance ? doc : <div className={PROSE}>{doc}</div>;
 }

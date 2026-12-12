@@ -27,6 +27,9 @@ const MIME: Record<string, string> = {
   '.woff2': 'font/woff2', '.map': 'application/json; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
 };
 
+// D-100: HTML answers cannot be framed, so no page can click the gate buttons through an iframe.
+const FRAME_CSP = { 'Content-Security-Policy': "frame-ancestors 'none'" };
+
 // ── hand validation ──
 const bad = (msg: string): never => { throw new BadRequest(msg); };
 function opt(b: Body, k: string, ok: (v: unknown) => boolean, what: string, nullable = false): void {
@@ -175,7 +178,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
   };
 
   const routes: Route[] = [
-    { method: 'GET', pattern: /^\/api\/health$/, handler: () => ({ ok: true, pid: process.pid, schemaVersion: MIGRATIONS.length, maxParallel: opts.maxParallel, main: opts.mainHealth?.() ?? null }) },
+    { method: 'GET', pattern: /^\/api\/health$/, handler: () => ({ ok: true, pid: process.pid, root, schemaVersion: MIGRATIONS.length, maxParallel: opts.maxParallel, main: opts.mainHealth?.() ?? null }) },
     { method: 'GET', pattern: /^\/api\/projects$/, handler: () => store.listProjects() },
     {
       method: 'POST', pattern: /^\/api\/projects$/, handler: async ({ body }) => {
@@ -354,12 +357,12 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     if (!isFile && extname(file)) return void res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
     const target = isFile ? file : join(uiDir, 'index.html');
     if (!existsSync(target)) {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+      res.writeHead(200, { ...FRAME_CSP, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
       return void res.end(`<!doctype html><p>UI not built — run <code>npm run build:ui</code> in the factory package (expected at <code>${uiDir.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`)}</code>)</p>`);
     }
     const cache = target === join(uiDir, 'index.html') ? 'no-cache'
       : target.startsWith(join(uiDir, 'assets') + sep) ? 'max-age=31536000, immutable' : 'no-cache';
-    res.writeHead(200, { 'Content-Type': MIME[extname(target)] ?? 'application/octet-stream', 'Cache-Control': cache });
+    res.writeHead(200, { 'Content-Type': MIME[extname(target)] ?? 'application/octet-stream', 'Cache-Control': cache, ...(extname(target) === '.html' ? FRAME_CSP : {}) });
     res.end(readFileSync(target));
   }
 

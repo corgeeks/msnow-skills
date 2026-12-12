@@ -173,6 +173,8 @@ Without the link, use `node <checkout>/factory/src/cli/main.ts <command>` in pla
 
 ### 3. Set up the target repository
 
+`factory init --check` (in the target repository) lists every missing prerequisite below with the command that fixes it, plus a free port and candidate test commands. `factory init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) --state personal|shared [--port n]` then writes the config and `.gitignore` described here (`--dry-run` shows them first). Or write them by hand:
+
 Create `.factory/config.json` in the repository root. Every key is optional and unknown keys are rejected; this example sets every key to its default except two target-specific ones: `defaultTestCmd`, which you must replace with your repository's own check (the default runs this repository's tests), and `architectureDoc` (the default is `docs/factory/architecture.md`, this repository's doc; the example's `docs/architecture.md` stands for your own):
 
 ```json
@@ -243,7 +245,7 @@ Open <http://127.0.0.1:7317> (or your `port`) for the UI, where you decide gates
 factory status        # counts, active items, open gates, waiting items
 ```
 
-`--port n` goes after the command (`factory status --port 7318`) and overrides `port` in config. Client commands read only `config.json`, not `config.local.json`: if you set `port` in the local overlay, pass the same `--port` to every client command (`status`, `add`, `start`, `forward`, ...). To keep the daemon running, use a systemd `--user` unit (`~/.config/systemd/user/factory.service`):
+`--port n` goes after the command (`factory status --port 7318`) and overrides `port` in config. Without it, client commands (`status`, `add`, `start`, `forward`, ...) read `port` from `config.local.json` laid over `config.json`, and refuse (exit 1) when the daemon on that port serves another repository; that is what lets two repositories on one machine each run a daemon. To keep the daemon running, use a systemd `--user` unit (`~/.config/systemd/user/factory.service`):
 
 ```ini
 [Unit]
@@ -296,11 +298,14 @@ factory start --all       # queue every ready leaf
 **Commands** (`factory --help` has the full usage):
 
 - `daemon [--port n]` — run the daemon in the foreground.
+- `init --check [--json] [--port n]` — check the repository's prerequisites (Node, GitHub `origin`, `origin/main`, `omp`, `gh` login; `yq`/`jq` optional) and print each missing one with its fix; also lists existing `.factory/` files, protection on `main`, the port and who answers on it, the first free port, and candidate test commands and design docs. Writes nothing; exit 1 if a prerequisite is missing.
+- `init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) --state personal|shared [--port n] [--dry-run] [--force]` — write `.factory/config.json` (only those keys) and `.factory/.gitignore`; a port other than 7317 goes to `.factory/config.local.json`. Refuses to overwrite an existing config without `--force`, and refuses symlinked `.factory` files, a `git.commitState` in `config.local.json` that contradicts `--state`, and a port file git would not ignore; `--dry-run` prints the files and writes nothing. Does not commit, push or start the daemon (D-173). Run it, and the daemon, from the repository's main checkout, not a linked worktree.
 - `status [--json]` — counts, active items, open gates, waiting items.
 - `show <id> [--json]` — item detail with runs and gates.
 - `brief <id>` — markdown brief of an item (children, runs, gates, latest plan proposal, last retro).
 - `add --title T [--type TYPE] [--parent id] [--project KEY] [--body BODY] [--spec path] [--tier heavy|standard|light] [--template change|plan|learn] [--test-cmd c] [--depends-on 1,2] [--ready]` — create an item; prints its id.
 - `project add KEY --name N [--description D]`, `projects` — create and list projects (KEY: A–Z, then up to 9 of A–Z or 0–9).
+- `move <id> (--project KEY | --none)` — put an item in a project, move it to another, or take it out of any. The item gets the next `KEY-n` in the target project (or none); its old label is retired and never reused, so moving back gives a new number. An unknown project exits 1 with `not_found`. **Only that item moves:** its children keep the project they have. Children take a parent's project only when created, so move each child you want to follow.
 - `import <prd-dir> [--dry-run]` — import a PRD directory as a work-item tree (needs `yq`, `jq`).
 - `start <id...> | --all` — queue ready leaves (`ready` → `queued`).
 - `forward <gate-id> [--note N]` — accept and move on: Merge (`forward <merge-gate> --note ok`), Keep spending (`forward <cost-gate>`), Create children (`forward <plan-gate>`), Apply proposals (`forward <learn-gate> --note "route 2 skip"`); on a review failure gate opened before D-162, Open PR as-is when the latest test passed at the branch tip. Per gate kind: [Gate actions](docs/factory/architecture.md#5-the-change-loop).

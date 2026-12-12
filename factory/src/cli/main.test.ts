@@ -280,6 +280,33 @@ test('project add, projects, add --project; show prints KEY-n', async () => {
   assert.match(stdout, new RegExp(`^ {2}#${kid} CLI-2 PK run -$`, 'm'));
 });
 
+test('move: into, between and out of projects; children stay; unknown project refused', async () => {
+  await run('project', 'add', 'MVA', '--name', 'a'); await run('project', 'add', 'MVB', '--name', 'b');
+  const a = await add('--title', 'MA');
+  const kid = await add('--title', 'MK', '--parent', String(a));
+  assert.equal(await run('move', String(a), '--project', 'MVA'), 0, stderr);
+  assert.match(stdout, new RegExp(`^#${a}: no project -> MVA-1\\n1 children stay in their projects\n$`));
+  assert.equal(store.getItem(kid).project_key, null);
+  const late = await add('--title', 'ML', '--parent', String(a)); // created after the move: inherits MVA
+  assert.equal(store.getItem(late).project_key, 'MVA');
+  assert.equal(await run('move', String(a), '--project', 'MVB'), 0, stderr);
+  assert.match(stdout, /MVA-1 -> MVB-1 \(MVA-1 is retired/);
+  assert.equal(store.getItem(late).project_key, 'MVA');
+  assert.equal(await run('move', String(a), '--project', 'MVB'), 0, stderr);
+  assert.match(stdout, /already in MVB-1/);
+  assert.equal(await run('show', String(a)), 0, stderr);
+  assert.match(stdout, new RegExp(`^#${a} MVB-1 `, 'm'));
+  assert.equal(await run('move', String(a), '--project', 'NOPE'), 1);
+  assert.match(stderr, /^not_found:/);
+  assert.equal(store.getItem(a).project_key, 'MVB');
+  assert.equal(await run('move', String(a), '--none'), 0, stderr);
+  assert.match(stdout, /MVB-1 -> no project/);
+  assert.deepEqual([store.getItem(a).project_key, store.getItem(a).project_seq], [null, null]);
+  assert.equal(store.getItem(late).project_key, 'MVA');
+  assert.equal(await run('move', '99999', '--none'), 1);
+  for (const args of [['move', String(a)], ['move', String(a), '--none', '--project', 'MVA'], ['move', '--none']]) assert.equal(await run(...args), 64, args.join(' '));
+});
+
 const until = async (cond: () => boolean) => { for (let i = 0; i < 100 && !cond(); i++) await new Promise((r) => setTimeout(r, 50)); assert.ok(cond(), `timed out; stdout: ${stdout}`); };
 const sigint = () => void process.emit('SIGINT');
 
@@ -526,7 +553,7 @@ test('a permanent SSE HTTP error is an API error (exit 1), not a retry loop', as
  * (`partial`) after a 200 header and half a JSON body. `before` runs on every request ahead of forwarding it.
  */
 async function faultyProxy() {
-  const fault = { prefix: '', fail: 0, hits: 0, partial: false, delay: 0, before: (_url: string): number | void => {} };
+  const fault = { prefix: '', fail: 0, hits: 0, partial: false, cut: 0, delay: 0, before: (_url: string): number | void => {} };
   // `holdAfter`: once an SSE frame matches it is sent, every later frame waits for `release()`.
   const hold: { re?: RegExp; held?: string[]; res?: http.ServerResponse } = {};
   const release = () => { hold.re = undefined; for (const b of hold.held ?? []) hold.res?.write(b); hold.held = undefined; };
@@ -542,6 +569,12 @@ async function faultyProxy() {
       return;
     }
     const up = http.request({ host: '127.0.0.1', port: Number(port), path: req.url, method: req.method, headers: req.headers }, (r) => {
+      if (fault.cut > 0 && req.method === 'PATCH') { // the daemon applied it; the client gets a 200 and half a body
+        fault.cut--; r.resume();
+        res.writeHead(200, { 'content-type': 'application/json', 'content-length': '1000' });
+        res.write('{"item', () => req.socket.destroy());
+        return;
+      }
       res.writeHead(r.statusCode!, r.headers);
       if (!hold.re || !req.url!.startsWith('/events')) return void r.pipe(res);
       hold.res = res; hold.held = undefined;
@@ -671,6 +704,23 @@ test('a mutation whose response body is cut after HTTP 200 still reports success
     assert.equal(await cli(['undep', '1', '2', '--port', px.port]), 0, stderr);
     assert.match(stdout, /removed dep 1 -> 2/);
     assert.equal(px.fault.hits, 1);
+  } finally { px.close(); }
+});
+
+test('move whose response body is cut after HTTP 200 still succeeds, reading the label back or saying it could not', async () => {
+  await run('project', 'add', 'MVC', '--name', 'c');
+  const a = await add('--title', 'MC');
+  const px = await faultyProxy();
+  try {
+    for (const [getsCut, expected] of [[0, /^#\d+: no project -> MVC-1\n$/], [1, /moved; the new label could not be read/]] as const) {
+      px.fault.cut = 1;
+      // the read-back is the first GET after the PATCH: cut it too in the second round
+      px.fault.before = (url) => { if (getsCut && px.fault.cut === 0 && url === `/api/items/${a}`) { px.fault.partial = true; px.fault.prefix = '/api/items/'; px.fault.fail = 1; px.fault.before = () => {}; } };
+      assert.equal(await cli(['move', String(a), '--project', 'MVC', '--port', px.port]), 0, stderr);
+      assert.match(stdout, expected);
+      assert.equal(store.getItem(a).project_key, 'MVC');
+      await run('move', String(a), '--none');
+    }
   } finally { px.close(); }
 });
 

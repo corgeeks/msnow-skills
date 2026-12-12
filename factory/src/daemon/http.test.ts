@@ -46,10 +46,11 @@ async function sse(url: string, n: number, headers: Record<string, string> = {},
 }
 
 test('health, items CRUD, PATCH CAS, validation, unknown route', async (t) => {
-  const { call } = await setup(t);
+  const { call, dir } = await setup(t);
   const h = await call('GET', '/api/health');
   assert.equal(h.json.ok, true);
   assert.equal(h.json.pid, process.pid);
+  assert.equal(h.json.root, dir);
   assert.equal(h.json.maxParallel, 3);
   assert.ok(h.json.schemaVersion >= 1);
 
@@ -335,6 +336,20 @@ test('static: SPA fallback, missing asset 404, traversal guard, not-built note',
   }
   const bare = await setup(t, false);
   assert.match(await (await fetch(`${bare.base}/`)).text(), /UI not built/);
+});
+
+test('D-100: HTML answers send frame-ancestors none; /api JSON and hashed assets do not', async (t) => {
+  const { base, dir } = await setup(t);
+  mkdirSync(join(dir, 'ui', 'assets'));
+  writeFileSync(join(dir, 'ui', 'assets', 'index-abc123.js'), 'console.log(1)');
+  const csp = "frame-ancestors 'none'";
+  for (const p of ['/', '/runs/5']) assert.equal((await fetch(base + p)).headers.get('content-security-policy'), csp, p);
+  const bare = await setup(t, false);
+  assert.equal((await fetch(`${bare.base}/`)).headers.get('content-security-policy'), csp, 'not-built page');
+  assert.equal((await fetch(`${base}/api/health`)).headers.get('content-security-policy'), null);
+  const asset = await fetch(`${base}/assets/index-abc123.js`);
+  assert.equal(asset.headers.get('content-security-policy'), null);
+  assert.equal(asset.headers.get('cache-control'), 'max-age=31536000, immutable');
 });
 
 test('an unknown template is a 400 on POST, batch and PATCH; a known one is stored', async (t) => {
