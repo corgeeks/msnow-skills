@@ -11,7 +11,7 @@ Three skills ship from this repo:
 |-------|--------------|
 | **prd** | Create, plan (research + task breakdown), and implement PRDs. Supports **umbrella PRDs** (decompose a large effort into a slate of child PRDs whose progress rolls up to the parent) and is **resilient to interruptions** (an `in-progress` status + log checkpoints let a new session resume a task a previous one left unfinished). |
 | **breakdown** | Analyze an existing PRD and recommend — then, on confirmation, apply — splitting oversized tasks into subtasks or decomposing the PRD into an umbrella of child PRDs. |
-| **software-factory** | Drive the [software factory](#software-factory) on the human's behalf: reach or start the daemon, write work items, queue and follow them (`wait`, `watch`), and bring gates to the human, deciding none itself. Needs the factory installed; the skill does not install it. |
+| **software-factory** | Drive the [software factory](#software-factory) on the human's behalf: reach or start the daemon, write work items, queue and follow them (`wait`, `watch`), and bring gates to the human, deciding none itself. Say "I want to use the factory in this repo" and it installs the program, sets the repository up and starts the daemon, asking you only for your choices. |
 
 The repo also ships a local software factory that drives work items through build, test, review, PR, and merge; see [Software factory](#software-factory).
 
@@ -36,7 +36,11 @@ is what lets `breakdown` reuse `prd` via `../prd/`.
 
 Install `prd` with `breakdown` — `breakdown` builds on `prd`'s scripts and schema. `software-factory` stands alone.
 
-This installs the skills only. The software factory is a Node program installed from a checkout; see [Software factory](#software-factory).
+**To use the software factory in a repository**, install the skill, open your agent in that repository and say:
+
+> I want to use the factory in this repo
+
+The skill installs the factory program if it is missing (telling you what and where first), checks the prerequisites, asks for your choices, shows what will change, and only on your yes sets the repository up and starts the daemon. It adds no work items and spends nothing. See [Software factory](#software-factory) for the steps, to do them by hand, and for updating (one place: [Upgrade](#5-upgrade)).
 
 ## Requirements
 
@@ -148,7 +152,7 @@ roll up on their own, so this hook only covers manual edits.
 
 A local daemon that runs **build → test → review → PR → merge gate → merge → retro** over omp sessions, each task in its own git worktree. This section is a step-by-step guide to running it against an existing repository. Design and decision log: [docs/factory/architecture.md](docs/factory/architecture.md).
 
-The factory lives in this checkout (`factory/` is the daemon and CLI, `factory/ui` the React UI). It is not installed into the repository it works on: that repository only gains a `.factory/` directory.
+The factory program is installed once per user, from a GitHub Release. It is not installed into the repository it works on: that repository only gains a `.factory/` directory. The main path is `npx skills add corgeeks/msnow-skills` and then telling your agent "I want to use the factory in this repo"; sections 1 to 4 say what it does, and what to run yourself if you have no agent. (Contributors can run it from a msnow-skills checkout: `factory/` is the daemon and CLI, `factory/ui` the React UI.)
 
 ### 1. Prerequisites
 
@@ -161,7 +165,16 @@ The target repository needs a GitHub `origin` and a `main` branch pushed to it: 
 
 ### 2. Install
 
-From a msnow-skills checkout:
+With the skill installed, the agent installs the program when `factory --version` is missing or older than the skill needs, after telling you what it will do. By hand, run the skill's installer. It needs `curl`, `tar` and Node ≥ 24.15, and downloads only from GitHub:
+
+```bash
+bash <skill-dir>/scripts/install-factory.sh                    # newest release; --version X.Y.Z pins one
+factory --version
+```
+
+`<skill-dir>` is where `npx skills` put the skill, e.g. `.claude/skills/software-factory` (or `~/.claude/skills/software-factory` with `-g`). The installer unpacks the release to `${XDG_DATA_HOME:-~/.local/share}/msnow-factory/<version>/`, points `current` at it and writes the shim `${XDG_BIN_HOME:-~/.local/bin}/factory`, which it prints; add that directory to `PATH` if it says so. Each release is checked against its `SHA256SUMS`. To update later, see [Upgrade](#5-upgrade).
+
+**From a checkout** (contributors):
 
 ```bash
 npm ci --prefix factory
@@ -169,11 +182,21 @@ npm run build:ui --prefix factory
 (cd factory && npm link)           # puts `factory` on PATH; `npm link --prefix factory` would not
 ```
 
-Without the link, use `node <checkout>/factory/src/cli/main.ts <command>` in place of `factory <command>`.
+Without the link, use `node <checkout>/factory/src/cli/main.ts <command>` in place of `factory <command>`. A checkout's `factory --version` prints `dev`.
 
 ### 3. Set up the target repository
 
-`factory init --check` (in the target repository) lists every missing prerequisite below with the command that fixes it, plus a free port and candidate test commands. `factory init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) --state personal|shared [--port n]` then writes the config and `.gitignore` described here (`--dry-run` shows them first). Or write them by hand:
+**With an agent**, say "I want to use the factory in this repo" in the repository's main checkout. The skill ([`workflows/Setup.md`](skills/software-factory/workflows/Setup.md)):
+
+1. finds the program, or installs or upgrades it as in section 2;
+2. runs `factory init --check --json`. For each missing prerequisite (Node, `omp`, `gh` login, GitHub `origin`, `origin/main`) it tells you what to do and stops; it installs or works around nothing;
+3. asks only your choices, each with what it found as the suggestion: the test command, the design doc or none, personal or shared state (with the public-repository warning below), the port if the default is taken by another daemon, and turning off protection on `main` if it found any;
+4. runs `factory init … --dry-run` and shows the files, the commit it will push to `origin/main` and the protection change. It goes on only on your explicit yes;
+5. runs `factory init`, commits `.factory/config.json` and `.factory/.gitignore`, pushes to `origin/main` and, if you agreed, turns protection off with `gh`;
+6. starts `factory daemon` as a background service and checks `factory status` and that the daemon's health `root` is this repository;
+7. stops. It does not add or start work items, which spends money.
+
+**By hand**: `factory init --check` (in the target repository) lists every missing prerequisite below with the command that fixes it, plus a free port and candidate test commands. `factory init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) --state personal|shared [--port n]` then writes the config and `.gitignore` described here (`--dry-run` shows them first), and you commit and push them yourself. Or write them by hand:
 
 Create `.factory/config.json` in the repository root. Every key is optional and unknown keys are rejected; this example sets every key to its default except two target-specific ones: `defaultTestCmd`, which you must replace with your repository's own check (the default runs this repository's tests), and `architectureDoc` (the default is `docs/factory/architecture.md`, this repository's doc; the example's `docs/architecture.md` stands for your own):
 
@@ -233,7 +256,7 @@ Commit `.factory/config.json` and `.factory/.gitignore` and push them to `origin
 
 ### 4. Run it
 
-From the target repository root:
+The agent starts the daemon as a background service. By hand, from the target repository root:
 
 ```bash
 factory daemon        # foreground; Ctrl-C stops it
@@ -254,13 +277,15 @@ Description=Software factory daemon
 [Service]
 Type=simple
 WorkingDirectory=/path/to/target-repo
-ExecStart=/usr/bin/env node /path/to/msnow-skills/factory/src/daemon/main.ts
+ExecStart=%h/.local/bin/factory daemon
 KillMode=control-group
 TimeoutStopSec=15s
 
 [Install]
 WantedBy=default.target
 ```
+
+`ExecStart` is the shim path the installer printed; from a checkout, use `/usr/bin/env node /path/to/msnow-skills/factory/src/daemon/main.ts`. Either way `node` must be on the unit's `PATH` (add `Environment=PATH=...` for a version manager's Node).
 
 **First small loop.** Add a small, well-specified task as `ready`, queue it, and follow it:
 
@@ -321,15 +346,15 @@ Factory-made commits are unsigned (`commit.gpgsign=false`), because an interacti
 
 ### 5. Upgrade
 
-The daemon does not restart itself after you update the factory (D-35). In the msnow-skills checkout:
+This is the one place that describes updating. `npx skills update` updates the skill, not the program; the program updates with `factory upgrade`. The daemon does not restart itself after an update (D-35). With a release install:
 
 ```bash
-git pull
-npm ci --prefix factory
-npm run build:ui --prefix factory
+factory upgrade                    # newest published release; --version X.Y.Z installs that one (also a rollback)
 ```
 
-Then stop the running daemon (Ctrl-C, or `systemctl --user restart factory`) and start it again in each target repository. The `npm link` keeps pointing at the checkout. Database migrations run when the daemon opens its DB and are forward-only: there is no downgrade, so after upgrading do not run an older checkout against the same DB.
+`factory upgrade` downloads the new release's own installer and runs it: it unpacks the new version next to the old one and moves `current` and the shim to it, keeping the previous version. A running daemon keeps its old files until you restart it. To repair a damaged install, run the skill's `install-factory.sh --version <the installed version>`: it unpacks that release again over the broken copy. In a msnow-skills checkout, update with `git pull`, `npm ci --prefix factory` and `npm run build:ui --prefix factory` instead (`factory upgrade` refuses there).
+
+Then stop the running daemon (Ctrl-C, or `systemctl --user restart factory`) and start it again in each target repository. Database migrations run when the daemon opens its DB and are forward-only: there is no downgrade, so after upgrading do not run an older version against the same DB, including with `factory upgrade --version`.
 
 ### 6. CI/CD for the target repository
 
@@ -337,16 +362,11 @@ The factory needs none. If the repository already has CI, its check results are 
 
 ### 7. Release management
 
-Consumers run the factory from a msnow-skills checkout, so a release is a marker on `main`, not a package. Cut one from `main` with an annotated tag `factory-vMAJOR.MINOR.PATCH`:
+release-please cuts releases (D-171, D-172); nobody tags by hand. It keeps a release PR open that bumps `factory/package.json` and `factory/CHANGELOG.md` from the Conventional Commit subjects on `main` that touch `factory/`: `fix(factory): …` is PATCH, `feat(factory): …` MINOR, `feat(factory)!: …` or a `BREAKING CHANGE:` footer MAJOR (a removed or renamed config key, or a DB migration older versions cannot read). Other subjects are not released; a `Release-As: X.Y.Z` footer forces a version. When you squash-merge a factory PR, type such a subject in the commit title field of the merge dialog: with the repository's current `squash_merge_commit_title` setting, a single-commit PR otherwise lands under its commit's subject, not the PR title (D-171).
 
-```bash
-git switch main && git pull
-git tag -a factory-v1.2.3 -m "factory v1.2.3"
-git push origin factory-v1.2.3
-gh release create factory-v1.2.3 --generate-notes
-```
+Merging the release PR creates the tag `factory-vX.Y.Z` and a draft release. The `Release` workflow then runs the checks and `factory/scripts/release-smoke.sh`, uploads `msnow-factory.tar.gz`, `install-factory.sh` and `SHA256SUMS`, downloads them again to verify, and publishes the release; installers see only published releases. If that run fails, the release stays a draft: fix the cause and run the `Release` workflow by hand ("Run workflow") with the tag. A published release is never changed; fix it with a new patch release.
 
-Bump MAJOR for a breaking config or schema change (a removed or renamed config key, or a DB migration that older checkouts cannot read); MINOR for new commands, config keys or behaviour; PATCH for fixes. To pin a consumer, `git fetch --tags && git checkout factory-v1.2.3` in its checkout, then skip Upgrade's `git pull` (a tag checkout is a detached HEAD, so it would fail) and run its `npm ci --prefix factory` and `npm run build:ui --prefix factory`, then restart the daemon; to track the latest, stay on `main`.
+The repository needs "Allow GitHub Actions to create and approve pull requests" on (Settings → Actions → General) for release-please to open its PR.
 
 ## Layout
 
@@ -365,8 +385,11 @@ msnow-skills/
 │   │   ├── SKILL.md
 │   │   └── reference/      # heuristics
 │   └── software-factory/
-│       └── SKILL.md        # how an agent drives the factory CLI
+│       ├── SKILL.md        # how an agent drives the factory CLI
+│       ├── workflows/      # Setup: "I want to use the factory in this repo"
+│       └── scripts/        # install-factory.sh: installs or upgrades the factory from a release
 ├── factory/                # software factory: daemon, CLI, shared types, tests
+│   ├── scripts/            # pack-release.sh, release-smoke.sh
 │   └── ui/                 # React UI (devDependency-only package)
 ├── .factory/               # config.json, factory.db (committed); main/, live/, worktrees/ (gitignored)
 └── docs/factory/

@@ -1,0 +1,74 @@
+# Factory releases (D-171, D-172). release-please keeps the release PR open; merging it creates the
+# factory-vX.Y.Z tag and a draft release. This run then checks, packs, uploads, re-downloads and verifies
+# the assets, and only then publishes the release. A failed run leaves the draft: finish it with
+# "Run workflow" and its tag. A published release is never edited; fix it with a new patch release.
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '.factory/**'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Draft release to finish, e.g. factory-v1.2.3'
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    outputs:
+      created: ${{ steps.rp.outputs['factory--release_created'] }}
+      tag: ${{ steps.rp.outputs['factory--tag_name'] }}
+    steps:
+      - id: rp
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+
+  publish:
+    needs: release-please
+    if: always() && (github.event_name == 'workflow_dispatch' || (needs.release-please.result == 'success' && needs.release-please.outputs.created == 'true'))
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || needs.release-please.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check the tag is an unpublished factory release
+        run: |
+          [[ $TAG =~ ^factory-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a factory release tag: $TAG"; exit 1; }
+          [[ $(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft -q .isDraft) == true ]] || { echo "$TAG is not a draft release"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }} # a bare name would prefer a same-named branch
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '^26.14.0' # factory engines: >=24.15
+      - name: Git identity for tests
+        run: |
+          git config --global user.name "github-actions"
+          git config --global user.email "github-actions@users.noreply.github.com"
+      - name: Factory install, test, typecheck; UI install, build, typecheck
+        run: |
+          npm ci --prefix factory --prefer-offline --no-audit --no-fund && npm test --prefix factory && npm run typecheck --prefix factory && npm ci --prefix factory/ui --prefer-offline --no-audit --no-fund && npm run build:ui --prefix factory && npm --prefix factory/ui run typecheck
+      - name: Release smoke test
+        run: bash factory/scripts/release-smoke.sh
+      - name: Pack
+        run: bash factory/scripts/pack-release.sh "${TAG#factory-v}" release-assets
+      - name: Upload
+        run: gh release upload "$TAG" release-assets/* --clobber
+      - name: Download again and verify
+        run: |
+          gh release download "$TAG" -D release-check
+          cd release-check && sha256sum -c SHA256SUMS
+      - name: Publish
+        run: gh release edit "$TAG" --draft=false --latest

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { once } from 'node:events';
-import { realpathSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { loadConfig } from '../shared/config.ts';
@@ -14,9 +14,11 @@ import { applyInit, checkInit, failed, formatReport, InitRefused, planInit, type
 import { deriveStatus, statusSequence, type ReportedState, type StatusSnapshot } from './herdr-status.ts';
 
 const USAGE = `usage: factory <command> [--port n]
+       factory --version                 the installed version, or dev in a msnow-skills checkout
 
 commands:
   daemon [--port n]                       run the daemon in the foreground
+  upgrade [--version X.Y.Z]               install the newest published release (or that one); then restart each daemon
   init --check [--json] [--port n]        check this repository's prerequisites (writes nothing; exit 1 if any is missing)
   init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) --state personal|shared [--port n] [--dry-run] [--force]
                                           write .factory/config.json, .factory/.gitignore and, for a non-default port, .factory/config.local.json
@@ -42,7 +44,7 @@ commands:
 exit codes: 0 ok (wait: item done), 1 API or import error, or the daemon on the port serves another repository, 2 daemon unreachable, 64 usage;
   wait only: 3 a gate is open, 4 timeout, 5 item cancelled
 
-If \`factory\` is not on PATH: node <factory-checkout>/factory/src/cli/main.ts <command>
+If \`factory\` is not on PATH: bash <software-factory skill>/scripts/install-factory.sh, or from a checkout node <factory-checkout>/factory/src/cli/main.ts <command>
 `;
 
 class UsageError extends Error {}
@@ -70,6 +72,7 @@ const COMMANDS: Record<string, Opts> = {
   move: { project: { type: 'string' }, none: { type: 'boolean' } },
   undep: {},
   import: { 'dry-run': { type: 'boolean' } },
+  upgrade: { version: { type: 'string' } },
   start: { all: { type: 'boolean' } },
   forward: { note: { type: 'string' } },
   back: { note: { type: 'string' } },
@@ -89,6 +92,7 @@ function int(s: string | undefined, what: string): number {
 export async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   if (cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(USAGE); return 0; }
+  if (cmd === '--version') { out(version()); return 0; }
   try {
     if (cmd === undefined || !Object.hasOwn(COMMANDS, cmd)) throw new UsageError(cmd === undefined ? 'missing command' : `unknown command ${cmd}`);
     let parsed;
@@ -100,6 +104,7 @@ export async function main(argv: string[]): Promise<number> {
     const port = v.port !== undefined ? int(v.port as string, '--port') : undefined;
     if (port !== undefined && port > 65535) throw new UsageError('--port must be at most 65535'); // fetch rejects such a URL before connecting
     if (cmd === 'daemon') return await daemon(port);
+    if (cmd === 'upgrade') return upgrade(v.version as string | undefined);
     if (cmd === 'init') return await init(v, port, pos);
     // Without --port, the port comes from this repo's config, which may be the default another repo's daemon holds: the first request checks whose daemon answers.
     const api = port !== undefined ? createClient(port) : rootChecked(mainWorktreeRoot());
@@ -740,6 +745,20 @@ function daemon(port: number | undefined): Promise<number> {
     process.off('SIGINT', onInt).off('SIGTERM', onTerm);
     resolve(code ?? (sig ? 1 : 0));
   }));
+}
+
+/** `dev` when the package runs from a msnow-skills checkout (its parent has `.git`), else the version the release stamped into package.json. */
+function version(): string {
+  if (existsSync(new URL('../../../.git', import.meta.url))) return 'dev';
+  return JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version ?? 'dev';
+}
+
+/** Runs the installer this release shipped in bootstrap mode: it fetches the newest (or named) release's own installer and runs that (D-172). */
+function upgrade(want: string | undefined): number {
+  if (want !== undefined && !/^\d+\.\d+\.\d+$/.test(want)) throw new UsageError('--version must be X.Y.Z');
+  if (version() === 'dev') { err('factory: this is a msnow-skills checkout; update it with git pull (README, Upgrade)'); return 1; }
+  const script = fileURLToPath(new URL('../../../skills/software-factory/scripts/install-factory.sh', import.meta.url));
+  return spawnSync('bash', [script, ...(want ? ['--version', want] : [])], { stdio: 'inherit' }).status ?? 1;
 }
 
 if (import.meta.main) {

@@ -67,7 +67,7 @@ function RunView({ id }: { id: number }) {
         </Surface>
       )}
       <Surface title="Trace">
-        <Trace run={run} nodes={node_runs} />
+        <Trace run={run} nodes={node_runs} gates={gates} />
       </Surface>
       {gates.length > 0 && (
         <Surface title="Gates">

@@ -50,12 +50,17 @@ export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
 export const templateGraph = (t: string): TemplateGraph | undefined =>
   Object.hasOwn(TEMPLATE_GRAPHS, t) ? TEMPLATE_GRAPHS[t as keyof typeof TEMPLATE_GRAPHS] : undefined;
 
+/** Nodes with an open gate on them: the graph shows them as awaiting, and the trace marks their latest row. */
+export const awaitingNodes = (gates: Gate[]): Set<string> =>
+  new Set(gates.filter((g) => g.closed_at === null).map((g) => g.node));
+
 /** Template graph decorated with each node's latest run, iteration count, and open gate. */
 export function workflowNodes(graph: TemplateGraph, nodeRuns: NodeRun[], gates: Gate[]): FlowNode[] {
+  const open = awaitingNodes(gates);
   return graph.nodes.map((n) => {
     const runs = nodeRuns.filter((r) => r.node === n.id);
     const latest = runs.at(-1);
-    const awaiting = gates.some((g) => g.node === n.id && g.closed_at === null);
+    const awaiting = open.has(n.id);
     const sub = [runs.length > 1 ? `×${runs.length}` : '', awaiting ? 'awaiting decision' : ''].filter(Boolean).join(' · ');
     return { ...n, status: awaiting ? 'awaiting' : latest?.status, sublabel: sub || undefined };
   });
