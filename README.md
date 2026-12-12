@@ -11,7 +11,7 @@ Three skills ship from this repo:
 |-------|--------------|
 | **prd** | Create, plan (research + task breakdown), and implement PRDs. Supports **umbrella PRDs** (decompose a large effort into a slate of child PRDs whose progress rolls up to the parent) and is **resilient to interruptions** (an `in-progress` status + log checkpoints let a new session resume a task a previous one left unfinished). |
 | **breakdown** | Analyze an existing PRD and recommend — then, on confirmation, apply — splitting oversized tasks into subtasks or decomposing the PRD into an umbrella of child PRDs. |
-| **software-factory** | Drive the [software factory](#software-factory) on the human's behalf: reach or start the daemon, write work items, queue and follow them (`wait`, `watch`), and bring gates to the human, deciding none itself. Needs the factory installed; the skill does not install it. |
+| **software-factory** | Drive the [software factory](#software-factory) on the human's behalf: reach or start the daemon, write work items, queue and follow them (`wait`, `watch`), and bring gates to the human, deciding none itself. Say "I want to use the factory in this repo" and it installs the program, sets the repository up and starts the daemon, asking you only for your choices. |
 
 The repo also ships a local software factory that drives work items through build, test, review, PR, and merge; see [Software factory](#software-factory).
 
@@ -36,7 +36,11 @@ is what lets `breakdown` reuse `prd` via `../prd/`.
 
 Install `prd` with `breakdown` — `breakdown` builds on `prd`'s scripts and schema. `software-factory` stands alone.
 
-This installs the skills only. The software factory is a Node program installed from a checkout; see [Software factory](#software-factory).
+**To use the software factory in a repository**, install the skill, open your agent in that repository and say:
+
+> I want to use the factory in this repo
+
+The skill installs the factory program if it is missing (telling you what and where first), checks the prerequisites, asks for your choices, shows what will change, and only on your yes sets the repository up and starts the daemon. It adds no work items and spends nothing. See [Software factory](#software-factory) for the steps, to do them by hand, and for updating (one place: [Upgrade](#5-upgrade)).
 
 ## Requirements
 
@@ -148,7 +152,7 @@ roll up on their own, so this hook only covers manual edits.
 
 A local daemon that runs **build → test → review → PR → merge gate → merge → retro** over omp sessions, each task in its own git worktree. This section is a step-by-step guide to running it against an existing repository. Design and decision log: [docs/factory/architecture.md](docs/factory/architecture.md).
 
-The factory is installed per user from a GitHub Release, or run from a msnow-skills checkout (`factory/` is the daemon and CLI, `factory/ui` the React UI). It is not installed into the repository it works on: that repository only gains a `.factory/` directory.
+The factory program is installed once per user, from a GitHub Release. It is not installed into the repository it works on: that repository only gains a `.factory/` directory. The main path is `npx skills add corgeeks/msnow-skills` and then telling your agent "I want to use the factory in this repo"; sections 1 to 4 say what it does, and what to run yourself if you have no agent. (Contributors can run it from a msnow-skills checkout: `factory/` is the daemon and CLI, `factory/ui` the React UI.)
 
 ### 1. Prerequisites
 
@@ -161,14 +165,14 @@ The target repository needs a GitHub `origin` and a `main` branch pushed to it: 
 
 ### 2. Install
 
-With the software-factory skill installed (`npx skills add corgeeks/msnow-skills`), run its installer. It needs `curl`, `tar` and Node ≥ 24.15, and downloads only from GitHub:
+With the skill installed, the agent installs the program when `factory --version` is missing or older than the skill needs, after telling you what it will do. By hand, run the skill's installer. It needs `curl`, `tar` and Node ≥ 24.15, and downloads only from GitHub:
 
 ```bash
 bash <skill-dir>/scripts/install-factory.sh                    # newest release; --version X.Y.Z pins one
 factory --version
 ```
 
-`<skill-dir>` is where `npx skills` put the skill, e.g. `.claude/skills/software-factory` (or `~/.claude/skills/software-factory` with `-g`). The installer unpacks the release to `${XDG_DATA_HOME:-~/.local/share}/msnow-factory/<version>/`, points `current` at it and writes the shim `${XDG_BIN_HOME:-~/.local/bin}/factory`, which it prints; add that directory to `PATH` if it says so. Each release is checked against its `SHA256SUMS`.
+`<skill-dir>` is where `npx skills` put the skill, e.g. `.claude/skills/software-factory` (or `~/.claude/skills/software-factory` with `-g`). The installer unpacks the release to `${XDG_DATA_HOME:-~/.local/share}/msnow-factory/<version>/`, points `current` at it and writes the shim `${XDG_BIN_HOME:-~/.local/bin}/factory`, which it prints; add that directory to `PATH` if it says so. Each release is checked against its `SHA256SUMS`. To update later, see [Upgrade](#5-upgrade).
 
 **From a checkout** (contributors):
 
@@ -182,7 +186,17 @@ Without the link, use `node <checkout>/factory/src/cli/main.ts <command>` in pla
 
 ### 3. Set up the target repository
 
-`factory init --check` (in the target repository) lists every missing prerequisite below with the command that fixes it, plus a free port and candidate test commands. `factory init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) --state personal|shared [--port n]` then writes the config and `.gitignore` described here (`--dry-run` shows them first). Or write them by hand:
+**With an agent**, say "I want to use the factory in this repo" in the repository's main checkout. The skill ([`workflows/Setup.md`](skills/software-factory/workflows/Setup.md)):
+
+1. finds the program, or installs or upgrades it as in section 2;
+2. runs `factory init --check --json`. For each missing prerequisite (Node, `omp`, `gh` login, GitHub `origin`, `origin/main`) it tells you what to do and stops; it installs or works around nothing;
+3. asks only your choices, each with what it found as the suggestion: the test command, the design doc or none, personal or shared state (with the public-repository warning below), the port if the default is taken by another daemon, and turning off protection on `main` if it found any;
+4. runs `factory init … --dry-run` and shows the files, the commit it will push to `origin/main` and the protection change. It goes on only on your explicit yes;
+5. runs `factory init`, commits `.factory/config.json` and `.factory/.gitignore`, pushes to `origin/main` and, if you agreed, turns protection off with `gh`;
+6. starts `factory daemon` as a background service and checks `factory status` and that the daemon's health `root` is this repository;
+7. stops. It does not add or start work items, which spends money.
+
+**By hand**: `factory init --check` (in the target repository) lists every missing prerequisite below with the command that fixes it, plus a free port and candidate test commands. `factory init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) --state personal|shared [--port n]` then writes the config and `.gitignore` described here (`--dry-run` shows them first), and you commit and push them yourself. Or write them by hand:
 
 Create `.factory/config.json` in the repository root. Every key is optional and unknown keys are rejected; this example sets every key to its default except two target-specific ones: `defaultTestCmd`, which you must replace with your repository's own check (the default runs this repository's tests), and `architectureDoc` (the default is `docs/factory/architecture.md`, this repository's doc; the example's `docs/architecture.md` stands for your own):
 
@@ -242,7 +256,7 @@ Commit `.factory/config.json` and `.factory/.gitignore` and push them to `origin
 
 ### 4. Run it
 
-From the target repository root:
+The agent starts the daemon as a background service. By hand, from the target repository root:
 
 ```bash
 factory daemon        # foreground; Ctrl-C stops it
@@ -332,7 +346,7 @@ Factory-made commits are unsigned (`commit.gpgsign=false`), because an interacti
 
 ### 5. Upgrade
 
-The daemon does not restart itself after an update (D-35). With a release install:
+This is the one place that describes updating. `npx skills update` updates the skill, not the program; the program updates with `factory upgrade`. The daemon does not restart itself after an update (D-35). With a release install:
 
 ```bash
 factory upgrade                    # newest published release; --version X.Y.Z installs that one (also a rollback)
@@ -372,6 +386,7 @@ msnow-skills/
 │   │   └── reference/      # heuristics
 │   └── software-factory/
 │       ├── SKILL.md        # how an agent drives the factory CLI
+│       ├── workflows/      # Setup: "I want to use the factory in this repo"
 │       └── scripts/        # install-factory.sh: installs or upgrades the factory from a release
 ├── factory/                # software factory: daemon, CLI, shared types, tests
 │   ├── scripts/            # pack-release.sh, release-smoke.sh
