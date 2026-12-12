@@ -9,7 +9,7 @@ import { createStore } from './store.ts';
 import { runSession, type SessionOptions } from './omp.ts';
 import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
-import { cutDiff, INTERRUPTED, nextStep, RESTART_HINT, REVERTED, runChange, type ChangeContext } from './template-change.ts';
+import { cutDiff, INTERRUPTED, MERGE_RETRY, nextStep, RESTART_HINT, REVERTED, runChange, type ChangeContext } from './template-change.ts';
 import { actionLabel, costGateSpend, PROFILE_CLOSE, PROFILE_OPEN, type StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { testText } from './retro.ts';
@@ -1355,6 +1355,86 @@ test('merge fails instead of finishing when the PR was merged at another head th
   assert.match(JSON.parse(f.row('merge', 1)!.output!).error, /^PR #7 was merged at b{40}, not the approved head [0-9a-f]{40}$/);
   assert.deepEqual(f.calls.filter((c) => c[0] === 'mergePr' || (c[0] === 'commentPr' && String(c[2]).startsWith('Merge approved'))), []);
   assert.notEqual(f.store.getItem(f.item.id).status, 'done');
+});
+
+test('an approved merge that conflicts with a moved main starts a new round on the same branch and PR; the next approval merges', async (t) => {
+  const f = setup(t);
+  await runChange(f.ctx);
+  const head1 = f.store.getRun(f.runId).head_sha;
+  const forge = f.ctx.forge as unknown as { mergePr: (n: number, sha: string) => Promise<void>; prState: () => Promise<unknown> };
+  const { mergePr, prState } = forge;
+  forge.mergePr = async () => { f.calls.push(['mergePr:conflict']); throw new Error('gh pr merge 7 failed: X Pull request is not mergeable: the merge commit cannot be cleanly created.'); };
+  forge.prState = async () => ({ state: 'OPEN', headRefOid: head1, mergeable: 'CONFLICTING' });
+  f.decide('approve', 'ship it');
+  await runChange(f.ctx);
+
+  // The run is not failed: the merge row records the main the branch must take in, and a new round ran up to a new merge gate.
+  assert.equal(f.calls.filter((c) => c[0] === 'mergePr:conflict').length, 1); // a conflict is not retried
+  const merge1 = JSON.parse(f.row('merge', 1)!.output!);
+  assert.match(merge1.error, /not mergeable/);
+  assert.equal(merge1.main_sha, git(f.wt.path, ['rev-parse', 'origin/main']));
+  assert.deepEqual(f.rows().map((n) => `${n.node}${n.iteration}:${n.status}`), ['build1:completed', 'test1:completed', 'review1:completed', 'pr1:completed',
+    'merge_gate1:completed', 'merge1:failed', 'build2:completed', 'test2:completed', 'review2:completed', 'pr2:completed', 'merge_gate2:running']);
+  const build2 = f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt;
+  assert.ok(build2.includes(`## Main has moved\n\nThe human approved this branch, but it could not be merged: \`origin/main\` has moved on to \`${merge1.main_sha}\``));
+  assert.ok(!build2.includes('A second opinion on your work') && !build2.includes('The latest second opinion'));
+  const run = f.store.getRun(f.runId);
+  assert.deepEqual([run.status, f.store.getItem(f.item.id).status], ['paused', 'active']);
+  assert.notEqual(run.head_sha, head1);
+  assert.equal(f.calls.filter((c) => c[0] === 'openPr').length, 1);
+  assert.match(f.calls.filter((c) => c[0] === 'commentPr').at(-1)![2] as string, /^## Updated onto main\n\nThe approved head no longer merged cleanly/);
+  const [g2] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.equal(g2.kind, 'merge');
+
+  forge.mergePr = mergePr;
+  forge.prState = prState;
+  f.decide('approve');
+  await runChange(f.ctx);
+  assert.deepEqual(f.calls.findLast((c) => c[0] === 'mergePr'), ['mergePr', 7, run.head_sha]);
+  assert.equal(f.store.getItem(f.item.id).status, 'done');
+});
+
+test('a merge that fails for another reason is retried; one that had in fact merged counts; a lasting failure still fails the run', async (t) => {
+  const delays = MERGE_RETRY.delaysMs;
+  MERGE_RETRY.delaysMs = [0, 0];
+  t.after(() => { MERGE_RETRY.delaysMs = delays; });
+  type F = { mergePr: (n: number, sha: string) => Promise<void>; prState: () => Promise<unknown> };
+
+  // Fails once, then merges.
+  const a = setup(t);
+  await runChange(a.ctx);
+  const fa = a.ctx.forge as unknown as F;
+  const real = fa.mergePr;
+  let n = 0;
+  fa.mergePr = async (pr, sha) => { if (++n === 1) throw new Error('GraphQL: Something went wrong'); return real(pr, sha); };
+  a.decide('approve');
+  await runChange(a.ctx);
+  assert.equal(n, 2);
+  assert.deepEqual([a.store.getItem(a.item.id).status, a.row('merge', 1)!.status], ['done', 'completed']);
+
+  // The command failed but the PR is merged at the approved head.
+  const b = setup(t);
+  await runChange(b.ctx);
+  const fb = b.ctx.forge as unknown as F;
+  const head = b.store.getRun(b.runId).head_sha;
+  let merged = false;
+  fb.mergePr = async () => { merged = true; throw new Error('PR #7 not merged within 30s'); };
+  fb.prState = async () => ({ state: merged ? 'MERGED' : 'OPEN', headRefOid: head, mergeable: 'MERGEABLE' });
+  b.decide('approve');
+  await runChange(b.ctx);
+  assert.equal(b.store.getItem(b.item.id).status, 'done');
+
+  // Fails every time: three attempts, then the run fails as before.
+  const c = setup(t);
+  await runChange(c.ctx);
+  const fc = c.ctx.forge as unknown as F;
+  let tries = 0;
+  fc.mergePr = async () => { tries++; throw new Error('forge down'); };
+  c.decide('approve');
+  await runChange(c.ctx);
+  assert.equal(tries, 3);
+  assert.equal(JSON.parse(c.row('merge', 1)!.output!).error, 'forge down');
+  assert.equal(c.store.getRun(c.runId).status, 'failed');
 });
 
 test('D-119: after Request changes, test failures count against the build budget; rejecting that failure gate closes the PR', async (t) => {

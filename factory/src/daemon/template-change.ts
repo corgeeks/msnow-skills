@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { git, gitBlob, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
@@ -43,8 +44,12 @@ export type Step =
   | { kind: 'open_human_gate' | 'collect'; iteration: number; row?: NodeRun } // D-124 external
   | { kind: 'wait' | 'finalize' | 'stop' | 'retro' | 'done' | 'reject' }; // reject: a rejected decision or human gate
 
-type Out = { pre_sha?: string; rules?: string; head_sha?: string; dir?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string; tail?: string };
+type Out = { main_sha?: string; pre_sha?: string; rules?: string; head_sha?: string; dir?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string; tail?: string };
 const MERGE = GATE_ACTIONS.merge.forward!.label;
+/** Waits between attempts of a merge that failed for a reason other than a conflict (a forge error); tests shorten it. */
+export const MERGE_RETRY = { delaysMs: [5_000, 20_000] };
+/** A merge row that ended because `origin/main` moved and the PR conflicts with it: the SHA of that main. */
+const movedMain = (merge: NodeRun | undefined): string | undefined => (merge?.status === 'failed' ? parse(merge.output).main_sha : undefined);
 const parse = (s: string | null | undefined): Out => { try { return JSON.parse(s ?? '') ?? {}; } catch { return {}; } };
 const findingsOf = (s: string | null | undefined): Finding[] => (parse(s).findings ?? []).map(asFinding);
 /** SHA a failure gate may be overridden to: set only if the run's latest test node passed and recorded a head_sha. */
@@ -208,7 +213,9 @@ function afterMergeGate(rows: NodeRun[], gates: Gate[], mg: NodeRun, changes: St
   const mgGates = gates.filter((x) => x.node === 'merge_gate');
   const g = mgGates.length === rows.filter((n) => n.node === 'merge_gate').length ? latest(mgGates) : undefined;
   if (!g) return { kind: 'open_merge_gate', iteration: mg.iteration, row: mg.status === 'running' ? mg : undefined };
-  return g.decision === 'approve' ? { kind: 'merge', iteration: mg.iteration } : g.decision === 'changes' ? changes : { kind: 'stop' };
+  // An approved merge that conflicted with a moved main is not a failed run: it starts the round Request changes would, to bring main in.
+  if (g.decision === 'approve') return movedMain(lastRow(rows, 'merge', mg.iteration)) ? changes : { kind: 'merge', iteration: mg.iteration };
+  return g.decision === 'changes' ? changes : { kind: 'stop' };
 }
 
 /** D-124. Pure: the next step for an `external` run. Iteration n is one human gate and its collect; Request changes or a refused collect starts n + 1. */
@@ -347,7 +354,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         begin('options', 1, s.row, model);
         const dir = artifactDir(i); // pinned for the rest of the run by this node's output
         const prompt = buildExecutorPrompt({
-          ...common(i, w), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId), failure_output: '', sibling_outputs: siblingOutputs(store, w, i),
+          ...common(i, w), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId), failure_output: '', main_moved: '', sibling_outputs: siblingOutputs(store, w, i),
           artifacts_dir: k.stage(), output_dir: dir, interrupted: s.row !== undefined, output: templateBrief(profile!.options!.brief, { artifact_dir: dir }), opinion: '', review_findings: '',
           spent: r.cost_usd.toFixed(2), cap: String(config.caps.itemCostUsd[i.tier ?? 'standard']),
         });
@@ -416,15 +423,17 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         const failureOutput = failure?.node === 'test' ? testText(failure.output) : failure?.output ?? '';
         // D-162: the whole opinion, both severities, in the reviewer's words; the builder decides what to do with it.
         // D-119: after a Request changes the builder gets the human's note and every finding of the latest completed review instead; nothing is answered.
-        const requested = prev('merge_gate') !== undefined;
-        const opinion = requested ? [] : findingsOf(prev('review')?.output);
+        // A round that only brings a moved main in answers nothing: no request was made and the opinion was already answered.
+        const moved = movedMain(prev('merge'));
+        const requested = !moved && prev('merge_gate') !== undefined;
+        const opinion = requested || moved ? [] : findingsOf(prev('review')?.output);
         const latestReview = requested ? rows.findLast((n) => n.node === 'review' && n.status === 'completed') : undefined;
         // D-160: the answer continues the session that wrote the code. Not after an interruption (the row's own session is the one to inspect), a model change, or a lost file.
         const before = prev('build');
         const continued = opinion.length > 0 && !s.row && before?.status === 'completed' && before.model === model && before.session_file && existsSync(before.session_file)
           ? { file: before.session_file, costUsd: parse(before.output).session_cost_usd ?? before.cost_usd } : undefined;
         const prompt = buildExecutorPrompt({
-          ...common(i, w), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId), failure_output: failureOutput, sibling_outputs: siblingOutputs(store, w, i), artifacts_dir: k.stage(), output_dir: art(i).artifact_dir, interrupted: s.resume === true,
+          ...common(i, w), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId), failure_output: failureOutput, main_moved: moved ?? '', sibling_outputs: siblingOutputs(store, w, i), artifacts_dir: k.stage(), output_dir: art(i).artifact_dir, interrupted: s.resume === true,
           output: profile ? templateBrief(profile.brief, art(i)) : '',
           opinion: opinion.map((f) => `- ${f.severity === 'blocking' ? 'Would not merge until this is dealt with: ' : ''}${f.text}`).join('\n'),
           review_findings: latestReview ? reviewFindings([latestReview]).map((f) => `- ${f}`).join('\n') : '',
@@ -506,12 +515,16 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
           halt();
         } else store.updateRun(runId, { head_sha: head }); // the SHA the next merge gate diffs and pins its merge to
         const asked = r.pr_number === null ? undefined : latest(gates.filter((g) => g.decision === 'changes'));
+        // A round started by a conflicting merge (after any request): the PR says why its head changed after the approval.
+        const conflicted = rows.findLast((n) => n.node === 'merge' && movedMain(n));
+        const moved = conflicted && (!asked || (asked.closed_at ?? '') < (conflicted.ended_at ?? '')) ? movedMain(conflicted) : undefined;
         if (ov) {
           const oid = (await forge.prState(n)).headRefOid;
           halt();
           if (oid !== ov.sha) throw new Error(`PR #${n} head ${oid} is not the tested SHA ${ov.sha}`);
         }
-        await forge.commentPr(n, asked ? `## Changes requested by the human\n\n${asked.note}\n\n${md}` : md);
+        await forge.commentPr(n, moved ? `## Updated onto main\n\nThe approved head no longer merged cleanly: \`origin/main\` had moved to ${moved}. This round brings it in.\n\n${md}`
+          : asked ? `## Changes requested by the human\n\n${asked.note}\n\n${md}` : md);
         halt();
         end('completed', { output: run().pr_url });
         return;
@@ -578,7 +591,9 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         resume(); // a refused collect or a merge gate's Request changes left the run paused
         const i = item();
         const prev = lastRow(rows, 'collect', s.iteration - 1);
-        const why = s.iteration === 1 ? '' : prev?.status === 'failed' ? `\n\nThe previous attempt was refused: ${parse(prev.output).tail}`
+        const moved = movedMain(lastRow(rows, 'merge', s.iteration - 1));
+        const why = s.iteration === 1 ? '' : moved ? `\n\nThe approved files no longer merge: origin/main moved to ${moved} and the pull request conflicts with it. Bring origin/main into the branch in that worktree and resolve the conflicts first.`
+          : prev?.status === 'failed' ? `\n\nThe previous attempt was refused: ${parse(prev.output).tail}`
           : `\n\nChanges requested at the merge gate: ${latest(gates)?.note ?? '(no note)'}`;
         k.cur = s.row ?? begin('human_gate', s.iteration);
         atomic(() => {
@@ -627,7 +642,25 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
             await forge.commentPr(n, `Merge approved by the human: ${note}`);
             halt();
           }
-          await forge.mergePr(n, r.head_sha!);
+          // A forge error is retried (it may be transient, and the merge may have happened anyway). A conflict with a moved main is not
+          // retried and does not fail the run: the row records that main, and the next step is a new round on the same branch and PR.
+          for (let attempt = 0; ; attempt++) {
+            try { await forge.mergePr(n, r.head_sha!); break; } catch (e) {
+              halt();
+              const now = await forge.prState(n).catch(() => undefined);
+              halt();
+              if (now?.state === 'MERGED' && now.headRefOid === r.head_sha) break;
+              if (now?.state === 'OPEN' && now.mergeable === 'CONFLICTING') {
+                await forge.syncMain(); // the worktree's `origin/main` is now the main the branch must take in
+                halt();
+                end('failed', { output: JSON.stringify({ error: errorMessage(e), main_sha: git(w, ['rev-parse', 'origin/main']) }) });
+                return;
+              }
+              if (attempt >= MERGE_RETRY.delaysMs.length) throw e;
+              await sleep(MERGE_RETRY.delaysMs[attempt]);
+              halt();
+            }
+          }
         }
         halt();
         await forge.syncMain();
