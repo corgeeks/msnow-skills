@@ -38,20 +38,28 @@ export class GitError extends Error {
   }
 }
 
-export function git(cwd: string, args: string[], o?: { env?: NodeJS.ProcessEnv; maxBuffer?: number }): string {
+/** `raw`: stdout as is (default: trimmed), for NUL-separated lists and file contents. */
+export function git(cwd: string, args: string[], o?: { env?: NodeJS.ProcessEnv; maxBuffer?: number; raw?: boolean }): string {
   try {
-    return execFileSync('git', args, {
+    const out = execFileSync('git', args, {
       cwd,
       env: o?.env ?? { ...process.env, ...gitRemoteEnv() },
       encoding: 'utf8',
       ...(o?.maxBuffer ? { maxBuffer: o.maxBuffer } : {}),
       stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim();
+    });
+    return o?.raw ? out : out.trim();
   } catch (e) {
     const err = e as { stderr?: string; status?: number | null };
     const stderr = (err.stderr ?? '').trim();
     throw new GitError(args, stderr, typeof err.status === 'number' ? err.status : null);
   }
+}
+
+/** The bytes of blob `sha` (no text decoding: a wireframe may be an image), or undefined if it is larger than `max`. */
+export function gitBlob(cwd: string, sha: string, max: number): Buffer | undefined {
+  if (Number(git(cwd, ['cat-file', '-s', sha])) > max) return undefined;
+  return execFileSync('git', ['cat-file', 'blob', sha], { cwd, env: { ...process.env, ...gitRemoteEnv() }, maxBuffer: max, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
 /** Raw stdout of a git command, read through a bound: at most `max` bytes are kept and `truncated` says more was available (the child is killed then). */

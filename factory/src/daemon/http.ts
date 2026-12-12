@@ -1,14 +1,17 @@
 import http from 'node:http';
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
-import { symlinked } from './artifacts.ts';
+import { itemOutputs, symlinked } from './artifacts.ts';
 import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
 import { git } from './git.ts';
-import { testedSha } from './template-change.ts';
+import { buildBudget, testedSha } from './template-change.ts';
+import { costGateSpend, itemCap, stepInput } from './run-kit.ts';
+import { RouteError, challengeOf, checkProjects, learnOf, resolveRoutes } from './template-learn.ts';
 import { ConflictError, CycleError, NotFoundError, type Store } from './store.ts';
 import type { Bus } from './bus.ts';
-import { ITEM_STATUSES, PROJECT_KEY, TEMPLATES, TIERS, isCostGate, type FactoryEvent, type MainHealth } from '../shared/types.ts';
+import { ITEM_STATUSES, PROJECT_KEY, TEMPLATES, TIERS, isCostGate, type Config, type Direction, type FactoryEvent, type Gate, type GateActionView, type GateDecision, type GateView, type GateWithPr, type MainHealth } from '../shared/types.ts';
+import { GATE_ACTIONS, consequenceOf, gateClass, takenAction, type GateAction, type GateLive } from '../shared/gate-actions.ts';
 
 class BadRequest extends Error {}
 class TooLarge extends Error {}
@@ -23,6 +26,9 @@ const MIME: Record<string, string> = {
   '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon',
   '.woff2': 'font/woff2', '.map': 'application/json; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
 };
+
+// D-100: HTML answers cannot be framed, so no page can click the gate buttons through an iframe.
+const FRAME_CSP = { 'Content-Security-Policy': "frame-ancestors 'none'" };
 
 // ── hand validation ──
 const bad = (msg: string): never => { throw new BadRequest(msg); };
@@ -96,26 +102,83 @@ function guardMutation(req: http.IncomingMessage, res: http.ServerResponse): boo
   return true;
 }
 
-/** Override is allowed only on review/test-budget gates, and only if the run's latest test passed on exactly the commit the run branch points at. */
-function checkOverride(store: Store, root: string, gateId: number): void {
+/** D-119: the decision must be in the gate's Gate actions row, with a non-blank note where that row requires one. A gate outside the table takes approve and reject. */
+function checkAction(store: Store, gateId: number, decision: GateDecision, note: string | undefined): void {
   const gate = store.getGate(gateId);
-  if (gate.kind !== 'failure') bad('override applies to failure gates only');
-  const run = store.getRun(gate.run_id);
-  if (isCostGate(gate)) bad('override does not apply to cost gates: there is no review judgment to override');
-  if (gate.node !== 'review' && gate.node !== 'test') bad(`override applies to review/test-budget gates only, not ${gate.node}`);
-  const sha = testedSha(store.listNodeRuns(run.id));
-  if (!sha) bad('override needs a passing latest test with a recorded head_sha');
-  let tip: string | undefined;
-  try { tip = git(root, ['rev-parse', '--verify', `refs/heads/${run.branch}`]); } catch { /* branch missing */ }
-  if (tip !== sha) bad(`branch ${run.branch} is at ${tip ?? 'nothing'}, not the tested commit ${sha}`);
+  const cls = gateClass(gate, store.getRun(gate.run_id).template);
+  const actions: Pick<GateAction, 'decision' | 'noteRequired'>[] = cls ? Object.values(GATE_ACTIONS[cls]) : [{ decision: 'approve', noteRequired: false }, { decision: 'reject', noteRequired: false }];
+  const a = actions.find((x) => x.decision === decision);
+  if (!a) bad(`${decision} does not apply to ${cls ? `a ${cls} gate` : 'this gate'}; allowed: ${actions.map((x) => x.decision).join(', ')}`);
+  if (a!.noteRequired && !note?.trim()) bad(`${decision} on a ${cls} gate needs a note`);
 }
 
-export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; root: string; artifactsDir: string; mainHealth?: () => MainHealth | undefined }): http.Server {
-  const { store, bus, root, artifactsDir } = opts;
+/** Why override is refused, or undefined if allowed: only on review-budget gates, and only if the run's latest test passed on exactly the commit the run branch points at. */
+function overrideReason(store: Store, root: string, gateId: number): string | undefined {
+  const gate = store.getGate(gateId);
+  if (gate.kind !== 'failure') return 'override applies to failure gates only';
+  const run = store.getRun(gate.run_id);
+  if (isCostGate(gate)) return 'override does not apply to cost gates: there is no review judgment to override';
+  if (gate.node !== 'review') return `override applies to review-budget gates only, not ${gate.node}`;
+  const sha = testedSha(store.listNodeRuns(run.id));
+  if (!sha) return 'override needs a passing latest test with a recorded head_sha';
+  let tip: string | undefined;
+  try { tip = git(root, ['rev-parse', '--verify', `refs/heads/${run.branch}`]); } catch { /* branch missing */ }
+  if (tip !== sha) return `branch ${run.branch} is at ${tip ?? 'nothing'}, not the tested commit ${sha}`;
+}
+
+const DIRECTIONS: readonly Direction[] = ['forward', 'back', 'stop'];
+/** A gate outside the Gate actions table (no class): forward approves, stop rejects, no back. */
+const CLASSLESS_DECISIONS: Partial<Record<Direction, GateDecision>> = { forward: 'approve', stop: 'reject' };
+
+/** The stored decision a direction maps to on this gate (D-119), or a 400 naming the directions it does have. */
+function decisionFor(store: Store, gate: Gate, direction: Direction): GateDecision {
+  const cls = gateClass(gate, store.getRun(gate.run_id).template);
+  const d = cls ? GATE_ACTIONS[cls][direction]?.decision : CLASSLESS_DECISIONS[direction];
+  if (d) return d;
+  const have = cls ? Object.entries(GATE_ACTIONS[cls]).map(([k, a]) => `${k} (${a.label})`) : Object.keys(CLASSLESS_DECISIONS);
+  return bad(`${direction} does not apply to ${cls ? `a ${cls} gate` : 'this gate'}; available actions: ${have.join(', ')}`);
+}
+
+/** An approve on an open learn gate must resolve every proposal's route from the note (D-130a). */
+function checkLearn(store: Store, gateId: number, note: string | undefined): void {
+  const gate = store.getGate(gateId);
+  if (gate.kind !== 'learn' || gate.closed_at !== null) return; // a closed gate is decideGate's 409
+  const rows = store.listNodeRuns(gate.run_id);
+  const { proposals } = learnOf(rows);
+  checkProjects(store, proposals, resolveRoutes(proposals, note ?? null, challengeOf(rows)));
+}
+
+export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; root: string; artifactsDir: string; mainDir: string; maxParallel: number; config: Config; mainHealth?: () => MainHealth | undefined }): http.Server {
+  const { store, bus, root, artifactsDir, mainDir, config } = opts;
   const uiDir = resolve(opts.uiDir);
 
+  /** An open gate gets its `actions`, a closed one what it `taken` (Gate actions, section 5). Live values come from the engine's own helpers. */
+  const gateView = (g: GateWithPr): GateView => {
+    if (g.closed_at !== null) { const taken = takenAction(g); return taken ? { ...g, taken } : g; }
+    const cls = gateClass(g, store.getRun(g.run_id).template);
+    if (!cls) return { ...g, actions: [] };
+    const live: GateLive = {};
+    if (cls !== 'plan' && cls !== 'learn' && cls !== 'decision' && cls !== 'design' && cls !== 'human' && cls !== 'merge_external') {
+      const i = stepInput(store, config, store.getRun(g.run_id));
+      if (cls === 'cost') {
+        live.spend = i.itemCost;
+        live.cap = itemCap({ ...i, approvedSpend: Math.max(i.approvedSpend, costGateSpend(g)) });
+      } else {
+        const { failed, limit } = buildBudget(i, cls === 'build_budget' ? 1 : 0); // Rework on a build-budget gate adds one full budget
+        live.attempts = Math.max(0, limit - failed);
+      }
+    }
+    const reason = cls === 'review_budget' ? overrideReason(store, root, g.id) : undefined;
+    const actions = (Object.entries(GATE_ACTIONS[cls]) as [Direction, GateAction][]).map(([direction, a]): GateActionView => ({
+      direction, label: a.label, decision: a.decision,
+      ...(direction === 'forward' && reason ? { eligible: false, reason } : { eligible: true }),
+      consequence: consequenceOf(cls, direction, live), note: a.note, noteRequired: a.noteRequired,
+    }));
+    return { ...g, actions };
+  };
+
   const routes: Route[] = [
-    { method: 'GET', pattern: /^\/api\/health$/, handler: () => ({ ok: true, pid: process.pid, schemaVersion: MIGRATIONS.length, main: opts.mainHealth?.() ?? null }) },
+    { method: 'GET', pattern: /^\/api\/health$/, handler: () => ({ ok: true, pid: process.pid, root, schemaVersion: MIGRATIONS.length, maxParallel: opts.maxParallel, main: opts.mainHealth?.() ?? null }) },
     { method: 'GET', pattern: /^\/api\/projects$/, handler: () => store.listProjects() },
     {
       method: 'POST', pattern: /^\/api\/projects$/, handler: async ({ body }) => {
@@ -133,7 +196,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         return store.listItems({ status: status as never, parent_id: intParam(q, 'parent'), type: q.get('type') || undefined });
       },
     },
-    { method: 'GET', pattern: /^\/api\/items\/(\d+)$/, handler: ({ m }) => store.getItemDetail(Number(m[1])) },
+    { method: 'GET', pattern: /^\/api\/items\/(\d+)$/, handler: ({ m }) => ({ ...store.getItemDetail(Number(m[1])), outputs: itemOutputs(mainDir, Number(m[1])) }) },
     { method: 'GET', pattern: /^\/api\/items\/(\d+)\/brief$/, handler: ({ m }) => renderBrief(store, Number(m[1])) },
     {
       method: 'POST', pattern: /^\/api\/items$/, handler: async ({ body }) => {
@@ -203,17 +266,24 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     {
       method: 'GET', pattern: /^\/api\/runs\/(\d+)$/, handler: ({ m }) => {
         const run = store.getRun(Number(m[1]));
-        return { run, node_runs: store.listNodeRuns(run.id), gates: store.listGates({ run_id: run.id }) };
+        return { run, node_runs: store.listNodeRuns(run.id), gates: store.listGates({ run_id: run.id }).map(gateView) };
       },
     },
-    { method: 'GET', pattern: /^\/api\/gates$/, handler: ({ q }) => store.listGates({ open: q.get('open') === '1' }) },
+    { method: 'GET', pattern: /^\/api\/gates$/, handler: ({ q }) => store.listGates({ open: q.get('open') === '1' }).map(gateView) },
     {
       method: 'POST', pattern: /^\/api\/gates\/(\d+)\/decision$/, handler: async ({ m, body }) => {
         const b = await body();
-        if (b.decision !== 'approve' && b.decision !== 'reject' && b.decision !== 'override') bad('decision must be approve|reject|override');
+        const id = Number(m[1]);
         opt(b, 'note', isStr, 'a string');
-        if (b.decision === 'override') checkOverride(store, root, Number(m[1])); // before decideGate's closed-gate 409
-        return store.decideGate(Number(m[1]), b.decision as never, b.note as string | undefined);
+        if (b.action === undefined) bad('action is required: forward|back|stop');
+        if (b.decision !== undefined) bad('the decision body was removed; send action only');
+        if (!DIRECTIONS.includes(b.action as Direction)) bad(`action must be ${DIRECTIONS.join('|')}`);
+        const decision = decisionFor(store, store.getGate(id), b.action as Direction);
+        const note = b.note as string | undefined;
+        checkAction(store, id, decision, note); // these checks run before decideGate's closed-gate 409
+        if (decision === 'override') { const why = overrideReason(store, root, id); if (why) bad(why); }
+        if (decision === 'approve') checkLearn(store, id, note);
+        return store.decideGate(id, decision, note);
       },
     },
     { method: 'GET', pattern: /^\/api\/events$/, handler: ({ q }) => store.listEvents({ after: intParam(q, 'after'), limit: intParam(q, 'limit') }) },
@@ -287,12 +357,12 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     if (!isFile && extname(file)) return void res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
     const target = isFile ? file : join(uiDir, 'index.html');
     if (!existsSync(target)) {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+      res.writeHead(200, { ...FRAME_CSP, 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
       return void res.end(`<!doctype html><p>UI not built — run <code>npm run build:ui</code> in the factory package (expected at <code>${uiDir.replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`)}</code>)</p>`);
     }
     const cache = target === join(uiDir, 'index.html') ? 'no-cache'
       : target.startsWith(join(uiDir, 'assets') + sep) ? 'max-age=31536000, immutable' : 'no-cache';
-    res.writeHead(200, { 'Content-Type': MIME[extname(target)] ?? 'application/octet-stream', 'Cache-Control': cache });
+    res.writeHead(200, { 'Content-Type': MIME[extname(target)] ?? 'application/octet-stream', 'Cache-Control': cache, ...(extname(target) === '.html' ? FRAME_CSP : {}) });
     res.end(readFileSync(target));
   }
 
@@ -318,6 +388,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     } catch (e) {
       if (res.headersSent) { res.destroy(); return; }
       if (e instanceof BadRequest) return sendErr(res, 400, 'bad_request', e.message);
+      if (e instanceof RouteError) return sendErr(res, 400, e.code, e.message);
       if (e instanceof TooLarge) { res.setHeader('Connection', 'close'); return sendErr(res, 413, 'too_large', e.message); }
       if (e instanceof NotFoundError) return sendErr(res, 404, 'not_found', e.message);
       if (e instanceof ConflictError) return sendErr(res, 409, 'conflict', e.message);

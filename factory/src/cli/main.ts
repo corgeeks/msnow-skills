@@ -1,33 +1,50 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { loadConfig } from '../shared/config.ts';
-import { resolvePaths } from '../daemon/paths.ts';
-import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type RunDetail, type WorkItem } from '../shared/types.ts';
-import { ApiError, createClient, DaemonUnreachableError, type Client } from './client.ts';
+import { mainWorktreeRoot, resolvePaths } from '../daemon/paths.ts';
+import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type Gate, type GateView, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type RunDetail, type WorkItem } from '../shared/types.ts';
+import { takenAction } from '../shared/gate-actions.ts';
+import { ApiError, createClient, DaemonUnreachableError, eventPages, latestSeq, retryTransient, type Client, type Frame } from './client.ts';
 import { buildImportBatch } from './import.ts';
+import { applyInit, checkInit, failed, formatReport, InitRefused, planInit, type FileChange } from './init.ts';
+import { deriveStatus, statusSequence, type ReportedState, type StatusSnapshot } from './herdr-status.ts';
 
 const USAGE = `usage: factory <command> [--port n]
+       factory --version                 the installed version, or dev in a msnow-skills checkout
 
 commands:
   daemon [--port n]                       run the daemon in the foreground
+  upgrade [--version X.Y.Z]               install the newest published release (or that one); then restart each daemon
+  init --check [--json] [--port n]        check this repository's prerequisites (writes nothing; exit 1 if any is missing)
+  init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) --state personal|shared [--port n] [--dry-run] [--force]
+                                          write .factory/config.json, .factory/.gitignore and, for a non-default port, .factory/config.local.json
   status [--json]                         counts, active items, open gates, waiting items
   show <id> [--json]                      item detail with runs and gates
   brief <id>                              markdown brief: item, children, runs, gates, latest plan proposal, last retro
   add --title T [--type task] [--parent id] [--project KEY] [--body B] [--spec path]
-      [--tier heavy|standard|light] [--template change|plan] [--test-cmd c] [--depends-on 1,2] [--ready]
+      [--tier heavy|standard|light] [--template change|plan|learn|research|decision|design] [--test-cmd c] [--depends-on 1,2] [--ready]
   project add KEY --name N [--description D]
                                           create a project (KEY: A-Z then 1-9 of A-Z0-9)
   projects                                projects with item counts by status
+  move <id> --project KEY | --none        put an item in a project, move it to another, or take it out of any; only that item moves (its children keep theirs)
   undep <id> <depends-on-id>              remove a dependency
   import <prd-dir> [--dry-run]            import a PRD directory
   start <id...> | --all                   queue ready leaves (ready -> queued)
-  approve <gate-id> [--note N]
-  reject <gate-id> [--note N]
-  override <gate-id> [--note N]           failure gate only: skip to the merge gate with the last tested commit
+  forward <gate-id> [--note N]            accept the gate and move on (merge, open the PR as-is, keep spending, create children)
+  back <gate-id> [--note N]               do more work on the item (request changes, rework, re-plan; a note is required on merge and plan gates)
+  stop <gate-id> [--note N]               cancel the item
+                                          which of the three a gate offers, and what each does: factory status
+  watch [id...] [--activity] [--json] [--report-status]  follow events live (of the items and their descendants, or all); Ctrl-C exits 0; --report-status shows the scope's status in herdr (on a terminal)
+  wait <id> [--timeout sec]               block until the item (or a descendant) needs you or is finished
 
-If \`factory\` is not on PATH: node <factory-checkout>/factory/src/cli/main.ts <command>
+exit codes: 0 ok (wait: item done), 1 API or import error, or the daemon on the port serves another repository, 2 daemon unreachable, 64 usage;
+  wait only: 3 a gate is open, 4 timeout, 5 item cancelled
+
+If \`factory\` is not on PATH: bash <software-factory skill>/scripts/install-factory.sh, or from a checkout node <factory-checkout>/factory/src/cli/main.ts <command>
 `;
 
 class UsageError extends Error {}
@@ -38,6 +55,10 @@ const err = (s: string) => void process.stderr.write(s + '\n');
 type Opts = NonNullable<ParseArgsConfig['options']>;
 const COMMANDS: Record<string, Opts> = {
   daemon: {},
+  init: {
+    check: { type: 'boolean' }, json: { type: 'boolean' }, 'test-cmd': { type: 'string' }, 'architecture-doc': { type: 'string' },
+    'no-architecture-doc': { type: 'boolean' }, state: { type: 'string' }, 'dry-run': { type: 'boolean' }, force: { type: 'boolean' },
+  },
   status: { json: { type: 'boolean' } },
   show: { json: { type: 'boolean' } },
   brief: {},
@@ -48,12 +69,16 @@ const COMMANDS: Record<string, Opts> = {
   },
   project: { name: { type: 'string' }, description: { type: 'string' } },
   projects: {},
+  move: { project: { type: 'string' }, none: { type: 'boolean' } },
   undep: {},
   import: { 'dry-run': { type: 'boolean' } },
+  upgrade: { version: { type: 'string' } },
   start: { all: { type: 'boolean' } },
-  approve: { note: { type: 'string' } },
-  reject: { note: { type: 'string' } },
-  override: { note: { type: 'string' } },
+  forward: { note: { type: 'string' } },
+  back: { note: { type: 'string' } },
+  stop: { note: { type: 'string' } },
+  watch: { activity: { type: 'boolean' }, json: { type: 'boolean' }, 'report-status': { type: 'boolean' } },
+  wait: { timeout: { type: 'string' } },
 };
 
 /** `#id`, plus the `KEY-n` label when the item belongs to a project. */
@@ -67,6 +92,7 @@ function int(s: string | undefined, what: string): number {
 export async function main(argv: string[]): Promise<number> {
   const [cmd, ...rest] = argv;
   if (cmd === '--help' || cmd === '-h' || cmd === 'help') { process.stdout.write(USAGE); return 0; }
+  if (cmd === '--version') { out(version()); return 0; }
   try {
     if (cmd === undefined || !Object.hasOwn(COMMANDS, cmd)) throw new UsageError(cmd === undefined ? 'missing command' : `unknown command ${cmd}`);
     let parsed;
@@ -76,8 +102,12 @@ export async function main(argv: string[]): Promise<number> {
     const pos = parsed.positionals;
     const v: Record<string, string | boolean | undefined> = parsed.values;
     const port = v.port !== undefined ? int(v.port as string, '--port') : undefined;
+    if (port !== undefined && port > 65535) throw new UsageError('--port must be at most 65535'); // fetch rejects such a URL before connecting
     if (cmd === 'daemon') return await daemon(port);
-    const api = createClient(port ?? loadConfig(resolvePaths().configFile).port);
+    if (cmd === 'upgrade') return upgrade(v.version as string | undefined);
+    if (cmd === 'init') return await init(v, port, pos);
+    // Without --port, the port comes from this repo's config, which may be the default another repo's daemon holds: the first request checks whose daemon answers.
+    const api = port !== undefined ? createClient(port) : rootChecked(mainWorktreeRoot());
     const one = (what: string) => {
       if (pos.length !== 1) throw new UsageError(`${cmd} takes exactly one ${what}`);
       return pos[0];
@@ -108,6 +138,7 @@ export async function main(argv: string[]): Promise<number> {
           for (const g of gates.filter((g) => !g.closed_at)) {
             out(`  gate #${g.id} ${g.kind}: ${g.question}`);
             if (g.pr_url) out(`    pr: ${g.pr_url}`);
+            printActions(g);
           }
         }
         return 0;
@@ -148,6 +179,22 @@ export async function main(argv: string[]): Promise<number> {
         if (!ps.length) out('no projects');
         return 0;
       }
+      case 'move': {
+        if ((v.project === undefined) === (v.none !== true)) throw new UsageError('move takes exactly one of --project KEY or --none');
+        const id = int(one('id'), 'id');
+        const d: ItemDetail = await api.get(`/api/items/${id}`);
+        const from = d.item;
+        const to = v.project ?? null;
+        const label = (i: Pick<WorkItem, 'project_key' | 'project_seq'>) => (i.project_key ? `${i.project_key}-${i.project_seq}` : 'no project');
+        if (to === from.project_key) { out(`#${id} is already in ${label(from)}; unchanged`); return 0; }
+        // a 200 whose body was cut yields null: the move happened, so read the label back instead of failing
+        const moved: WorkItem | null = (await api.patch(`/api/items/${id}`, { project_key: to }))
+          ?? (await api.get(`/api/items/${id}`).then((r: ItemDetail) => r.item, () => null));
+        // a label is never reused: moving back later gives a new number, so say the old one is gone
+        out(`#${id}: ${label(from)} -> ${moved ? label(moved) : `${to ?? 'no project'} (moved; the new label could not be read, see factory show ${id})`}${from.project_key ? ` (${label(from)} is retired, not reused)` : ''}`);
+        if (d.children.length) out(`${d.children.length} children stay in their projects`);
+        return 0;
+      }
       case 'undep': {
         if (pos.length !== 2) throw new UsageError('undep takes <id> <depends-on-id>');
         const id = int(pos[0], 'id');
@@ -166,11 +213,18 @@ export async function main(argv: string[]): Promise<number> {
         return 0;
       }
       case 'start': return await start(api, v.all === true, pos);
-      case 'approve': case 'reject': case 'override': {
+      case 'forward': case 'back': case 'stop': {
         const id = int(one('gate-id'), 'gate-id');
-        await api.post(`/api/gates/${id}/decision`, { decision: cmd, note: v.note });
-        out(`gate ${id} ${{ approve: 'approved', reject: 'rejected', override: 'overridden' }[cmd]}`);
+        const g: Gate = await api.post(`/api/gates/${id}/decision`, { action: cmd, note: v.note });
+        const t = takenAction(g);
+        out(`gate ${id}: ${t ? `${t.label} (${t.direction})` : cmd}`);
         return 0;
+      }
+      case 'watch': return await watch(api, pos.map((s) => int(s, 'id')), v.activity === true, v.json === true, v['report-status'] === true);
+      case 'wait': {
+        const secs = v.timeout === undefined ? undefined : int(v.timeout as string, '--timeout');
+        if (secs !== undefined && secs > MAX_TIMEOUT_SECS) throw new UsageError(`--timeout must be at most ${MAX_TIMEOUT_SECS}`);
+        return await wait(api, int(one('id'), 'id'), secs);
       }
     }
     return 64;
@@ -182,11 +236,369 @@ export async function main(argv: string[]): Promise<number> {
   }
 }
 
+/**
+ * The items a command follows (the given ids and every descendant), their runs, and a snapshot of those items.
+ * `visit` sees each item's detail as the snapshot arrives; a number it returns ends the snapshot there, as `early.code`.
+ * Later items are placed by their creation frame's `parent_id` when that parent is already placed (or null), else by walking `parent_id` up
+ * through `GET /api/items/:id`, so the order of creation events does not matter (a batch may emit a grandchild before its parent).
+ * ponytail: a cached verdict goes stale if an item is re-parented.
+ * Placing never waits on a request: an item whose parent is not yet placed has its events held and its ancestry looked up in the
+ * background (retrying), so a stalled or failing lookup never delays an event already known to be in scope, however many stall at once.
+ * Held events that turn out to be in scope come out of `frames` later, flagged `late`, possibly after newer events.
+ */
+async function resolveScope(api: Client, ids: number[], signal: AbortSignal, visit?: (d: ItemDetail) => Promise<number | undefined>) {
+  const inScope = new Map<number, boolean>();
+  const runs = new Map<number, number>(); // run id -> item id
+  const items: WorkItem[] = []; // snapshot, roots first
+  const early: { code?: number } = {};
+  const walk = async (id: number): Promise<void> => {
+    if (inScope.get(id)) return;
+    inScope.set(id, true);
+    const d: ItemDetail = await api.get(`/api/items/${id}`, signal);
+    items.push(d.item);
+    for (const r of d.runs) runs.set(r.id, id);
+    early.code = await visit?.(d);
+    for (const c of d.children) {
+      if (early.code !== undefined) return;
+      await walk(c.id);
+    }
+  };
+  for (const id of ids) { if (early.code === undefined) await walk(id); }
+
+  type Held = { n: number; f: Frame }; // n: arrival order
+  const held = new Map<number, { parent: number | null | undefined; fs: Held[] }>(); // unplaced item -> its creation's parent and its frames, oldest first
+  const heldRuns = new Map<number, number>(); // run id -> unplaced item whose run.created is held (its activity waits too)
+  let arrived = 0;
+  const ready: (Frame & { late: true })[] = []; // held frames released as in scope, not yet yielded
+  let wake: (() => void) | undefined;
+  let failure: { e: unknown } | undefined;
+  /**
+   * Re-reads the subtree before a terminal result: runs (a `run.created` can trail the terminal event of the same transaction) and children
+   * (one transaction can finish a child, create another and open a gate on it; their frames may still be on the way).
+   */
+  const syncRuns = async () => {
+    const queue = [...inScope].filter(([, v]) => v).map(([id]) => id);
+    for (const id of queue) { // grows as new children are found
+      const d: ItemDetail = await api.get(`/api/items/${id}`, signal);
+      for (const r of d.runs) runs.set(r.id, id);
+      for (const c of d.children) if (!inScope.get(c.id)) { inScope.set(c.id, true); queue.push(c.id); }
+    }
+  };
+  const track = (e: FactoryEvent) => { if (e.type === 'run.created' && e.run_id !== null) runs.set(e.run_id, e.item_id!); };
+  // Retries while the daemon is unreachable or failing; a 4xx ends the command like any other API error.
+  const patient = (path: string) => retryTransient<ItemDetail>(() => api.get(path, signal), signal);
+  // `parent` is the creation event's own parent_id: an item whose creation frame says it has none needs no lookup.
+  const under = async (id: number, parent: number | null | undefined): Promise<boolean> => {
+    const chain: number[] = []; // unresolved ancestors, nearest first
+    let r: boolean | undefined;
+    for (let cur: number | null = id; r === undefined;) {
+      if (cur === null || chain.includes(cur)) r = false; // reached no watched root, or a parent cycle that never does
+      else if (inScope.has(cur)) r = inScope.get(cur);
+      else {
+        chain.push(cur);
+        cur = cur === id && parent !== undefined ? parent : (await patient(`/api/items/${cur}`)).item.parent_id;
+      }
+    }
+    for (const c of chain) inScope.set(c, r);
+    return r!;
+  };
+  // Releases the held items that can now be placed: by their own lookup, or by the parent named in their creation frame having been placed.
+  // ponytail: held activity is unbounded while a lookup is pending; it ends with the lookup (or the command)
+  const releaseHeld = () => {
+    const rel: Held[] = [];
+    for (let again = true; again;) {
+      again = false;
+      for (const [k, h] of held) {
+        let v = inScope.get(k);
+        if (v === undefined && typeof h.parent === 'number' && inScope.has(h.parent)) { v = inScope.get(h.parent)!; inScope.set(k, v); }
+        if (v === undefined) continue;
+        held.delete(k);
+        for (const [r, i] of heldRuns) if (i === k) heldRuns.delete(r);
+        if (v) rel.push(...h.fs);
+        again = true;
+      }
+    }
+    rel.sort((a, b) => a.n - b.n);
+    for (const { f } of rel) { if (f.kind === 'event') track(f.event); ready.push({ ...f, late: true }); }
+  };
+  // ponytail: one background lookup per held creation; a daemon that stays down for a long time with many held items multiplies the retries
+  const defer = (id: number, parent: number | null | undefined) => {
+    void under(id, parent).then(releaseHeld, (e) => { if (!signal.aborted) failure = { e }; }).then(() => wake?.());
+  };
+  /** True when `e` belongs to the scope, false when not, undefined while its item's ancestry is unresolved (the event is held). */
+  function admit(e: FactoryEvent): boolean | undefined {
+    const id = e.item_id;
+    if (id === null) return false;
+    let v = inScope.get(id);
+    if (v === undefined) {
+      const h = held.get(id);
+      if (h) {
+        if (!h.fs.some((x) => x.f.kind === 'event' && x.f.event.seq === e.seq)) {
+          h.fs.push({ n: arrived++, f: { kind: 'event', event: e } });
+          if (e.type === 'run.created' && e.run_id !== null) heldRuns.set(e.run_id, id);
+        }
+        return undefined;
+      }
+      if (e.type !== 'item.created') return false; // an item never placed has no creation event in scope: no lookup, so an unrelated item's update costs nothing
+      const p = e.data.parent_id;
+      const parent = typeof p === 'number' || p === null ? p : undefined;
+      v = parent === null ? false : parent === undefined ? undefined : inScope.get(parent); // no request: only a placed (or absent) parent decides now
+      if (v === undefined) {
+        held.set(id, { parent, fs: [{ n: arrived++, f: { kind: 'event', event: e } }] });
+        defer(id, parent);
+        return undefined;
+      }
+      inScope.set(id, v);
+      releaseHeld(); // placing this item can place held children whose parent it is
+    }
+    if (v) track(e);
+    return v;
+  }
+  /** Frames of `source` that belong to the scope (activity: runs in scope; events: placed items). */
+  async function* frames(source: AsyncGenerator<Frame>): AsyncGenerator<Frame & { late?: true }> {
+    let next: Promise<IteratorResult<Frame>> | undefined;
+    try {
+      for (;;) {
+        if (failure) throw failure.e;
+        if (ready.length) { yield ready.shift()!; continue; }
+        next ??= source.next();
+        const w = Promise.withResolvers<undefined>();
+        wake = () => w.resolve(undefined);
+        const r = await Promise.race([next, w.promise]);
+        if (!r) continue; // a deferred lookup finished
+        next = undefined;
+        if (r.done) return;
+        const f = r.value;
+        if (f.kind === 'activity') {
+          const k = heldRuns.get(f.activity.run_id);
+          if (k !== undefined) held.get(k)!.fs.push({ n: arrived++, f });
+          else if (runs.has(f.activity.run_id)) yield f;
+          continue;
+        }
+        const v = admit(f.event);
+        while (ready.length) yield ready.shift()!; // released ones are older
+        if (v) yield f;
+      }
+    } finally { void source.return(undefined).catch(() => {}); } // queued behind a pending read; the caller's abort ends it
+  }
+  /** Events released since the last call, tracked (their runs are in `runs`). */
+  const take = () => ready.splice(0).flatMap((f) => (f.kind === 'event' ? [f.event] : []));
+  return { runs, items, early, admit, frames, take, syncRuns };
+}
+
+/** One physical line: line breaks and terminal control characters become visible escapes. */
+const oneLine = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) => (c === '\n' ? '\\n' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
+
+function describe(e: FactoryEvent): string {
+  const d = e.data as Record<string, any>;
+  const parts: string[] = [];
+  if (e.type === 'item.created' || e.type === 'project.created') parts.push(String(d.title ?? d.name));
+  if (typeof d.status === 'string') parts.push(typeof d.from === 'string' ? `${d.from} -> ${d.status}` : d.status);
+  if (e.type === 'gate.opened') parts.push(`gate #${d.id} ${d.kind}: ${d.question}`);
+  if (e.type === 'gate.closed') parts.push(`gate #${d.id} ${d.decision}`);
+  if (e.type === 'session.denied') parts.push(`${e.node} session refused ${d.tool}: ${d.reason}`);
+  if (typeof d.pr_url === 'string') parts.push(d.pr_url);
+  if (e.type === 'main.red' || e.type === 'main.green') parts.push(String(d.sha ?? ''));
+  return parts.join(' ');
+}
+
+/** The reads behind `--report-status`, all plain GETs so the caller can retry them. `/api/runs` is every run: an open gate on a finished run still blocks. */
+async function statusSnapshot(api: Client, signal: AbortSignal): Promise<StatusSnapshot> {
+  const [health, items, runs, gates] = await Promise.all([
+    api.get('/api/health', signal), api.get('/api/items', signal), api.get('/api/runs', signal), api.get('/api/gates?open=1', signal),
+  ]);
+  return { main: health.main, items, runs, gates };
+}
+
+/** Passes every frame through; `onMain` runs first for each main.red/main.green, which carry no item and so no scope. */
+async function* seeMain(source: AsyncGenerator<Frame>, onMain: (e: FactoryEvent) => Promise<void>): AsyncGenerator<Frame> {
+  for await (const f of source) {
+    if (f.kind === 'event' && mainOf(f.event)) await onMain(f.event);
+    yield f;
+  }
+}
+
+/** The main health a persisted `main.red`/`main.green` event records; undefined for any other event. */
+function mainOf(e: FactoryEvent): MainHealth | undefined {
+  if (e.item_id !== null || (e.type !== 'main.red' && e.type !== 'main.green')) return undefined;
+  return { sha: String((e.data as Record<string, unknown>).sha ?? ''), status: e.type === 'main.red' ? 'red' : 'green', checked_at: e.at };
+}
+
+/** Set by Ctrl-C in `watch`: its pending stdout write (an idle reader, a full pipe) would otherwise keep the process alive after `watch` returns 0. */
+let interrupted = false;
+
+async function watch(api: Client, ids: number[], activity: boolean, json: boolean, reportStatus: boolean): Promise<number> {
+  const ac = new AbortController();
+  const stop = () => { interrupted = true; ac.abort(); };
+  process.once('SIGINT', stop);
+  // A full pipe stops frame reading (so neither live output nor a reconnect replay piles up in memory) until it drains; SIGINT ends the wait.
+  const emit = async (s: string) => { if (!process.stdout.write(s + '\n')) await once(process.stdout, 'drain', { signal: ac.signal }); };
+  try {
+    const seq = await latestSeq(api, ac.signal);
+    const scope = ids.length ? await resolveScope(api, ids, ac.signal) : undefined;
+    const source = api.follow(seq, ac.signal);
+    // herdr status only on a terminal: the OSC bytes would otherwise land in a pipe or file as text. Written only when the state changes.
+    const herdr = reportStatus && process.stdout.isTTY === true;
+    let reported: ReportedState | undefined;
+    // Last known main: a daemon that restarted answers `main: null` until its first check, which must not clear a red. While health is
+    // unknown the persisted main.red/main.green transition decides, so a green replayed after a restart still clears the error.
+    let lastMain: MainHealth | null = null;
+    const reportState = async (e?: FactoryEvent) => {
+      if (e) lastMain = mainOf(e) ?? lastMain;
+      const snap = await retryTransient(() => statusSnapshot(api, ac.signal), ac.signal);
+      lastMain = snap.main ?? lastMain;
+      const state = deriveStatus({ ...snap, main: lastMain }, ids);
+      if (state !== reported) { reported = state; process.stdout.write(statusSequence(state)); }
+    };
+    if (herdr) await reportState();
+    // A scoped watch drops the item-less main events, but main health is part of the status: they refresh it and print nothing.
+    const events = scope && herdr ? seeMain(source, reportState) : source;
+    for await (const f of scope ? scope.frames(events) : events) { // the scope drops events and activity of other items
+      const time = (f.kind === 'event' ? f.event.at : f.activity.at).slice(11, 19);
+      if (f.kind === 'event') {
+        const e = f.event;
+        await emit(json ? JSON.stringify(e) : oneLine([time, e.item_id === null ? '-' : `#${e.item_id}`, e.run_id === null ? '-' : `run ${e.run_id}`, e.node ?? '-', e.type, describe(e)].join(' ').trimEnd()));
+        if (herdr) await reportState(e);
+      } else if (activity) {
+        const a = f.activity;
+        const item = scope?.runs.get(a.run_id);
+        await emit(json ? JSON.stringify({ type: 'activity', ...a }) : oneLine([time, item === undefined ? '-' : `#${item}`, `run ${a.run_id}`, a.node, 'activity', a.text].join(' ')));
+      }
+    }
+    return 0;
+  } catch (e) {
+    if (ac.signal.aborted) return 0; // Ctrl-C during a request or a drain
+    throw e;
+  } finally { process.off('SIGINT', stop); ac.abort(); }
+}
+
+/** Longest `--timeout` in seconds that fits a Node timer (2^31-1 ms). */
+const MAX_TIMEOUT_SECS = Math.floor(2147483647 / 1000);
+
+async function wait(api: Client, id: number, secs: number | undefined): Promise<number> {
+  const ac = new AbortController();
+  const timer = secs === undefined ? undefined : setTimeout(() => ac.abort(), secs * 1000);
+  const finished = (item: number, status: string) => { out(`#${item} ${status}`); return status === 'done' ? 0 : 5; };
+  const gate = (g: GateWithPr, item: number) => {
+    out(oneLine(`gate #${g.id} ${g.kind} on #${item}: ${g.question}`));
+    if (g.recommendation) out(oneLine(`  recommendation: ${g.recommendation}`));
+    if (g.pr_url) out(oneLine(`  pr: ${g.pr_url}`));
+    return 3;
+  };
+  const terminal = (status: unknown): status is 'done' | 'cancelled' => status === 'done' || status === 'cancelled';
+  try {
+    // seq first, then the snapshot: anything that changes after the snapshot is also in the stream from seq
+    let seen = await latestSeq(api, ac.signal); // events up to here are admitted
+    const from = seen;
+    // An open gate wins over a finished item (closing an item does not close its gates), so every result waits on this check.
+    // It reads every run in scope, not just the one an event names: the reads are not atomic, and a closed gate on a run says nothing about its others.
+    // Returns what to report (nothing is printed until a result is chosen), or undefined when the run has no open gate.
+    const runGate = async (runId: number, item: number): Promise<(() => number) | undefined> => {
+      const g = (await api.get(`/api/runs/${runId}`, ac.signal) as RunDetail).gates.find((g) => !g.closed_at);
+      if (g) return () => gate(g, item);
+    };
+    // The snapshot checks each item's runs as that item arrives: a gate already open on the root is reported
+    // without waiting for (or failing on) the requests for the rest of the tree.
+    const scope = await resolveScope(api, [id], ac.signal, async (d) => {
+      for (const r of d.runs) {
+        const report = await runGate(r.id, d.item.id);
+        if (report) return report();
+      }
+    });
+    if (scope.early.code !== undefined) return scope.early.code;
+    const st: { fin?: [number, string] } = {}; // first finished item seen
+    const snap = scope.items.find((i) => terminal(i.status));
+    if (snap) st.fin = [snap.id, snap.status];
+    let pending = true; // gates must be (re)read: the snapshot, a gate.opened or the first finished item arrived since the last read
+    /** Notes what an in-scope event means for the result. */
+    const note = (e: FactoryEvent) => {
+      if (e.type === 'gate.opened') pending = true;
+      if (!st.fin && (e.type === 'item.updated' || e.type === 'item.created') && terminal(e.data.status)) { st.fin = [e.item_id!, e.data.status]; pending = true; }
+    };
+    const openGate = async (): Promise<(() => number) | undefined> => {
+      for (const [runId, item] of scope.runs) {
+        const report = await runGate(runId, item);
+        if (report) return report;
+      }
+    };
+    // Startup only. Admits the events up to a watermark (the log's head when the pass starts, so unrelated writes arriving meanwhile cannot hold
+    // a result back, and no event older than the watermark is skipped), then reads the gates if one may have opened. A gate that is read open
+    // is reported at once; `pending` (an in-scope gate.opened or the first finished item among the events replayed meanwhile) sends it round
+    // again. An event whose ancestry cannot be resolved now is deferred by the scope and reaches the stream loop below as a late frame.
+    const settle = async (): Promise<number | undefined> => {
+      for (;;) {
+        const mark = await latestSeq(api, ac.signal);
+        for await (const page of eventPages(api, seen, mark, ac.signal)) {
+          for (const e of page) {
+            if (e.seq > mark) break; // the last page can run past the watermark; the next pass (or the stream) has those
+            if (scope.admit(e)) note(e);
+            seen = e.seq;
+          }
+        }
+        // held children released while replaying (a parent's creation placed them) count before any result
+        scope.take().forEach(note);
+        if (!pending) return;
+        pending = false;
+        const report = await openGate();
+        if (report) return report();
+      }
+    };
+    // Known runs first: replaying events needs lookups of unrelated items, which must not delay a gate that is already open.
+    const known = await openGate();
+    const code = known ? known() : await settle();
+    if (code !== undefined) return code;
+    if (st.fin) return finished(st.fin[0], st.fin[1]);
+    // From here on, reads retry while the stream keeps being consumed, each in its own task: one failing request (a closed gate's run
+    // answering 503, `/api/events` down) cannot hide a result another read or a later frame produces. The first result wins and ends the stream.
+    const res: { report?: () => number; failed?: { e: unknown } } = {}; // the first result chosen (printed once, after the stream ends) or failure
+    const sc = new AbortController();
+    const background = (read: () => Promise<(() => number) | undefined>) => {
+      void retryTransient(read, ac.signal).then(
+        (r) => { if (r && !res.report) { res.report = r; sc.abort(); } },
+        (e) => { if (!ac.signal.aborted) { res.failed ??= { e }; sc.abort(); } }, // a 4xx ends the command; the timer's abort is not a failure
+      );
+    };
+    let checked = false;
+    const firstFin = () => st.fin;
+    for await (const f of scope.frames(api.follow(from, AbortSignal.any([ac.signal, sc.signal])))) {
+      if (f.kind !== 'event' || (!f.late && f.event.seq <= seen)) continue; // settled events are covered by a gate read
+      const e = f.event;
+      if (!f.late) seen = e.seq; // a late (deferred) event can be older than `seen`
+      note(e);
+      if (e.type === 'gate.opened' && e.run_id !== null) { // read the run it names at once; a gate already closed again reports nothing
+        scope.runs.set(e.run_id, e.item_id!);
+        const [run, item] = [e.run_id, e.item_id!];
+        background(() => runGate(run, item));
+      }
+      const fin = firstFin(); // (not `st.fin`: the early return above narrows it to undefined)
+      if (fin && !checked) { // a gate wins over the finished item: read every run first, including ones whose run.created has not arrived yet
+        checked = true;
+        const [item, status] = fin;
+        background(async () => { await scope.syncRuns(); return (await openGate()) ?? (() => finished(item, status)); });
+      }
+    }
+    if (res.report) return res.report(); // a result beats a failed read that raced it
+    if (res.failed) throw res.failed.e;
+    return timedOut();
+  } catch (e) {
+    if (ac.signal.aborted) return timedOut(); // only the timer aborts before the finally below
+    throw e;
+  } finally { clearTimeout(timer); ac.abort(); }
+  function timedOut() { err(`timed out after ${secs}s`); return 4; }
+}
+
+/** One line per action an open gate offers (Gate actions, architecture.md section 5); an ineligible forward says why. */
+function printActions(g: GateView): void {
+  for (const a of g.actions ?? []) {
+    out(a.eligible ? `    ${a.direction}  ${a.label}: ${a.consequence} (note → ${a.note})` : `    ${a.direction} unavailable: ${a.reason}`);
+  }
+}
+
 async function status(api: Client, json: boolean, pos: string[]): Promise<number> {
   if (pos.length) throw new UsageError('status takes no positional arguments');
   const { main }: { main: MainHealth | null } = await api.get('/api/health');
   const items: ItemSummary[] = await api.get('/api/items');
-  const gates: GateWithPr[] = await api.get('/api/gates?open=1');
+  const gates: GateView[] = await api.get('/api/gates?open=1');
   const counts: Record<string, number> = {};
   for (const i of items) counts[i.status] = (counts[i.status] ?? 0) + 1;
   const active = [];
@@ -214,6 +626,7 @@ async function status(api: Client, json: boolean, pos: string[]): Promise<number
     const itemId = runItem.get(g.run_id)!;
     out(`  gate #${g.id} item ${byId.has(itemId) ? ref(byId.get(itemId)!) : `#${itemId}`} ${g.kind}: ${g.question}`);
     if (g.pr_url) out(`    pr: ${g.pr_url}`);
+    printActions(g);
   }
   if (waiting.length) out('waiting on deps:');
   for (const w of waiting) out(`  ${ref(w)} ${w.title} (${w.open_deps} open)`);
@@ -255,6 +668,73 @@ function printTree(items: BatchItem[]): void {
   }
 }
 
+/** Same directory on disk (symlinks resolved); a path that does not exist here is not this repo. */
+function sameDir(a: string, b: string): boolean {
+  try { return realpathSync(a) === realpathSync(b); } catch { return false; }
+}
+
+/**
+ * A client for the port in this repo's config (`config.json` overlaid by `config.local.json`). Its first request reads `/api/health` and
+ * fails with exit 1 when the daemon there serves another repository; a health without `root` (a daemon from before D-173) is not checked.
+ * Lazy, so argument errors are still reported without a daemon.
+ */
+function rootChecked(root: string): Client {
+  const paths = resolvePaths(root);
+  const port = loadConfig(paths.configFile, paths.localConfig).port;
+  const api = createClient(port);
+  let checked: Promise<void> | undefined;
+  const check = () => (checked ??= api.get('/api/health').then(({ root: theirs }) => {
+    if (typeof theirs === 'string' && !sameDir(theirs, root)) {
+      throw new ApiError(409, 'wrong_daemon', `the daemon on port ${port} serves ${theirs}, not ${root}. Give this repository its own port (factory init --check shows a free one; set "port" in .factory/config.local.json) and start its daemon, or pass --port to talk to another daemon on purpose.`);
+    }
+  }, (e) => { checked = undefined; throw e; })); // unreachable is retried by callers that retry
+  return {
+    get: async (path, signal) => { await check(); return api.get(path, signal); },
+    text: async (path) => { await check(); return api.text(path); },
+    post: async (path, body) => { await check(); return api.post(path, body); },
+    patch: async (path, body) => { await check(); return api.patch(path, body); },
+    del: async (path) => { await check(); return api.del(path); },
+    async *follow(after, signal) { await check(); yield* api.follow(after, signal); },
+  };
+}
+
+async function init(v: Record<string, string | boolean | undefined>, port: number | undefined, pos: string[]): Promise<number> {
+  if (pos.length) throw new UsageError('init takes no positional arguments');
+  const writes = ['test-cmd', 'architecture-doc', 'no-architecture-doc', 'state', 'dry-run', 'force'].filter((k) => v[k] !== undefined);
+  if (v.check) {
+    if (writes.length) throw new UsageError(`init --check takes no --${writes.join(', --')}`);
+    const report = await checkInit(process.cwd(), process.env, port);
+    out(v.json ? JSON.stringify(report) : formatReport(report));
+    return failed(report) ? 1 : 0;
+  }
+  if (v.json) throw new UsageError('--json goes with init --check');
+  if (typeof v['test-cmd'] !== 'string' || !v['test-cmd'].trim()) throw new UsageError('init requires --test-cmd C (or --check)');
+  if ((v['architecture-doc'] === undefined) === (v['no-architecture-doc'] !== true)) throw new UsageError('init takes exactly one of --architecture-doc PATH or --no-architecture-doc');
+  if (v['architecture-doc'] === '') throw new UsageError('--architecture-doc must not be empty');
+  if (v.state !== 'personal' && v.state !== 'shared') throw new UsageError('init requires --state personal|shared');
+  if (port === 0) throw new UsageError('--port must be at least 1');
+  const root = mainWorktreeRoot();
+  const rel = (p: string) => p.slice(root.length + 1);
+  const written = (cs: FileChange[]) => { for (const c of cs) out(`${c.created ? 'created' : 'changed'} ${rel(c.path)}`); };
+  let changes: FileChange[] = [];
+  try {
+    changes = planInit(root, { testCmd: v['test-cmd'], architectureDoc: (v['architecture-doc'] as string | undefined) ?? null, state: v.state, port, force: v.force === true });
+    if (v['dry-run']) {
+      for (const c of changes) out(`would ${c.created ? 'create' : 'change'} ${rel(c.path)}:\n${c.content}`);
+    } else {
+      applyInit(root, changes);
+      written(changes);
+    }
+  } catch (e) {
+    if (!(e instanceof InitRefused)) throw e;
+    written(changes.filter((c) => c.path !== resolvePaths(root).localConfig)); // applyInit refuses only before the local file, after the others
+    err(`factory: ${e.message}`);
+    return 1;
+  }
+  if (!changes.length) out('nothing to change');
+  return 0;
+}
+
 function daemon(port: number | undefined): Promise<number> {
   const entry = fileURLToPath(new URL('../daemon/main.ts', import.meta.url));
   const child = spawn(process.execPath, [entry, ...(port !== undefined ? ['--port', String(port)] : [])], { stdio: 'inherit' });
@@ -267,11 +747,27 @@ function daemon(port: number | undefined): Promise<number> {
   }));
 }
 
+/** `dev` when the package runs from a msnow-skills checkout (its parent has `.git`), else the version the release stamped into package.json. */
+function version(): string {
+  if (existsSync(new URL('../../../.git', import.meta.url))) return 'dev';
+  return JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version ?? 'dev';
+}
+
+/** Runs the installer this release shipped in bootstrap mode: it fetches the newest (or named) release's own installer and runs that (D-172). */
+function upgrade(want: string | undefined): number {
+  if (want !== undefined && !/^\d+\.\d+\.\d+$/.test(want)) throw new UsageError('--version must be X.Y.Z');
+  if (version() === 'dev') { err('factory: this is a msnow-skills checkout; update it with git pull (README, Upgrade)'); return 1; }
+  const script = fileURLToPath(new URL('../../../skills/software-factory/scripts/install-factory.sh', import.meta.url));
+  return spawnSync('bash', [script, ...(want ? ['--version', want] : [])], { stdio: 'inherit' }).status ?? 1;
+}
+
 if (import.meta.main) {
   // stdout closed early (e.g. `factory import … --dry-run | head`): exit quietly like other Unix tools
   process.stdout.on('error', (e: NodeJS.ErrnoException) => {
     if (e.code !== 'EPIPE') throw e;
     process.exit(0);
   });
-  process.exitCode = await main(process.argv.slice(2));
+  const code = await main(process.argv.slice(2));
+  process.exitCode = code;
+  if (interrupted) process.exit(code); // drops the unflushed output Ctrl-C meant to abandon
 }

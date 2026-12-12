@@ -1,18 +1,18 @@
-import type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateWithPr, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, ActiveRun } from '../../../src/shared/types.ts';
-export { isCostGate } from '../../../src/shared/types.ts';
-export type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateWithPr, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, ActiveRun };
+import type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateView, GateActionView, Direction, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, ActiveRun, ProjectSummary } from '../../../src/shared/types.ts';
+export type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateView, GateActionView, Direction, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, ActiveRun, ProjectSummary };
 
 export type Path<T> = string & { readonly __response: T }; // phantom: ties a URL to its response type
 const path = <T>(p: string) => p as Path<T>;
 
 export const api = {
   items: () => path<ItemSummary[]>('/api/items'),
+  projects: () => path<ProjectSummary[]>('/api/projects'),
   item: (id: number) => path<ItemDetail>(`/api/items/${id}`),
   runs: () => path<Run[]>('/api/runs'),
   run: (id: number) => path<RunDetail>(`/api/runs/${id}`),
   activeRuns: () => path<ActiveRun[]>('/api/runs/active'),
-  health: () => path<{ main: MainHealth | null }>('/api/health'), // main is null until the daemon first checks origin/main
-  gates: () => path<GateWithPr[]>('/api/gates'), // open first, then closed by closed_at desc (server limit 100)
+  health: () => path<{ main: MainHealth | null; maxParallel: number }>('/api/health'), // main is null until the daemon first checks origin/main
+  gates: () => path<GateView[]>('/api/gates'), // open first, then closed by closed_at desc (server limit 100)
 };
 
 export class ApiError extends Error {
@@ -45,5 +45,5 @@ export async function postJson<T>(url: string, body: unknown): Promise<T> {
   return data as T;
 }
 
-export const decideGate = (id: number, decision: 'approve' | 'reject' | 'override', note?: string) =>
-  postJson<Gate>(`/api/gates/${id}/decision`, { decision, note: note || undefined });
+export const decideGate = (id: number, action: Direction, note?: string) =>
+  postJson<Gate>(`/api/gates/${id}/decision`, { action, note: note || undefined });

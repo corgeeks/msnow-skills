@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { Handle, MarkerType, Position, ReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { STATUS_CARD, type FlowStatus } from '@/lib/status-colors';
+import { statusCard, type FlowStatus } from '@/lib/status-colors';
 import { cn } from '@/lib/utils';
 
 export interface FlowNode { id: string; label: string; status?: FlowStatus; sublabel?: string; href?: string }
@@ -39,10 +39,10 @@ function StepNode({ data }: NodeProps<Node<Data>>) {
   const body = (
     <>
       <span className="truncate font-medium">{label}</span>
-      <span className="truncate text-xs text-muted-foreground" title={detail}>{detail}</span>
+      <span className="truncate text-xs" title={detail}>{detail}</span>
     </>
   );
-  const cls = cn('flex flex-col justify-center rounded-md border-2 px-3 text-sm text-foreground', STATUS_CARD[status ?? 'pending']);
+  const cls = cn('flex flex-col justify-center rounded-md border-2 px-3 text-sm text-foreground', statusCard(status ?? 'pending'));
   const hidden = { opacity: 0 }; // handles anchor edges only; no connecting
   return (
     <>

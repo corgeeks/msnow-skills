@@ -2,36 +2,45 @@
 
 Agent skills for running features through a full **PRD (Product Requirements
 Document)** lifecycle — create, plan, and implement — plus a companion skill for
-**breaking a plan down** into smaller units.
+**breaking a plan down** into smaller units, and one that teaches an agent to drive
+the local software factory.
 
-Two skills ship from this repo:
+Three skills ship from this repo:
 
 | Skill | What it does |
 |-------|--------------|
 | **prd** | Create, plan (research + task breakdown), and implement PRDs. Supports **umbrella PRDs** (decompose a large effort into a slate of child PRDs whose progress rolls up to the parent) and is **resilient to interruptions** (an `in-progress` status + log checkpoints let a new session resume a task a previous one left unfinished). |
 | **breakdown** | Analyze an existing PRD and recommend — then, on confirmation, apply — splitting oversized tasks into subtasks or decomposing the PRD into an umbrella of child PRDs. |
+| **software-factory** | Drive the [software factory](#software-factory) on the human's behalf: reach or start the daemon, write work items, queue and follow them (`wait`, `watch`), and bring gates to the human, deciding none itself. Say "I want to use the factory in this repo" and it installs the program, sets the repository up and starts the daemon, asking you only for your choices. |
 
 The repo also ships a local software factory that drives work items through build, test, review, PR, and merge; see [Software factory](#software-factory).
 
 ## Install
 
 ```bash
-# installs both skills (you'll be prompted to choose / confirm)
-npx skills install corgeeks/msnow-skills
+# installs all three skills (you'll be prompted to choose / confirm)
+npx skills add corgeeks/msnow-skills
 
 # install to ~/.claude/skills (global) instead of the project's .claude/skills
-npx skills install corgeeks/msnow-skills -g
+npx skills add corgeeks/msnow-skills -g
 
 # install just one
-npx skills install corgeeks/msnow-skills --skill prd
+npx skills add corgeeks/msnow-skills --skill prd
+npx skills add corgeeks/msnow-skills --skill software-factory
 ```
 
 `npx skills` is [Vercel Labs' open skills tool](https://github.com/vercel-labs/skills).
 It copies each skill (and its `scripts/`, `reference/`, `schemas/`, `hooks/`,
-`agents/`) into `.claude/skills/<name>/`. The two skills install as siblings, which
+`agents/`) into `.claude/skills/<name>/`. The skills install as siblings, which
 is what lets `breakdown` reuse `prd` via `../prd/`.
 
-Install both — `breakdown` builds on `prd`'s scripts and schema.
+Install `prd` with `breakdown` — `breakdown` builds on `prd`'s scripts and schema. `software-factory` stands alone.
+
+**To use the software factory in a repository**, install the skill, open your agent in that repository and say:
+
+> I want to use the factory in this repo
+
+The skill installs the factory program if it is missing (telling you what and where first), checks the prerequisites, asks for your choices, shows what will change, and only on your yes sets the repository up and starts the daemon. It adds no work items and spends nothing. See [Software factory](#software-factory) for the steps, to do them by hand, and for updating (one place: [Upgrade](#5-upgrade)).
 
 ## Requirements
 
@@ -141,50 +150,125 @@ roll up on their own, so this hook only covers manual edits.
 
 ## Software factory
 
-A local daemon that runs **build → test → review → PR → merge gate → merge → retro** over omp sessions, each task in its own git worktree. Design and decision log: [docs/factory/architecture.md](docs/factory/architecture.md).
+A local daemon that runs **build → test → review → PR → merge gate → merge → retro** over omp sessions, each task in its own git worktree. This section is a step-by-step guide to running it against an existing repository. Design and decision log: [docs/factory/architecture.md](docs/factory/architecture.md).
 
-**Layout**
+The factory program is installed once per user, from a GitHub Release. It is not installed into the repository it works on: that repository only gains a `.factory/` directory. The main path is `npx skills add corgeeks/msnow-skills` and then telling your agent "I want to use the factory in this repo"; sections 1 to 4 say what it does, and what to run yourself if you have no agent. (Contributors can run it from a msnow-skills checkout: `factory/` is the daemon and CLI, `factory/ui` the React UI.)
 
-- `factory/` — daemon, CLI, shared types, and tests.
-- `factory/ui` — React UI (reads, and decides gates), its own devDependency-only package.
+### 1. Prerequisites
 
-**Requirements:** Node ≥ 24.15, omp, `gh` (authenticated), `git`. `yq` and `jq` are also needed for `factory import`.
+- Node ≥ 24.15 and `git`.
+- `omp` on `PATH`, with credentials for the model families you configure (the default roster uses Anthropic and OpenAI Codex).
+- `gh`, logged in with `gh auth login`. The daemon uses its token for every fetch and push, and for PRs and merges.
+- `yq` and `jq`, only for `factory import`.
 
-**Run it** from the repo root:
+The target repository needs a GitHub `origin` and a `main` branch pushed to it: executors branch from `origin/main` and PRs target `main`.
+
+### 2. Install
+
+With the skill installed, the agent installs the program when `factory --version` is missing or older than the skill needs, after telling you what it will do. By hand, run the skill's installer. It needs `curl`, `tar` and Node ≥ 24.15, and downloads only from GitHub:
 
 ```bash
-node factory/src/daemon/main.ts          # or: npm run daemon --prefix factory
-npm link --prefix factory                 # puts `factory` on PATH
+bash <skill-dir>/scripts/install-factory.sh                    # newest release; --version X.Y.Z pins one
+factory --version
 ```
 
-Without the link, use `node factory/src/cli/main.ts <command>` in place of `factory <command>`.
+`<skill-dir>` is where `npx skills` put the skill, e.g. `.claude/skills/software-factory` (or `~/.claude/skills/software-factory` with `-g`). The installer unpacks the release to `${XDG_DATA_HOME:-~/.local/share}/msnow-factory/<version>/`, points `current` at it and writes the shim `${XDG_BIN_HOME:-~/.local/bin}/factory`, which it prints; add that directory to `PATH` if it says so. Each release is checked against its `SHA256SUMS`. To update later, see [Upgrade](#5-upgrade).
 
-**Commands** (`--port n` goes after the command, e.g. `factory status --port 7318`):
+**From a checkout** (contributors):
 
-- `daemon [--port n]` — run the daemon in the foreground.
-- `status [--json]` — counts, active items, open gates, waiting items.
-- `show <id> [--json]` — item detail with runs and gates.
-- `brief <id>` — markdown brief of an item (children, runs, gates, latest plan proposal, last retro) to resume planning in a harness session.
-- `add --title T [...]` — create an item (`--type`, `--parent`, `--body`, `--spec`, `--tier`, `--test-cmd`, `--depends-on`, `--ready`).
-- `import <prd-dir> [--dry-run]` — import a PRD directory as a work-item tree.
-- `start <id...> | --all` — queue ready leaves (`ready` → `queued`).
-- `approve <gate-id> [--note N]` — approve an open gate.
-- `undep <id> <depends-on-id>` — remove a dependency edge.
-- `reject <gate-id> [--note N]` — reject an open gate.
+```bash
+npm ci --prefix factory
+npm run build:ui --prefix factory
+(cd factory && npm link)           # puts `factory` on PATH; `npm link --prefix factory` would not
+```
 
-**UI:** build it once with `npm run build:ui --prefix factory`, then open http://127.0.0.1:7317 while the daemon runs. Gate decisions from the UI work only on the daemon-served UI, not the Vite dev server (the daemon refuses its cross-origin requests, D-54).
+Without the link, use `node <checkout>/factory/src/cli/main.ts <command>` in place of `factory <command>`. A checkout's `factory --version` prints `dev`.
 
-**Configuration:** `.factory/config.json` (defaults in `factory/src/shared/config.ts`; unknown keys are rejected):
+### 3. Set up the target repository
 
-- `port` — HTTP/UI port (default 7317).
-- `roles` — `planner`; `executor` map by tier (`heavy`, `standard`, `light`); `reviewer` map from executor family to a cross-family reviewer model.
-- `caps` — `sessionMinutes`, `sessionCostUsd` per omp session.
-- `loop` — `maxParallel`, `maxBuildAttempts`, `maxReviewRounds`.
-- `git` — `stateCommitPrefix` and `stateCommitDebounceSec`.
+**With an agent**, say "I want to use the factory in this repo" in the repository's main checkout. The skill ([`workflows/Setup.md`](skills/software-factory/workflows/Setup.md)):
 
-**Where state lives:** `.factory/factory.db` is committed to `main` and is the source of truth. The daemon is its single writer: it snapshots the live DB and pushes debounced `factory: state` commits from its detached worktree `.factory/main`. Factory-made commits are unsigned (`commit.gpgsign=false`), because an interactive signer can't run unattended. `.factory/main/`, `live/`, `worktrees/`, and `sessions/` are gitignored.
+1. finds the program, or installs or upgrades it as in section 2;
+2. runs `factory init --check --json`. For each missing prerequisite (Node, `omp`, `gh` login, GitHub `origin`, `origin/main`) it tells you what to do and stops; it installs or works around nothing;
+3. asks only your choices, each with what it found as the suggestion: the test command, the design doc or none, personal or shared state (with the public-repository warning below), the port if the default is taken by another daemon, and turning off protection on `main` if it found any;
+4. runs `factory init … --dry-run` and shows the files, the commit it will push to `origin/main` and the protection change. It goes on only on your explicit yes;
+5. runs `factory init`, commits `.factory/config.json` and `.factory/.gitignore`, pushes to `origin/main` and, if you agreed, turns protection off with `gh`;
+6. starts `factory daemon` as a background service and checks `factory status` and that the daemon's health `root` is this repository;
+7. stops. It does not add or start work items, which spends money.
 
-**Optional: systemd `--user` unit** (`~/.config/systemd/user/factory.service`):
+**By hand**: `factory init --check` (in the target repository) lists every missing prerequisite below with the command that fixes it, plus a free port and candidate test commands. `factory init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) --state personal|shared [--port n]` then writes the config and `.gitignore` described here (`--dry-run` shows them first), and you commit and push them yourself. Or write them by hand:
+
+Create `.factory/config.json` in the repository root. Every key is optional and unknown keys are rejected; this example sets every key to its default except two target-specific ones: `defaultTestCmd`, which you must replace with your repository's own check (the default runs this repository's tests), and `architectureDoc` (the default is `docs/factory/architecture.md`, this repository's doc; the example's `docs/architecture.md` stands for your own):
+
+```json
+{
+  "port": 7317,
+  "roles": {
+    "planner": "anthropic/claude-opus-5-5",
+    "executor": { "heavy": "anthropic/claude-opus-5-5", "standard": "anthropic/claude-sonnet-5-5", "light": "anthropic/claude-haiku-5-5" },
+    "reviewer": { "anthropic": "openai-codex/gpt-6.2-sol", "openai-codex": "anthropic/claude-opus-5-5" }
+  },
+  "caps": { "sessionMinutes": 30, "sessionCostUsd": 5, "itemCostUsd": { "heavy": 8, "standard": 3, "light": 1 } },
+  "loop": { "maxBuildAttempts": 3, "maxParallel": 2 },
+  "git": { "stateCommitPrefix": "factory: state", "stateCommitDebounceSec": 60, "commitState": false },
+  "defaultTestCmd": "npm ci --no-audit --no-fund && npm test",
+  "architectureDoc": "docs/architecture.md",
+  "sessions": []
+}
+```
+
+- `port` — HTTP/UI port.
+- `roles` — `planner` is parsed but does not select the plan loop's model: the planner session runs at `executor.heavy`, so change that to change the planner. `executor` model per tier (`heavy`, `standard`, `light`); `reviewer` maps an executor's model family to the model that reviews it (an open map). Review always crosses families.
+- `caps` — `sessionMinutes` and `sessionCostUsd` limit one omp session; `itemCostUsd` (per tier, each > 0) limits an item's total spend across runs. At the cap the item stops at a cost gate for you to decide.
+- `loop` — `maxParallel` items at once, `maxBuildAttempts` per run.
+- `git` — `stateCommitPrefix` and `stateCommitDebounceSec` for state commits; `commitState` chooses committed or personal DB (below).
+- `defaultTestCmd` — the test step for any item without its own `--test-cmd`. Runs in the item's worktree.
+- `architectureDoc` — repo-relative path of the design doc the planner reads, or `null` for none. The default points at this repository's doc, so set it or `null`.
+- `sessions` — optional list of session profiles (skills, extensions, persona text); see [the architecture doc](docs/factory/architecture.md).
+
+Per-user settings (your own models, port, `git.commitState`) can go in `.factory/config.local.json`, which overlays `config.json` with the same rules. The daemon refuses to start if that file exists and git does not ignore it.
+
+Create `.factory/.gitignore`:
+
+```gitignore
+main/
+live/
+worktrees/
+sessions/
+artifacts/
+*.local.*
+```
+
+`artifacts/` holds gate review material; `*.local.*` keeps the per-user overlay out of commits. In personal mode also add `factory.db`.
+
+**Personal or shared DB.**
+
+- `"commitState": false` (default, personal mode): nothing is committed; `.factory/live/factory.db` is the only copy, so back it up yourself. Add `factory.db` to `.factory/.gitignore`.
+- `"commitState": true` (shared mode, opt-in): the daemon snapshots its DB to `.factory/factory.db` and pushes debounced `factory: state` commits straight to `main`. Clones share the state. This repository sets it in `.factory/config.json`.
+
+> **A committed DB in a public repository is public.** It holds item titles and bodies, run output, and every gate note. Use personal mode, or a private repository, if that matters. Switching later does not remove a snapshot already in git history.
+
+Commit `.factory/config.json` and `.factory/.gitignore` and push them to `origin/main`.
+
+**GitHub access.** The daemon reaches GitHub over HTTPS with the `gh` token, never SSH: `git@github.com:owner/repo` remotes are rewritten to HTTPS for its own git calls only, and your remote URL is untouched (D-45). Use an HTTPS `origin` or that `git@github.com:` shorthand; an `ssh://git@github.com/...` origin is not rewritten and would use SSH. Run `gh auth login`, not an SSH agent setup.
+
+**Branch protection.** The daemon pushes state commits to `main` and merges with `gh pr merge --squash`, and the merge gate is your decision (D-21). Turn off branch protection for `main`: no required reviews, no required status checks, no push restrictions, or merges and state commits fail.
+
+### 4. Run it
+
+The agent starts the daemon as a background service. By hand, from the target repository root:
+
+```bash
+factory daemon        # foreground; Ctrl-C stops it
+```
+
+Open <http://127.0.0.1:7317> (or your `port`) for the UI, where you decide gates. Gate decisions work only on the daemon-served UI, not the Vite dev server (D-54). In another shell, in the same repository:
+
+```bash
+factory status        # counts, active items, open gates, waiting items
+```
+
+`--port n` goes after the command (`factory status --port 7318`) and overrides `port` in config. Without it, client commands (`status`, `add`, `start`, `forward`, ...) read `port` from `config.local.json` laid over `config.json`, and refuse (exit 1) when the daemon on that port serves another repository; that is what lets two repositories on one machine each run a daemon. To keep the daemon running, use a systemd `--user` unit (`~/.config/systemd/user/factory.service`):
 
 ```ini
 [Unit]
@@ -192,14 +276,97 @@ Description=Software factory daemon
 
 [Service]
 Type=simple
-WorkingDirectory=/path/to/msnow-skills
-ExecStart=/usr/bin/env node factory/src/daemon/main.ts
+WorkingDirectory=/path/to/target-repo
+ExecStart=%h/.local/bin/factory daemon
 KillMode=control-group
 TimeoutStopSec=15s
 
 [Install]
 WantedBy=default.target
 ```
+
+`ExecStart` is the shim path the installer printed; from a checkout, use `/usr/bin/env node /path/to/msnow-skills/factory/src/daemon/main.ts`. Either way `node` must be on the unit's `PATH` (add `Environment=PATH=...` for a version manager's Node).
+
+**First small loop.** Add a small, well-specified task as `ready`, queue it, and follow it:
+
+```bash
+factory add --title "Add a --version flag" --body "Print the version from package.json. Add a test." --tier light --ready   # prints the item id
+factory start <id>        # ready -> queued; the daemon builds, tests, reviews, opens a PR
+factory watch <id>        # or: factory wait <id>, which exits 3 when a gate needs you
+factory show <id>         # runs, gates, PR link
+```
+
+The run stops at a **merge gate** with the PR link. Decide it:
+
+```bash
+factory forward <gate-id> --note "ok"             # Merge: squash-merges the PR
+factory back <gate-id> --note "rename x to y"     # Request changes: another round on the same PR (note required)
+factory stop <gate-id> --note "why"               # Cancel item: closes the PR; the note is posted on it
+```
+
+`factory status` (or `show <id>`) lists the actions each open gate offers and what each does; [Gate actions](docs/factory/architecture.md#5-the-change-loop) has the full table.
+
+If build or test exhausts its attempts, a **failure gate** opens: `back` (Rework) grants another full budget and `stop` cancels the item. Review never opens one: the other model family gives one opinion, the builder answers it once, and your merge gate shows both (D-162). At `caps.itemCostUsd` a **cost gate** opens: `forward` (Keep spending) grants one more tier cap of headroom, `stop` cancels the item. Items can wait on others (`add --depends-on 1,2`); `factory undep <id> <depends-on-id>` removes an edge that is blocking one.
+
+**First plan loop.** For a larger goal, let the planner split it:
+
+```bash
+factory add --title "Add CSV export" --body "Users export any table as CSV." --template plan --ready
+factory start <id>
+factory wait <id>         # exits 3 with the plan gate
+factory forward <gate-id> # creates the child items as `ready`
+factory start --all       # queue every ready leaf
+```
+
+`factory back <gate-id> --note "fewer, smaller children"` on a plan gate re-plans: the next dispatch revises the proposal, given your note and the previous one. `factory brief <id>` prints the item's state as markdown to resume planning in a harness session.
+
+**Commands** (`factory --help` has the full usage):
+
+- `daemon [--port n]` — run the daemon in the foreground.
+- `init --check [--json] [--port n]` — check the repository's prerequisites (Node, GitHub `origin`, `origin/main`, `omp`, `gh` login; `yq`/`jq` optional) and print each missing one with its fix; also lists existing `.factory/` files, protection on `main`, the port and who answers on it, the first free port, and candidate test commands and design docs. Writes nothing; exit 1 if a prerequisite is missing.
+- `init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) --state personal|shared [--port n] [--dry-run] [--force]` — write `.factory/config.json` (only those keys) and `.factory/.gitignore`; a port other than 7317 goes to `.factory/config.local.json`. Refuses to overwrite an existing config without `--force`, and refuses symlinked `.factory` files, a `git.commitState` in `config.local.json` that contradicts `--state`, and a port file git would not ignore; `--dry-run` prints the files and writes nothing. Does not commit, push or start the daemon (D-173). Run it, and the daemon, from the repository's main checkout, not a linked worktree.
+- `status [--json]` — counts, active items, open gates, waiting items.
+- `show <id> [--json]` — item detail with runs and gates.
+- `brief <id>` — markdown brief of an item (children, runs, gates, latest plan proposal, last retro).
+- `add --title T [--type TYPE] [--parent id] [--project KEY] [--body BODY] [--spec path] [--tier heavy|standard|light] [--template change|plan|learn] [--test-cmd c] [--depends-on 1,2] [--ready]` — create an item; prints its id.
+- `project add KEY --name N [--description D]`, `projects` — create and list projects (KEY: A–Z, then up to 9 of A–Z or 0–9).
+- `move <id> (--project KEY | --none)` — put an item in a project, move it to another, or take it out of any. The item gets the next `KEY-n` in the target project (or none); its old label is retired and never reused, so moving back gives a new number. An unknown project exits 1 with `not_found`. **Only that item moves:** its children keep the project they have. Children take a parent's project only when created, so move each child you want to follow.
+- `import <prd-dir> [--dry-run]` — import a PRD directory as a work-item tree (needs `yq`, `jq`).
+- `start <id...> | --all` — queue ready leaves (`ready` → `queued`).
+- `forward <gate-id> [--note N]` — accept and move on: Merge (`forward <merge-gate> --note ok`), Keep spending (`forward <cost-gate>`), Create children (`forward <plan-gate>`), Apply proposals (`forward <learn-gate> --note "route 2 skip"`); on a review failure gate opened before D-162, Open PR as-is when the latest test passed at the branch tip. Per gate kind: [Gate actions](docs/factory/architecture.md#5-the-change-loop).
+- `back <gate-id> [--note N]` — more work on the item: Request changes (`back <merge-gate> --note "rename x"`), Rework (`back <failure-gate>`), Re-plan (`back <plan-gate> --note "fewer children"`); a note is required on merge and plan gates.
+- `stop <gate-id> [--note N]` — Cancel item (`stop <cost-gate> --note "too big"`); on a learn gate it applies nothing and returns the item to `ready`. [Gate actions](docs/factory/architecture.md#5-the-change-loop).
+- `undep <id> <depends-on-id>` — remove a dependency edge.
+- `watch [id...] [--activity] [--json]` — follow the event stream live for the given items and their descendants, or for everything. Ctrl-C exits 0.
+- `wait <id> [--timeout sec]` — block until the item or a descendant needs you or is finished. Exit codes: 0 done, 3 a gate is open (prints it), 4 timeout, 5 cancelled; 1 API or import error, 2 daemon unreachable, 64 usage.
+
+Factory-made commits are unsigned (`commit.gpgsign=false`), because an interactive signer can't run unattended.
+
+**Follow the factory in herdr.** Run `factory watch --report-status` in its own herdr tab. It reports the scope's status (`idle`, `working`, `done`, `blocked` when a gate is open, `error` when main is red) to herdr's agent list, once per change. Open it with `herdr-app do tab.new --name factory --argv '["factory","watch","--report-status"]'`, or `node <factory-checkout>/factory/src/cli/main.ts watch --report-status` when `factory` is not on PATH. Add an item id to follow one item's tree. Plain `factory watch` works the same in aoe or tmux; without a terminal, `--report-status` writes nothing.
+
+### 5. Upgrade
+
+This is the one place that describes updating. `npx skills update` updates the skill, not the program; the program updates with `factory upgrade`. The daemon does not restart itself after an update (D-35). With a release install:
+
+```bash
+factory upgrade                    # newest published release; --version X.Y.Z installs that one (also a rollback)
+```
+
+`factory upgrade` downloads the new release's own installer and runs it: it unpacks the new version next to the old one and moves `current` and the shim to it, keeping the previous version. A running daemon keeps its old files until you restart it. To repair a damaged install, run the skill's `install-factory.sh --version <the installed version>`: it unpacks that release again over the broken copy. In a msnow-skills checkout, update with `git pull`, `npm ci --prefix factory` and `npm run build:ui --prefix factory` instead (`factory upgrade` refuses there).
+
+Then stop the running daemon (Ctrl-C, or `systemctl --user restart factory`) and start it again in each target repository. Database migrations run when the daemon opens its DB and are forward-only: there is no downgrade, so after upgrading do not run an older version against the same DB, including with `factory upgrade --version`.
+
+### 6. CI/CD for the target repository
+
+The factory needs none. If the repository already has CI, its check results are shown on the PR at the merge gate, but the daemon never waits for them and a red check does not block it (D-78). Keep required status checks off (see Branch protection).
+
+### 7. Release management
+
+release-please cuts releases (D-171, D-172); nobody tags by hand. It keeps a release PR open that bumps `factory/package.json` and `factory/CHANGELOG.md` from the Conventional Commit subjects on `main` that touch `factory/`: `fix(factory): …` is PATCH, `feat(factory): …` MINOR, `feat(factory)!: …` or a `BREAKING CHANGE:` footer MAJOR (a removed or renamed config key, or a DB migration older versions cannot read). Other subjects are not released; a `Release-As: X.Y.Z` footer forces a version. When you squash-merge a factory PR, type such a subject in the commit title field of the merge dialog: with the repository's current `squash_merge_commit_title` setting, a single-commit PR otherwise lands under its commit's subject, not the PR title (D-171).
+
+Merging the release PR creates the tag `factory-vX.Y.Z` and a draft release. The `Release` workflow then runs the checks and `factory/scripts/release-smoke.sh`, uploads `msnow-factory.tar.gz`, `install-factory.sh` and `SHA256SUMS`, downloads them again to verify, and publishes the release; installers see only published releases. If that run fails, the release stays a draft: fix the cause and run the `Release` workflow by hand ("Run workflow") with the tag. A published release is never changed; fix it with a new patch release.
+
+The repository needs "Allow GitHub Actions to create and approve pull requests" on (Settings → Actions → General) for release-please to open its PR.
 
 ## Layout
 
@@ -214,10 +381,15 @@ msnow-skills/
 │   │   ├── schemas/        # tasks.schema.json, research.schema.json
 │   │   ├── scripts/        # CLI tools (+ lib/, validate-prd.sh)
 │   │   └── hooks/          # optional PostToolUse validators + umbrella auto-sync
-│   └── breakdown/
-│       ├── SKILL.md
-│       └── reference/      # heuristics
+│   ├── breakdown/
+│   │   ├── SKILL.md
+│   │   └── reference/      # heuristics
+│   └── software-factory/
+│       ├── SKILL.md        # how an agent drives the factory CLI
+│       ├── workflows/      # Setup: "I want to use the factory in this repo"
+│       └── scripts/        # install-factory.sh: installs or upgrades the factory from a release
 ├── factory/                # software factory: daemon, CLI, shared types, tests
+│   ├── scripts/            # pack-release.sh, release-smoke.sh
 │   └── ui/                 # React UI (devDependency-only package)
 ├── .factory/               # config.json, factory.db (committed); main/, live/, worktrees/ (gitignored)
 └── docs/factory/

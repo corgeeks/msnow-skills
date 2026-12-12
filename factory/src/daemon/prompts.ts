@@ -1,21 +1,30 @@
 import { readFileSync } from 'node:fs';
 
+/** opinion: the second opinion's findings, '' before there is one; review_findings: after a Request changes, every finding of the latest completed review, else ''; spent/cap: the item's cost meter in dollars; interrupted: an earlier session on this build was cut off; main_moved: after an approved merge that conflicted, the `origin/main` SHA the branch must take in, else ''; output: an artifact template's brief (`templateBrief`), '' for `change`. */
 export interface ExecutorVars {
-  item_id: number; title: string; body: string; spec: string; spec_path: string; prd_path: string;
-  test_cmd: string; iteration: number; failure_output: string; review_findings: string;
-  human_notes: string; resume: boolean; architecture_doc: string | null; artifacts_dir: string;
+  item_id: number; title: string; body: string; spec: string; spec_path: string; test_cmd: string; interrupted: boolean;
+  human_notes: string; failure_output: string; main_moved: string; opinion: string; review_findings: string; sibling_outputs: string; architecture_doc: string | null; artifacts_dir: string; output_dir: string; spent: string; cap: string; output: string;
 }
+/** focus: an artifact template's review focus, '' for `change`. */
 export interface ReviewerVars {
-  item_id: number; title: string; body: string; spec: string; spec_path: string;
-  test_cmd: string; diff: string; test_output: string; human_notes: string; architecture_doc: string | null;
+  item_id: number; title: string; body: string; spec: string; spec_path: string; test_cmd: string;
+  diff: string; test_output: string; human_notes: string; sibling_outputs: string; architecture_doc: string | null; focus: string;
 }
 /**
  * ancestors: rendered ancestor titles/bodies, root first; human_notes: closed gates' notes across all of the item's runs;
- * previous_*: the latest earlier proposal (markdown, its attempt, its gate decision and note); '' on a first plan.
+ * sibling_outputs: `siblingOutputs`, '' if none; previous_*: the latest earlier proposal (markdown, its attempt, its gate decision and note); '' on a first plan.
  */
 export interface PlannerVars {
-  item_id: number; title: string; body: string; ancestors: string; human_notes: string; architecture_doc: string | null;
+  item_id: number; title: string; body: string; ancestors: string; human_notes: string; sibling_outputs: string; architecture_doc: string | null;
   previous_proposal: string; previous_attempt: number; previous_decision: string; artifacts_dir: string;
+}
+/** question: the item body (or a general-review instruction); digest: `renderLearnDigest` of the recent terminal runs. */
+export interface LearnerVars {
+  item_id: number; title: string; question: string; architecture_doc: string | null; digest: string; artifacts_dir: string;
+}
+/** proposals: the parsed proposals as numbered JSON; digest: the same `renderLearnDigest` window the learner saw. */
+export interface ChallengerVars {
+  item_id: number; title: string; architecture_doc: string | null; digest: string; proposals: string;
 }
 export interface Finding { severity: 'blocking' | 'advisory'; text: string }
 export interface Verdict { verdict: 'approve' | 'changes'; findings: Finding[] }
@@ -27,6 +36,8 @@ const load = (name: string) => readFileSync(new URL(`./prompts/${name}.md`, impo
 const EXECUTOR = load('executor');
 const REVIEWER = load('reviewer');
 const PLANNER = load('planner');
+const LEARNER = load('learner');
+const CHALLENGER = load('challenger');
 
 type Vars = Record<string, string | number | boolean>;
 
@@ -50,7 +61,11 @@ export function render(tpl: string, vars: Vars): string {
 
 export const buildExecutorPrompt = (v: ExecutorVars): string => render(EXECUTOR, { ...v, architecture_doc: v.architecture_doc ?? '' });
 export const buildPlannerPrompt = (v: PlannerVars): string => render(PLANNER, { ...v, architecture_doc: v.architecture_doc ?? '' });
+export const buildLearnerPrompt = (v: LearnerVars): string => render(LEARNER, { ...v, architecture_doc: v.architecture_doc ?? '' });
+export const buildChallengerPrompt = (v: ChallengerVars): string => render(CHALLENGER, { ...v, architecture_doc: v.architecture_doc ?? '' });
 export const buildReviewerPrompt = (v: ReviewerVars): string => render(REVIEWER, { ...v, architecture_doc: v.architecture_doc ?? '' });
+/** An artifact template's executor brief, `prompts/templates/<name>.md`, rendered with the item's artifact folder (`artifact_dir`) and, for `decision`, the draft commit (`draft_sha`). */
+export const templateBrief = (name: string, vars: { artifact_dir: string; draft_sha?: string }): string => render(load(`templates/${name}`), vars);
 
 export function parseVerdict(finalText: string): Verdict {
   const blocks = [...finalText.matchAll(/^```json[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gim)];

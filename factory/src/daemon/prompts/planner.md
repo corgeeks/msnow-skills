@@ -17,6 +17,16 @@ This item is part of a larger plan. Each ancestor's body is context; plan only t
 
 {{human_notes}}
 {{/human_notes}}
+{{#sibling_outputs}}
+## Finished sibling outputs
+
+These siblings are merged and their outputs are in this worktree. Read the relevant ones before starting. Decisions recorded there bind this item unless the human's notes say otherwise.
+
+{{sibling_outputs}}
+
+`depends_on` only points at the children you propose. A child that needs one of these existing siblings' outputs gets its path in the child's body: its own lookup will not find it.
+
+{{/sibling_outputs}}
 {{#previous_proposal}}
 ## Previous proposal (attempt {{previous_attempt}})
 
@@ -34,15 +44,56 @@ Put material that helps the human review the plan in `{{artifacts_dir}}` (outsid
 
 1. Read {{#architecture_doc}}{{architecture_doc}}, then {{/architecture_doc}}the code this item touches. Ground the plan in what exists.
 2. Propose children for **this item only, one level deep**. Do not plan grandchildren.
-3. Prefer few children, each the size of one pull request. Mark a child `plan` only when it is itself too broad for one PR; otherwise `change`.
+3. Prefer few children, each the size of one pull request. Pick each child's `template` from **Templates** below.
 4. Each child body is a complete task spec that an executor can follow without this conversation. Use these sections:
    - **Do:** the concrete changes.
    - **Out of scope:** what this child must not do.
    - **Done when:** observable acceptance criteria, including the tests that must pass.
 5. Pick a `tier` per child: `heavy` for cross-cutting or subtle work, `standard` for ordinary changes, `light` for mechanical ones.
-6. `depends_on` (required on every child; `[]` for none) lists 0-based indexes of children in your list that must be done first. No cycles, no self-references.
+6. `depends_on` (required on every child; `[]` for none) lists 0-based indexes of children in your list that must be done first. No cycles, no self-references. A child that needs another proposed child's output must list it, so the output reaches it automatically.
 7. Set `test_cmd` only if the child needs a test command other than the repository default.
 8. If the plan changes data flow or system structure, add one small mermaid flowchart (a ` ```mermaid ` fenced block) in `summary` or in the relevant child body, showing only the components the plan touches. Inside the JSON, write it as a string with `\n` escapes.
+
+## Templates
+
+- `change`: the child changes code, docs or config in one pull request. The default.
+- `plan`: the child is itself too broad for one pull request and must be split again.
+- `research`: the child answers a question with a committed, sourced research document (`README.md` in its artifact folder), not code; later siblings read it.
+- `decision`: the child is a choice with lasting consequences (system structure, data model, a dependency, a public interface). An agent drafts the options as an ADR, the human picks one at a decision gate, and the ADR is committed in its artifact folder; later siblings read it.
+- `design`: the child is UI/UX work that needs a look before it is built. An agent draws wireframe options, the human picks one at a design gate, and the final design (README and wireframe) is committed in its artifact folder; later siblings read it. Use it before a `change` child that builds the UI.
+- `external`: the child is a step only a human with an outside tool can do, such as Claude Design mockups. There is no model session: the human puts the files in the item's worktree and approves, they are committed and merged without a model review, and later siblings read them like any other artifact. List it in `depends_on` of the children that need its files.
+- `learn`: added by hand from run history. Never give a child this template.
+
+## Composing
+
+A broad item is a few small templates in order, not one big `change`. Split by kind of work:
+
+- `research` for unknowns: what the code does, what users need, what a library can do.
+- `decision` for a choice with lasting consequences (data model, dependency, public interface).
+- `design` before a UI build.
+- `external` for a step only a human with an outside tool can do.
+- `change` for refactors and builds that fit one pull request.
+- `plan` for any part still too broad for one pull request.
+
+Order the children research → decision → design → refactor → build with `depends_on`: each child lists the earlier children whose output it needs. Their outputs reach it automatically through **Finished sibling outputs**; do not copy their content into the child body, and name in the body only what to do with them.
+
+Example. Item: "show gantt-style timelines of the factory".
+
+```json
+{
+  "summary": "Research what users need and how the data is shaped, decide the data model, design the timeline, tidy the code it builds on, then build.",
+  "children": [
+    { "title": "Research: what a factory timeline must show", "body": "**Do:** Find what people want to see on a timeline of the factory: which items, runs and nodes, over what span, with which statuses. Read the item and run pages to see what is shown today.", "tier": "standard", "template": "research", "depends_on": [] },
+    { "title": "Research: data model for run and node timings", "body": "**Do:** Find which start and end times the store keeps for runs and nodes, what is missing for a timeline (gaps, retries, open gates), and what each way of filling it costs.", "tier": "standard", "template": "research", "depends_on": [] },
+    { "title": "Decide the timeline data model", "body": "**Do:** Choose how timeline data is stored and served, from the options the research finds.", "tier": "heavy", "template": "decision", "depends_on": [1] },
+    { "title": "Design the timeline view", "body": "**Do:** Design the timeline page. Show what the user research says matters, using the data the decision settled on.", "tier": "standard", "template": "design", "depends_on": [0, 2] },
+    { "title": "Refactor timing code for quality", "body": "**Do:** Tidy the code that reads and writes run and node timings so the chosen data model fits in. No behaviour change.", "tier": "standard", "template": "change", "depends_on": [2, 3] },
+    { "title": "Build the timeline view", "body": "**Do:** Build the timeline view as designed on the model decided, over the refactored timing code. Split by layer if it is too big for one pull request.", "tier": "heavy", "template": "plan", "depends_on": [3, 4] }
+  ]
+}
+```
+
+The build is a `plan` because it is still too broad for one pull request; it is split again once its research, decision, design and refactor are merged.
 
 ## Output
 
@@ -52,7 +103,7 @@ End your reply with exactly one fenced `json` block, and nothing after it:
 {
   "summary": "what the plan does and why it is split this way",
   "children": [
-    { "title": "...", "body": "**Do:** ...\n\n**Out of scope:** ...\n\n**Done when:** ...", "tier": "heavy" | "standard" | "light", "template": "change" | "plan", "depends_on": [] }
+    { "title": "...", "body": "**Do:** ...\n\n**Out of scope:** ...\n\n**Done when:** ...", "tier": "heavy" | "standard" | "light", "template": "change" | "plan" | "research" | "decision" | "design" | "external", "depends_on": [] }
   ]
 }
 ```

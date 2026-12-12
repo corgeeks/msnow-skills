@@ -1,8 +1,10 @@
 import { ConflictError } from './store.ts';
 import { git } from './git.ts';
 import { computeRetro } from './retro.ts';
-import { runChange as realRunChange, runTest, INTERRUPTED, type ChangeContext } from './template-change.ts';
+import { runChange as realRunChange, runExternal, runTest, INTERRUPTED, type ChangeContext } from './template-change.ts';
+import { DECISION, DESIGN, RESEARCH } from './artifacts.ts';
 import { runPlan } from './template-plan.ts';
+import { runLearn } from './template-learn.ts';
 import { releaseItem } from './run-kit.ts';
 import type * as Worktrees from './worktrees.ts';
 import type { Config, FactoryEvent, ItemStatus, MainHealth, Template } from '../shared/types.ts';
@@ -10,7 +12,11 @@ import type { Config, FactoryEvent, ItemStatus, MainHealth, Template } from '../
 export type Runner = (ctx: ChangeContext) => Promise<void>;
 
 /** One runner per template; the engine launches `RUNNERS[run.template]`. */
-export const RUNNERS: Record<Template, Runner> = { change: realRunChange, plan: runPlan };
+export const RUNNERS: Record<Template, Runner> = {
+  change: realRunChange, plan: runPlan, learn: runLearn,
+  research: (ctx) => realRunChange(ctx, RESEARCH), decision: (ctx) => realRunChange(ctx, DECISION),
+  design: (ctx) => realRunChange(ctx, DESIGN), external: runExternal,
+};
 
 export type EngineDeps = Omit<ChangeContext, 'runId' | 'stopped'> & {
   worktrees: ChangeContext['worktrees'] & Pick<typeof Worktrees, 'createWorktree' | 'pruneWorktrees'>;
@@ -26,7 +32,9 @@ export type EngineDeps = Omit<ChangeContext, 'runId' | 'stopped'> & {
 export function validateReviewerMapping(config: Config): void {
   for (const model of Object.values(config.roles.executor)) {
     const f = model.split('/')[0];
-    if (!config.roles.reviewer[f]) throw new Error(`config error: roles.reviewer has no entry for family "${f}" (executor ${model})`);
+    const reviewer = config.roles.reviewer[f];
+    if (!reviewer) throw new Error(`config error: roles.reviewer has no entry for family "${f}" (executor ${model})`);
+    if (reviewer.split('/')[0] === f) throw new Error(`config error: roles.reviewer["${f}"] is ${reviewer}, of the same family as executor ${model}`);
   }
 }
 
@@ -220,6 +228,8 @@ export function createEngine(deps: EngineDeps) {
     if ((e.type === 'item.updated' || e.type === 'item.created') && e.data.status === 'done' && e.data.from !== 'done') { doneSeen++; lastFetch = undefined; }
     try {
       if (e.type === 'item.updated' && e.item_id !== null && ['done', 'cancelled', 'blocked'].includes(e.data.status as string)) rollUp(e.item_id);
+      // D-120: a merge makes its dependents dispatchable on a main that now holds the merged files; the cached SHA predates it, so the next check fetches.
+      if (e.type === 'item.updated' && e.data.status === 'done') lastFetch = undefined;
       if (e.type === 'gate.closed' && e.run_id !== null && store.getRun(e.run_id).status === 'paused') launch(e.run_id);
     } catch (err) {
       log(`handling ${e.type} failed`, err);
@@ -234,8 +244,11 @@ export function createEngine(deps: EngineDeps) {
         if (run.status === 'running') {
           for (const n of store.listNodeRuns(run.id)) {
             if (n.status !== 'running') continue;
-            store.transitionNodeRun(n.id, 'running', 'failed');
-            store.updateNodeRun(n.id, { output: INTERRUPTED, ended_at: now() });
+            // One transaction: a crash between the two writes would leave a failed row no later start recognises as interrupted.
+            store.atomic(() => {
+              store.transitionNodeRun(n.id, 'running', 'failed');
+              store.updateNodeRun(n.id, { output: INTERRUPTED, ended_at: now() });
+            });
           }
           launch(run.id);
         } else if (run.status === 'paused') {

@@ -120,3 +120,31 @@ test('v5 migration adds projects and per-project seq to existing work items', ()
   db.exec(`INSERT INTO work_items (title) VALUES ('d'), ('e')`); // the unique index is partial: many items without a project
   db.close();
 });
+
+test('v8 migration allows decision changes, rewrites plan rejects, and keeps gate artifacts and the open index', () => {
+  const path = join(tmp(), 'f.db');
+  const old = new DatabaseSync(path);
+  old.exec('PRAGMA foreign_keys=ON');
+  for (const m of MIGRATIONS.slice(0, 7)) old.exec(m);
+  old.exec(`INSERT INTO meta VALUES ('schema_version', '7');
+    INSERT INTO work_items (id, title) VALUES (1, 't');
+    INSERT INTO runs (id, item_id, template, attempt) VALUES (1, 1, 'plan', 1);
+    INSERT INTO gates (id, run_id, node, kind, question, decision, closed_at) VALUES
+      (1, 1, 'plan_gate', 'plan', 'q', 'reject', 'x'), (2, 1, 'plan_gate', 'plan', 'q', 'approve', 'x'),
+      (3, 1, 'merge_gate', 'merge', 'q', 'reject', 'x'), (4, 1, 'build', 'failure', 'q', 'reject', 'x'), (5, 1, 'plan_gate', 'plan', 'q', NULL, NULL);
+    INSERT INTO gate_artifacts (id, gate_id, name, mime, size, sha256) VALUES (9, 3, 'changes.diff', 'text/x-diff', 1, 'abc')`);
+  old.close();
+  const db = openDb(path);
+  assert.equal(schemaVersion(db), 8);
+  assert.deepEqual(db.prepare('SELECT id, decision FROM gates ORDER BY id').all().map((r) => ({ ...r })),
+    [{ id: 1, decision: 'changes' }, { id: 2, decision: 'approve' }, { id: 3, decision: 'reject' }, { id: 4, decision: 'reject' }, { id: 5, decision: null }]);
+  db.prepare(`UPDATE gates SET decision = 'changes' WHERE id = 5`).run();
+  assert.throws(() => db.prepare(`UPDATE gates SET decision = 'bogus' WHERE id = 5`).run(), /CHECK/);
+  assert.equal(count(db, 'sqlite_master WHERE name = \'gates_open\''), 1);
+  assert.deepEqual({ ...db.prepare('SELECT gate_id, name FROM gate_artifacts').get() }, { gate_id: 3, name: 'changes.diff' });
+  assert.throws(() => db.exec(`INSERT INTO gate_artifacts (gate_id, name, mime, size, sha256) VALUES (99, 'x', 'text/plain', 1, 'a')`), /FOREIGN KEY/);
+  db.exec('DELETE FROM gates WHERE id = 3');
+  assert.equal(count(db, 'gate_artifacts'), 0); // the cascade still points at the rebuilt table
+  assert.equal(count(db, 'sqlite_temp_master'), 0);
+  db.close();
+});

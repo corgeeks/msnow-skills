@@ -11,6 +11,11 @@ if (process.env.FAKE_OMP_ARGV_FILE) writeFileSync(process.env.FAKE_OMP_ARGV_FILE
 
 process.stderr.write(`fake-omp start scenario=${scenario}\n`);
 const out = (o: object) => process.stdout.write(JSON.stringify(o) + '\n');
+// Like omp, load the safety extension (the other `-e` paths are not real modules) and run each tool call past its `tool_call` handlers.
+type Handler = (e: { toolName: string; input: object }) => { block: true; reason: string } | undefined;
+const handlers: Handler[] = [];
+const safety = argv.flatMap((a, i) => (argv[i - 1] === '-e' && a.endsWith('safety-extension.ts') ? [a] : []));
+if (scenario !== 'no_extension') for (const e of safety) (await import(e)).default({ on: (_: string, h: Handler) => handlers.push(h) });
 const ignoreClose = scenario === 'hang_ignore_abort' || scenario === 'no_ready';
 
 if (scenario === 'no_ready') setInterval(() => {}, 1 << 30);
@@ -30,7 +35,11 @@ rl.on('line', (line) => {
       const tools = process.env.FAKE_OMP_TOOLS
         ? JSON.parse(process.env.FAKE_OMP_TOOLS) as { toolName: string; args: object }[]
         : [{ toolName: 'read', args: { path: 'a.txt' } }, { toolName: 'bash', args: { command: 'ls' } }];
-      tools.forEach((t, i) => out({ type: 'tool_execution_start', toolCallId: `t${i}`, ...t }));
+      tools.forEach((t, i) => {
+        const blocked = handlers.map((h) => h({ toolName: t.toolName, input: t.args })).find((r) => r?.block);
+        out({ type: 'tool_execution_start', toolCallId: `t${i}`, ...t }); // omp starts a blocked call too, then ends it as an error
+        if (blocked) out({ type: 'tool_execution_end', toolCallId: `t${i}`, toolName: t.toolName, isError: true, result: blocked.reason });
+      });
       if (scenario === 'cost_cap') return result('error', { code: 'cost_cap', message: 'cost cap reached' });
       if (scenario === 'error') return result('error', { code: 'model_error', message: 'fake failure' });
       out({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: process.env.FAKE_OMP_TEXT ?? 'ok' }], stopReason: 'stop' } });

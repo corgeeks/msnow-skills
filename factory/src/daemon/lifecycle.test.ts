@@ -50,6 +50,8 @@ async function startDaemon(root: string) {
 
 test('smoke: daemon starts, serves health, exits 0 on SIGTERM', async () => {
   const { root, origin } = makeRepos(); // daemon needs an `origin` to prepare `.factory/main`
+  mkdirSync(join(root, '.factory'));
+  writeFileSync(join(root, '.factory/config.json'), JSON.stringify({ git: { commitState: true } })); // shared mode: the shutdown flush commits and pushes
   const { child, base } = await startDaemon(root);
   const health = await (await fetch(`${base}/api/health`)).json();
   assert.equal(health.ok, true);
@@ -102,10 +104,23 @@ test('personal mode refuses to start when origin/main tracks a snapshot this sta
   assert.equal(existsSync(join(root, '.factory/live/factory.db')), false);
 });
 
+test('a daemon started in a linked worktree refuses, naming the main worktree (D-173)', async () => {
+  const { root } = makeRepos();
+  const linked = `${root}-linked`;
+  git(root, ['worktree', 'add', '-q', '--detach', linked]);
+  const child = spawn(process.execPath, [MAIN, '--root', linked, '--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let err = '';
+  child.stderr!.on('data', (d) => { err += d; });
+  const [code] = await once(child, 'exit');
+  assert.equal(code, 1);
+  assert.match(err, /is a linked worktree of .*Start the daemon from the main worktree/);
+  assert.equal(existsSync(join(linked, '.factory/live')), false);
+});
+
 test('personal mode: milestone and shutdown flushes publish nothing and write no snapshot in .factory/main', async () => {
   const { root, origin } = makeRepos();
   mkdirSync(join(root, '.factory/live'), { recursive: true });
-  writeFileSync(join(root, '.factory/config.json'), JSON.stringify({ git: { commitState: false, stateCommitDebounceSec: 0.05 } }));
+  writeFileSync(join(root, '.factory/config.json'), JSON.stringify({ git: { stateCommitDebounceSec: 0.05 } }));
   const db = openDb(join(root, '.factory/live/factory.db'));
   const store = createStore(db, createBus());
   const item = store.createItem({ title: 'p' });
@@ -115,7 +130,7 @@ test('personal mode: milestone and shutdown flushes publish nothing and write no
   const before = git(origin, ['rev-parse', 'main']);
   const { child, base } = await startDaemon(root);
   const res = await fetch(`${base}/api/gates/${gate.id}/decision`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ decision: 'approve' }),
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'forward' }),
   });
   assert.equal(res.status, 200); // gate.closed is a milestone
   await new Promise((r) => setTimeout(r, 400)); // past the debounce

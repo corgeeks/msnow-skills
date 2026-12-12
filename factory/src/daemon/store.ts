@@ -24,7 +24,7 @@ export interface NewProject { key: string; name: string; description?: string }
 export interface NewRun { item_id: number; template: string; attempt?: number }
 export type RunPatch = Partial<Pick<Run, 'branch' | 'worktree' | 'pr_number' | 'pr_url' | 'head_sha' | 'cost_usd' | 'started_at' | 'ended_at'>>;
 export interface NewNodeRun { run_id: number; node: string; iteration?: number; model?: string | null; session_file?: string | null }
-export type NodeRunPatch = Partial<Pick<NodeRun, 'model' | 'session_file' | 'cost_usd' | 'output' | 'started_at' | 'ended_at'>>;
+export type NodeRunPatch = Partial<Pick<NodeRun, 'model' | 'session_file' | 'cost_usd' | 'output' | 'profiles' | 'started_at' | 'ended_at'>>;
 export interface NewGate {
   run_id: number; node: string; kind: string; question: string; recommendation?: string | null;
   artifacts?: Omit<GateArtifact, 'id' | 'gate_id'>[];
@@ -34,7 +34,7 @@ const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 const CLOSED: Record<ItemStatus, boolean> = { draft: false, ready: false, queued: false, active: false, blocked: false, done: true, cancelled: true };
 const ITEM_COLS = ['type', 'title', 'body', 'spec_path', 'tier', 'test_cmd', 'priority', 'template'] as const;
 const RUN_COLS = ['branch', 'worktree', 'pr_number', 'pr_url', 'head_sha', 'cost_usd', 'started_at', 'ended_at'] as const;
-const NODE_COLS = ['model', 'session_file', 'cost_usd', 'output', 'started_at', 'ended_at'] as const;
+const NODE_COLS = ['model', 'session_file', 'cost_usd', 'output', 'profiles', 'started_at', 'ended_at'] as const;
 
 interface Scope { item_id?: number | null; run_id?: number | null; node?: string | null }
 type Row = Record<string, SQLInputValue>;
@@ -142,13 +142,13 @@ export function createStore(db: DatabaseSync, bus: Bus) {
 
   const listNodeRuns = (runId: number) => all<NodeRun>(`SELECT * FROM node_runs WHERE run_id = ? ORDER BY id`, runId);
 
-  /** open=true: open gates only. Otherwise open first, then closed by closed_at desc, max 100. */
+  /** open=true: every open gate, uncapped (the paused runs, a small set; the status reporter needs all of them). Otherwise open first, then closed by closed_at desc, max 100. */
   function listGates(f: { open?: boolean; run_id?: number } = {}): GateWithPr[] {
     const gates = all<Omit<GateWithPr, 'artifacts'>>(
       `SELECT g.*, r.pr_number, r.pr_url FROM gates g JOIN runs r ON r.id = g.run_id
        WHERE (?1 IS NULL OR g.run_id = ?1) AND (?2 = 0 OR g.closed_at IS NULL)
-       ORDER BY g.closed_at IS NOT NULL, g.closed_at DESC, g.id LIMIT 100`,
-      f.run_id ?? null, f.open ? 1 : 0);
+       ORDER BY g.closed_at IS NOT NULL, g.closed_at DESC, g.id LIMIT ?3`,
+      f.run_id ?? null, f.open ? 1 : 0, f.open ? -1 : 100); // SQLite: a negative LIMIT is no limit
     const by = new Map<number, GateArtifact[]>();
     // One query for every listed gate; json_each keeps the id list a single bound parameter.
     for (const a of all<GateArtifact>(`SELECT * FROM gate_artifacts WHERE gate_id IN (SELECT value FROM json_each(?)) ORDER BY id`, JSON.stringify(gates.map((g) => g.id)))) {
@@ -247,7 +247,7 @@ export function createStore(db: DatabaseSync, bus: Bus) {
         f.status ?? null, f.parent_id ?? null, f.type ?? null);
     },
 
-    getItemDetail(id: number): ItemDetail {
+    getItemDetail(id: number): Omit<ItemDetail, 'outputs'> {
       return {
         item: getItem(id),
         deps: all<WorkItem>(`SELECT w.* FROM item_deps d JOIN work_items w ON w.id = d.depends_on_id WHERE d.item_id = ? ORDER BY w.id`, id),
@@ -445,6 +445,8 @@ export function createStore(db: DatabaseSync, bus: Bus) {
     // ── events ──
     /** Persists and publishes an event that belongs to no item or run (`main.red`, `main.green`). */
     recordEvent(type: EventType, data: Record<string, unknown>): void { mutate(() => emit(type, {}, data)); },
+    /** Persists and publishes an event that belongs to an item, run or node (`session.denied`, D-156). */
+    recordRunEvent(type: EventType, scope: Scope, data: Record<string, unknown>): void { mutate(() => emit(type, scope, data)); },
     listEvents(f: { after?: number; limit?: number } = {}): FactoryEvent[] {
       return all<FactoryEvent & { data: string }>(`SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?`,
         f.after ?? 0, f.limit ?? 100).map((e) => ({ ...e, data: JSON.parse(e.data) }));

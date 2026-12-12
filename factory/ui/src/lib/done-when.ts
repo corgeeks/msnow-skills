@@ -1,5 +1,6 @@
-// Remark plugin for the item page (D-85): the acceptance criteria are everything from the first `Done when` marker on.
+// Remark plugin for the item page (D-85): the body is two root-level parts, the description and, from the first `Done when` marker on, the acceptance criteria.
 // The body stays one document, so reference definitions, escapes and footnotes resolve as they would unsplit.
+// Each part is a `section` with `data-part`; the Markdown component renders each as its own Surface.
 
 type Node = { type: string; depth?: number; value?: string; children?: Node[]; data?: Record<string, unknown> };
 
@@ -10,17 +11,10 @@ const isMarker = (n: Node) =>
   (n.type === 'heading' && n.depth === 2 && same(n, 'done when')) ||
   (n.type === 'paragraph' && n.children?.[0]?.type === 'strong' && same(n.children[0], 'done when:'));
 
-// Class strings live here so Tailwind sees them.
-const SECTION = [
-  'mt-4 rounded-xl bg-surface p-4 ring-1 ring-foreground/10',
-  "before:mb-2 before:block before:text-lg before:font-semibold before:content-['Acceptance_Criteria']",
-  '[&>:first-child]:mt-0 [&>:last-child]:mb-0',
-];
-
-const section = (children: Node[]): Node => ({
-  type: 'acceptanceCriteria',
+const part = (name: 'description' | 'acceptance', children: Node[]): Node => ({
+  type: name,
   children,
-  data: { hName: 'section', hProperties: { className: SECTION, ariaLabel: 'Acceptance criteria' } },
+  data: { hName: 'section', hProperties: { dataPart: name } },
 });
 
 export const remarkDoneWhen = () => (tree: Node) => {
@@ -28,6 +22,6 @@ export const remarkDoneWhen = () => (tree: Node) => {
   // Root-level blocks only: a marker inside a list, quote, footnote or code is not a body boundary.
   const i = kids.findIndex(isMarker);
   tree.children = i < 0
-    ? [...kids, section([{ type: 'paragraph', children: [{ type: 'text', value: 'No acceptance criteria stated' }] }])]
-    : [...kids.slice(0, i), section(kids.slice(i))];
+    ? [part('description', kids), part('acceptance', [{ type: 'paragraph', children: [{ type: 'text', value: 'No acceptance criteria stated' }] }])]
+    : [part('description', kids.slice(0, i)), part('acceptance', kids.slice(i))];
 };

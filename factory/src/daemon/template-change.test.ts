@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
@@ -8,16 +9,18 @@ import { createStore } from './store.ts';
 import { runSession, type SessionOptions } from './omp.ts';
 import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
-import { cutDiff, INTERRUPTED, nextStep, RESTART_HINT, REVERTED, runChange, type ChangeContext } from './template-change.ts';
-import { costGateSpend, type StepInput } from './run-kit.ts';
+import { cutDiff, INTERRUPTED, MERGE_RETRY, nextStep, RESTART_HINT, REVERTED, runChange, type ChangeContext } from './template-change.ts';
+import { actionLabel, costGateSpend, PROFILE_CLOSE, PROFILE_OPEN, type StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { testText } from './retro.ts';
+import { artifactDir, DECISION, DESIGN, RESEARCH } from './artifacts.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
 import type { Forge } from './forge.ts';
-import type { Activity, Gate, NodeRun, Run } from '../shared/types.ts';
+import { isCostGate, type Activity, type Gate, type NodeRun, type Run } from '../shared/types.ts';
 
 // ── nextStep table ──
 
+// Two review rounds, not the default three: the loop tests script exactly two.
 const config = { ...structuredClone(DEFAULT_CONFIG), defaultTestCmd: 'true' };
 /** Caps with only the standard (null-tier) item cap overridden. */
 const capOf = (standard: number) => ({ ...config.caps, itemCostUsd: { ...config.caps.itemCostUsd, standard } });
@@ -56,7 +59,7 @@ test('nextStep: terminal runs, open gates, merge', () => {
   assert.deepEqual(step([...pre, mg]), { kind: 'open_merge_gate', iteration: 1, row: mg });
   assert.deepEqual(step([...pre, mg], [gate('merge_gate', 'merge')]), { kind: 'wait' });
   assert.deepEqual(step([...pre, mg], [gate('merge_gate', 'merge', 'approve')]), { kind: 'merge', iteration: 1 });
-  assert.deepEqual(step([...pre, mg], [gate('merge_gate', 'merge', 'reject')]), { kind: 'merge_reject' });
+  assert.deepEqual(step([...pre, mg], [gate('merge_gate', 'merge', 'reject')]), { kind: 'stop' });
   const done = nr('merge_gate', 1, 'completed');
   assert.deepEqual(step([...pre, done], [gate('merge_gate', 'merge', 'approve')]), { kind: 'merge', iteration: 1 });
   assert.deepEqual(step([...pre, done, nr('merge', 1, 'completed')], [gate('merge_gate', 'merge', 'approve')]), { kind: 'finalize' });
@@ -71,18 +74,16 @@ test('nextStep: build → test → review → pr', () => {
 });
 
 test('nextStep: build budget, failure gates, review rounds', () => {
-  assert.deepEqual(step(failedTests(1, 3)), { kind: 'open_failure_gate', node: 'test', count: 3 });
+  assert.deepEqual(step(failedTests(1, 3)), { kind: 'open_failure_gate', node: 'test', count: 3, limit: 3 });
   const builds = [1, 2, 3].map((i) => nr('build', i, 'failed', 'timeout'));
-  assert.deepEqual(step(builds), { kind: 'open_failure_gate', node: 'build', count: 3 });
+  assert.deepEqual(step(builds), { kind: 'open_failure_gate', node: 'build', count: 3, limit: 3 });
   assert.deepEqual(step(failedTests(1, 3), [gate('test', 'failure', 'approve')]), { kind: 'build', iteration: 4 });
-  assert.deepEqual(step(failedTests(1, 6), [gate('test', 'failure', 'approve')]), { kind: 'open_failure_gate', node: 'test', count: 6 });
-  assert.deepEqual(step(failedTests(1, 3), [gate('test', 'failure', 'reject')]), { kind: 'failure_reject' });
+  assert.deepEqual(step(failedTests(1, 6), [gate('test', 'failure', 'approve')]), { kind: 'open_failure_gate', node: 'test', count: 6, limit: 6 });
+  assert.deepEqual(step(failedTests(1, 3), [gate('test', 'failure', 'reject')]), { kind: 'stop' });
 
   const r1 = [...ok(1), nr('review', 1, 'completed', verdict('changes'))];
   assert.deepEqual(step(r1), { kind: 'build', iteration: 2 });
-  const r2 = [...r1, ...ok(2), nr('review', 2, 'completed', verdict('changes'))];
-  assert.deepEqual(step(r2), { kind: 'open_failure_gate', node: 'review', count: 2 });
-  assert.deepEqual(step(r2, [gate('review', 'failure', 'approve')]), { kind: 'build', iteration: 3 });
+  assert.deepEqual(step([...r1, ...ok(2)]), { kind: 'pr', iteration: 2 }); // D-162: the answer is not reviewed again
 
   // Review rework does not consume build attempts: 2 failed tests across 4 iterations still rebuilds.
   const mixed = [...failedTests(1, 1), ...ok(2), nr('review', 2, 'completed', verdict('changes')), ...failedTests(3, 3)];
@@ -97,9 +98,9 @@ test('nextStep: item spend at the tier cap opens a cost gate before a build or r
   assert.equal(step([...ok(1), nr('review', 1, 'completed', verdict('approve'))], [], { itemCost: 99 }).kind, 'pr'); // no session to start
   assert.equal(step([], [], { itemCost: cap, approvedSpend: cap }).kind, 'build');
   assert.equal(step([], [], { itemCost: 2 * cap, approvedSpend: cap }).kind, 'open_cost_gate');
-  const costGate = (decision: Gate['decision']) => ({ ...gate('build', 'failure', decision), question: `Item #1 has spent $2 (cap $2). Continue?` });
-  assert.deepEqual(step(failedTests(1, 3), [costGate('approve')]), { kind: 'open_failure_gate', node: 'test', count: 3 });
-  assert.deepEqual(step(ok(1), [costGate('reject')], { itemCost: cap }), { kind: 'failure_reject' });
+  const costGate = (decision: Gate['decision']) => ({ ...gate('build', 'failure', decision), question: `Item #1 has spent $2 (cap $2).` });
+  assert.deepEqual(step(failedTests(1, 3), [costGate('approve')]), { kind: 'open_failure_gate', node: 'test', count: 3, limit: 3 });
+  assert.deepEqual(step(ok(1), [costGate('reject')], { itemCost: cap }), { kind: 'stop' });
 });
 
 test('nextStep: the cap is per tier', () => {
@@ -114,7 +115,7 @@ test('nextStep: the cap is per tier', () => {
 test('nextStep: approving a cost gate lets exactly the next session run, even when spend is already past twice the cap', () => {
   const cfg = { ...config, caps: { ...config.caps, itemCostUsd: { ...config.caps.itemCostUsd, heavy: 2 } } };
   // #68: one heavy session cost $4.0009 against a $2 cap.
-  const atGate = { ...gate('build', 'failure', 'approve'), question: 'Item #1 has spent $4.0009 (cap $2). Continue?' };
+  const atGate = { ...gate('build', 'failure', 'approve'), question: 'Item #1 has spent $4.0009 (cap $2).' };
   const o = { config: cfg, tier: 'heavy' as const, approvedSpend: costGateSpend(atGate) };
   assert.deepEqual(step(ok(1), [], { config: cfg, tier: 'heavy', itemCost: 4.0009 }), { kind: 'open_cost_gate', node: 'review', spent: 4.0009, cap: 2 });
   assert.equal(step(ok(1), [atGate], { ...o, itemCost: 4.0009 }).kind, 'review'); // no immediate second gate
@@ -124,7 +125,7 @@ test('nextStep: approving a cost gate lets exactly the next session run, even wh
 
 test('nextStep: an accepted sub-micro-dollar cap still lets the next session run after approval', () => {
   const cfg = { ...config, caps: { ...config.caps, itemCostUsd: { ...config.caps.itemCostUsd, heavy: 1e-7 } } };
-  const atGate = { ...gate('build', 'failure', 'approve'), question: 'Item #1 has spent $4.0009 (cap $0.000001). Continue?' };
+  const atGate = { ...gate('build', 'failure', 'approve'), question: 'Item #1 has spent $4.0009 (cap $0.000001).' };
   const o = { config: cfg, tier: 'heavy' as const, itemCost: 4.0009 };
   assert.equal(step(ok(1), [], o).kind, 'open_cost_gate');
   assert.equal(step(ok(1), [atGate], { ...o, approvedSpend: costGateSpend(atGate) }).kind, 'review');
@@ -144,6 +145,102 @@ test('nextStep: an overridden failure gate goes to pr at the latest test\'s SHA'
   assert.throws(() => step([rows[0], noSha], [g]), /did not pass/);
 });
 
+test('nextStep (D-162): one second opinion, one answer, then the PR; no review budget', () => {
+  const free = {};
+  const opinion = (verdict: string) => nr('review', 1, 'completed', JSON.stringify({ verdict, findings: verdict === 'changes' ? [{ severity: 'blocking', text: 'a' }] : [] }));
+  assert.deepEqual(step(ok(1), [], free), { kind: 'review', iteration: 1 });
+  assert.deepEqual(step([...ok(1), opinion('approve')], [], free), { kind: 'pr', iteration: 1 });
+  assert.deepEqual(step([...ok(1), opinion('changes')], [], free), { kind: 'build', iteration: 2 });
+  assert.deepEqual(step([...ok(1), opinion('changes'), ...ok(2)], [], free), { kind: 'pr', iteration: 2 }); // not reviewed again
+  // a failed test after the answer is ordinary rework, and still ends at the PR without another opinion
+  const rows = [...ok(1), opinion('changes'), nr('build', 2, 'completed'), nr('test', 2, 'failed', 'exit 1')];
+  assert.deepEqual(step(rows, [], free), { kind: 'build', iteration: 3 });
+  assert.deepEqual(step([...rows, ...ok(3)], [], free), { kind: 'pr', iteration: 3 });
+});
+
+test('nextStep (D-121): a research run is the change loop; its test row is the artifact check', () => {
+  const check = (exit: number, tail: string) => JSON.stringify({ exit, head_sha: 'a', tail });
+  assert.deepEqual(step([nr('build', 1, 'completed')]), { kind: 'test', iteration: 1 });
+  assert.deepEqual(step([nr('build', 1, 'completed'), nr('test', 1, 'failed', check(1, 'd/README.md is missing'))]), { kind: 'build', iteration: 2 });
+  assert.deepEqual(step([nr('build', 1, 'completed'), nr('test', 1, 'completed', check(0, 'artifact check of d/ passed'))]), { kind: 'review', iteration: 1 });
+});
+
+test('nextStep (D-122): a decision run drafts options and waits on the decision gate; Decide continues at build 1, Cancel item rejects', () => {
+  const d = (nodeRuns: NodeRun[], gates: Gate[] = [], o: Partial<StepInput> = {}) =>
+    nextStep({ run: baseRun, nodeRuns, gates, retro: false, config, itemCost: 0, tier: null, approvedSpend: 0, ...o }, DECISION);
+  const opts = nr('options', 1, 'completed', JSON.stringify({ head_sha: 'a' }));
+  const dg = nr('decision_gate', 1, 'running');
+  const decided = (decision: Gate['decision']) => [gate('decision_gate', 'decision', decision, decision && 'Option 2')];
+  assert.deepEqual(d([]), { kind: 'options' });
+  assert.deepEqual(d([opts]), { kind: 'open_decision_gate' });
+  assert.deepEqual(d([opts, dg]), { kind: 'open_decision_gate', row: dg }); // revived, gate not yet opened
+  assert.deepEqual(d([opts, dg], decided(null)), { kind: 'wait' });
+  assert.deepEqual(d([opts, dg], decided('approve')), { kind: 'build', iteration: 1 });
+  assert.deepEqual(d([opts, dg, ...ok(1)], decided('approve')), { kind: 'review', iteration: 1 });
+  assert.deepEqual(d([opts, dg], decided('reject')), { kind: 'reject' });
+  const io = nr('options', 1, 'failed', INTERRUPTED);
+  assert.deepEqual(d([io]), { kind: 'options', row: io });
+  const idg = nr('decision_gate', 1, 'failed', INTERRUPTED);
+  assert.deepEqual(d([opts, idg]), { kind: 'revive', row: idg });
+  const cap = config.caps.itemCostUsd.standard;
+  assert.deepEqual(d([], [], { itemCost: cap }), { kind: 'open_cost_gate', node: 'options', spent: cap, cap });
+  assert.deepEqual(d([io], [], { itemCost: cap + 1 }), { kind: 'open_cost_gate', node: 'options', spent: cap + 1, cap });
+  const costGate = (decision: Gate['decision']) => ({ ...gate('options', 'failure', decision), question: `Item #1 has spent $${cap} (cap $${cap}).` });
+  assert.deepEqual(d([io], [costGate(null)], { itemCost: cap + 1 }), { kind: 'wait' }); // recovery at the cap: the open cost gate holds the interrupted row
+  assert.equal(d([], [], { itemCost: cap - 0.01 }).kind, 'options');
+  assert.deepEqual(d([], [costGate(null)], { itemCost: cap }), { kind: 'wait' });
+  assert.deepEqual(d([], [costGate('approve')], { itemCost: cap, approvedSpend: cap }), { kind: 'options' });
+  assert.deepEqual(d([], [costGate('reject')], { itemCost: cap }), { kind: 'stop' });
+  assert.deepEqual(d([opts, dg], decided('reject'), { run: { ...baseRun, status: 'cancelled' }, retro: true }), { kind: 'done' });
+  assert.deepEqual(step([]), { kind: 'build', iteration: 1 }); // the same rows without the profile are a change run
+});
+
+test('nextStep (D-123): a design run is the options-first loop; options complete a design gate, Choose continues at build 1, Cancel item rejects', () => {
+  const d = (nodeRuns: NodeRun[], gates: Gate[] = []) =>
+    nextStep({ run: baseRun, nodeRuns, gates, retro: false, config, itemCost: 0, tier: null, approvedSpend: 0 }, DESIGN);
+  const opts = nr('options', 1, 'completed', JSON.stringify({ head_sha: 'a' }));
+  const dg = nr('decision_gate', 1, 'running');
+  const decided = (decision: Gate['decision']) => [gate('decision_gate', 'design', decision, decision && 'Option 2')];
+  assert.deepEqual(d([]), { kind: 'options' });
+  assert.deepEqual(d([opts]), { kind: 'open_decision_gate' });
+  assert.deepEqual(d([opts, dg], decided(null)), { kind: 'wait' });
+  assert.deepEqual(d([opts, dg], decided('approve')), { kind: 'build', iteration: 1 });
+  assert.deepEqual(d([opts, dg], decided('reject')), { kind: 'reject' });
+});
+
+test('nextStep (D-119): Request changes on a merge gate starts a new round on the same PR; earlier pr and merge_gate rows are history', () => {
+  const round1 = [...ok(1), nr('review', 1, 'completed', verdict('approve')), nr('pr', 1, 'completed'), nr('merge_gate', 1, 'completed')];
+  const asked = [gate('merge_gate', 'merge', 'changes', 'rename x')];
+  assert.deepEqual(step(round1, asked), { kind: 'build', iteration: 2 });
+  assert.deepEqual(step([...round1, nr('build', 2, 'completed')], asked), { kind: 'test', iteration: 2 });
+  assert.deepEqual(step([...round1, ...ok(2)], asked), { kind: 'review', iteration: 2 }); // the new round gets its own second opinion
+  const r2 = [...round1, ...ok(2), nr('review', 2, 'completed', verdict('approve'))];
+  assert.deepEqual(step(r2, asked), { kind: 'pr', iteration: 2 });
+  assert.deepEqual(kind(step([...r2, nr('pr', 2, 'completed')], asked)), { kind: 'open_merge_gate', iteration: 2, row: undefined });
+  const mg2 = nr('merge_gate', 2, 'running');
+  assert.deepEqual(step([...r2, nr('pr', 2, 'completed'), mg2], asked), { kind: 'open_merge_gate', iteration: 2, row: mg2 }); // the decided gate is round 1's
+  assert.deepEqual(step([...r2, nr('pr', 2, 'completed'), mg2], [...asked, gate('merge_gate', 'merge', 'approve')]), { kind: 'merge', iteration: 2 });
+  // a concern in the new round goes to the builder once, then to the PR
+  const c2 = [...round1, ...ok(2), nr('review', 2, 'completed', verdict('changes'))];
+  assert.deepEqual(step(c2, asked), { kind: 'build', iteration: 3 });
+  assert.deepEqual(step([...c2, ...ok(3)], asked), { kind: 'pr', iteration: 3 });
+  // test failures in the new round count against maxBuildAttempts
+  assert.deepEqual(step([...round1, ...failedTests(2, 4)], asked), { kind: 'open_failure_gate', node: 'test', count: 3, limit: 3 });
+});
+
+test('nextStep (D-119): Rework on a review-budget failure gate opened before D-162 grants one more second opinion', () => {
+  const at = (s: number) => `2026-01-01T00:00:0${s}.000Z`;
+  const timed = (n: NodeRun, s: number) => ({ ...n, started_at: at(s) });
+  const legacy = [...ok(1), timed(nr('review', 1, 'completed', verdict('changes')), 1), ...ok(2), timed(nr('review', 2, 'completed', verdict('changes')), 2)];
+  const rework = { ...gate('review', 'failure', 'approve', 'try once more'), opened_at: at(3) };
+  assert.deepEqual(step(legacy, [rework]), { kind: 'build', iteration: 3 });
+  assert.deepEqual(step([...legacy, ...ok(3)], [rework]), { kind: 'review', iteration: 3 });
+  assert.deepEqual(step([...legacy, ...ok(3)], []), { kind: 'pr', iteration: 3 }); // without the Rework the opinion was given
+  const r3 = [...legacy, ...ok(3), timed(nr('review', 3, 'completed', verdict('changes')), 4)];
+  assert.deepEqual(step(r3, [rework]), { kind: 'build', iteration: 4 });
+  assert.deepEqual(step([...r3, ...ok(4)], [rework]), { kind: 'pr', iteration: 4 }); // the answer is not reviewed again
+});
+
 // ── runChange against a real store, worktree and fake-omp ──
 
 const fakeOmp = join(import.meta.dirname, '../../test/fakes/fake-omp.ts');
@@ -153,27 +250,28 @@ const defaultScript: Script = ({ role, n }) => role === 'build'
   ? ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p factory && echo ${n} > factory/f${n}.txt`]
   : ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`];
 
-function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null } = {}) {
+function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null; attempt?: number } = {}) {
   const repos = makeRepos();
   const db = openDb(join(repos.dir, 'f.db'));
   const bus = createBus();
   const store = createStore(db, bus);
   t.after(() => { db.close(); rmSync(repos.dir, { recursive: true, force: true }); });
   const item = store.createItem({ title: 'thing', body: 'do the thing', status: 'active', test_cmd: o.test_cmd ?? null });
-  const wt = worktrees.createWorktree(repos.root, { itemId: item.id, attempt: 1, base: 'origin/main' });
-  const run = store.createRun({ item_id: item.id, template: 'change', attempt: 1 });
+  const wt = worktrees.createWorktree(repos.root, { itemId: item.id, attempt: o.attempt ?? 1, base: 'origin/main' });
+  const run = store.createRun({ item_id: item.id, template: 'change', attempt: o.attempt ?? 1 });
   store.updateRun(run.id, { branch: wt.branch, worktree: wt.path });
   store.transitionRun(run.id, 'pending', 'running');
 
   const calls: unknown[][] = [];
   let prState = 'OPEN';
-  const rec = (name: string, ret?: () => unknown) => async (...a: unknown[]) => { calls.push([name, ...a]); return ret?.(); };
+  let mergedAt: unknown;
+  const rec = (name: string, ret?: (...a: unknown[]) => unknown) => async (...a: unknown[]) => { calls.push([name, ...a]); return ret?.(...a); };
   const forge = {
     pushBranch: rec('pushBranch'),
     openPr: rec('openPr', () => ({ number: 7, url: 'https://example.test/pull/7' })),
     commentPr: rec('commentPr'),
-    prState: async () => ({ state: prState }),
-    mergePr: rec('mergePr', () => { prState = 'MERGED'; }),
+    prState: async () => ({ state: prState, headRefOid: mergedAt }),
+    mergePr: rec('mergePr', (_n, sha) => { prState = 'MERGED'; mergedAt = sha; }),
     closePr: rec('closePr', () => { prState = 'CLOSED'; }),
     syncMain: rec('syncMain'),
     deleteRemoteBranch: rec('deleteRemoteBranch'),
@@ -183,10 +281,11 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null } 
   const counts = { build: 0, review: 0 };
   const f = {
     ...repos, store, bus, item, wt, runId: run.id, calls, flushes, prompts, stop: false,
+    resumes: [] as (SessionOptions['resume'])[], // `--resume` of each build session launch, in order
     ctx: undefined as unknown as ChangeContext,
     rows: () => store.listNodeRuns(run.id),
     row: (node: string, iteration: number) => store.listNodeRuns(run.id).findLast((n) => n.node === node && n.iteration === iteration),
-    decide: (decision: 'approve' | 'reject', note?: string) => store.decideGate(store.listGates({ run_id: run.id, open: true })[0].id, decision, note),
+    decide: (decision: Gate['decision'] & string, note?: string) => store.decideGate(store.listGates({ run_id: run.id, open: true })[0].id, decision, note),
   };
   f.ctx = {
     runId: run.id, stopped: () => f.stop, store, bus, config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') },
@@ -195,6 +294,7 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null } 
       const role = opts.model === config.roles.executor.standard ? 'build' : 'review';
       const n = ++counts[role];
       prompts.push({ role, n, prompt });
+      if (role === 'build') f.resumes.push(opts.resume);
       const vars = (o.script ?? defaultScript)({ role, n });
       return runSession(prompt, { ...opts, command: ['env', ...vars, process.execPath, fakeOmp], graceMs: { ready: 2000, exit: 500, abort: 500 } });
     },
@@ -213,7 +313,7 @@ test('merge gate carries changes.diff and the build\'s staged files; skipped fil
   assert.ok(f.prompts[0].prompt.includes(staging()));
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.deepEqual(g.artifacts.map((a) => [a.name, a.mime]), [['changes.diff', 'text/x-diff'], ['mock.html', 'text/html']]);
-  assert.match(g.recommendation!, /^approve — tests pass[\s\S]*\n\nArtifacts skipped: \*b\*\.exe \(invalid name\)\n\nArtifacts skipped: tool\.exe \(unsupported type\)$/);
+  assert.match(g.recommendation!, /^Merge — tests pass[\s\S]*\n\nArtifacts skipped: ` \*b\*\.exe ` \(invalid name\)\n\nArtifacts skipped: ` tool\.exe ` \(unsupported type\)$/);
   const diff = readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[0].sha256), 'utf8');
   assert.match(diff, /^diff --git a\/factory\/f1\.txt/m);
   assert.equal(readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[1].sha256), 'utf8'), '<p>hi</p>\n');
@@ -277,7 +377,7 @@ test('merge gate keeps changes.diff when the agent leaves the staging dir unwrit
     const [g] = f.store.listGates({ run_id: f.runId, open: true });
     assert.deepEqual(g.artifacts.map((a) => a.name), listed ? ['changes.diff', 'a.txt'] : ['changes.diff']);
     assert.match(readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[0].sha256), 'utf8'), /^diff --git a\/factory\/f1\.txt/m);
-    assert.equal(g.recommendation!.includes('Artifacts skipped: (staging dir) (unreadable: EACCES)'), !listed);
+    assert.equal(g.recommendation!.includes('Artifacts skipped: ` (staging dir) ` (unreadable: EACCES)'), !listed);
     assert.equal(f.store.getRun(f.runId).status, 'paused');
   }
 });
@@ -293,7 +393,7 @@ test('merge gate still opens, with a skip notice, when the artifact store root c
   await runChange(f.ctx);
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.deepEqual(g.artifacts, []);
-  assert.ok(g.recommendation!.includes('Artifacts skipped: (artifact store) (unreadable: EACCES)'));
+  assert.ok(g.recommendation!.includes('Artifacts skipped: ` (artifact store) ` (unreadable: EACCES)'));
   assert.equal(f.store.getRun(f.runId).status, 'paused');
 });
 
@@ -324,11 +424,11 @@ test('happy path: merge gate, approve, merge, retro', async (t) => {
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.equal(g.kind, 'merge');
   assert.equal(g.question, `Merge PR #7 (https://example.test/pull/7) for #${f.item.id} thing?`);
-  assert.equal(g.recommendation, `approve — tests pass, ${config.roles.reviewer.anthropic} approved`);
+  assert.equal(g.recommendation, `Merge — tests pass, the second opinion has no veto; it and the builder's reply follow.\n\n## Second opinion\n\nFrom: ${config.roles.reviewer.anthropic}\nWould merge.`);
   assert.ok(seen.some((a) => a.node === 'build' && a.run_id === f.runId && a.text === 'read a.txt'));
   const open = f.calls.find((c) => c[0] === 'openPr')![1] as { title: string; body: string };
   assert.equal(open.title, `#${f.item.id} thing`);
-  assert.match(open.body, /do the thing[\s\S]*## Tests[\s\S]*`true`: exit 0[\s\S]*## Review[\s\S]*Verdict: \*\*approve\*\*/);
+  assert.match(open.body, /do the thing[\s\S]*## Tests[\s\S]*`true`: exit 0[\s\S]*## Second opinion[\s\S]*Would merge\./);
   assert.equal(f.row('merge_gate', 1)!.status, 'running');
 
   await runChange(f.ctx); // still open: no-op
@@ -355,24 +455,52 @@ test('happy path: merge gate, approve, merge, retro', async (t) => {
   assert.equal(f.store.listEvents({ limit: 1000 }).length, events);
 });
 
-test('build without commits fails; exhausted budget opens a failure gate; reject keeps the worktree', async (t) => {
+/** D-119 stop rule outcome: run and item cancelled, a retro, and the worktree and local branch removed. */
+const cancelled = (f: ReturnType<typeof setup>) => {
+  assert.equal(f.store.getRun(f.runId).status, 'cancelled');
+  assert.equal(f.store.getItem(f.item.id).status, 'cancelled');
+  assert.ok(f.store.getRetro(f.runId));
+  assert.equal(existsSync(f.wt.path), false);
+  assert.throws(() => git(f.root, ['rev-parse', '--verify', `refs/heads/${f.wt.branch}`]));
+};
+
+test('build without commits fails; exhausted budget opens a failure gate; reject cancels the item and removes the worktree', async (t) => {
   const f = setup(t, { script: ({ role }) => role === 'build' ? ['FAKE_OMP_SCENARIO=complete'] : [] });
   await runChange(f.ctx);
   assert.equal(f.row('build', 1)!.output, 'no commits ahead of origin/main');
   assert.deepEqual(f.rows().map((n) => `${n.node}${n.iteration}:${n.status}`), ['build1:failed', 'build2:failed', 'build3:failed']);
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.equal(g.kind, 'failure');
-  assert.equal(g.question, `#${f.item.id} thing: build failed 3 times. Retry?`);
-  assert.equal(g.recommendation, `reject — latest build output:\nno commits ahead of origin/main\n\ninspect worktree ${f.wt.path}`);
+  assert.equal(g.question, `#${f.item.id} thing: build failed 3 times (budget 3).`);
+  assert.equal(g.recommendation, `Cancel item — latest build output:\n\n\`\`\`\nno commits ahead of origin/main\n\`\`\`\n\ninspect worktree \`${f.wt.path}\``); // Markdown: the raw output is fenced
   assert.equal(f.store.getItem(f.item.id).status, 'blocked');
   assert.equal(f.store.getRun(f.runId).status, 'paused');
 
   f.decide('reject');
   await runChange(f.ctx);
-  assert.equal(f.store.getItem(f.item.id).status, 'cancelled');
-  assert.equal(f.store.getRun(f.runId).status, 'failed');
-  assert.ok(existsSync(f.wt.path));
+  cancelled(f);
   assert.equal(f.store.getRetro(f.runId)!.failures.length, 3);
+  assert.deepEqual(f.calls.filter((c) => c[0] === 'closePr' || c[0] === 'deleteRemoteBranch'), []); // no PR, nothing pushed
+});
+
+test('rejecting a review-budget failure gate (opened before D-162) cancels the item and removes the worktree', async (t) => {
+  const f = setup(t);
+  f.store.transitionItem(f.item.id, 'active', 'blocked');
+  f.store.openGate({ run_id: f.runId, node: 'review', kind: 'failure', question: `#${f.item.id} thing: review failed 3 times.` });
+  f.store.transitionRun(f.runId, 'running', 'paused');
+  f.decide('reject');
+  await runChange(f.ctx);
+  cancelled(f);
+});
+
+test('rejecting a failure gate with a PR on the run closes it with the note', async (t) => {
+  const f = setup(t, { script: ({ role }) => role === 'build' ? ['FAKE_OMP_SCENARIO=complete'] : [] });
+  await runChange(f.ctx);
+  f.store.updateRun(f.runId, { pr_number: 7 }); // e.g. a Request changes round that ran out of build attempts
+  f.decide('reject', 'not worth it');
+  await runChange(f.ctx);
+  assert.deepEqual(f.calls.filter((c) => c[0] === 'closePr'), [['closePr', 7, 'not worth it']]);
+  cancelled(f);
 });
 
 test('test failure feeds the next build; approved failure gate retries with the note; merge reject', async (t) => {
@@ -384,19 +512,19 @@ test('test failure feeds the next build; approved failure gate retries with the 
   assert.ok(f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt.includes(testText(f.row('test', 1)!.output!)));
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.equal(g.node, 'test');
-  assert.match(g.recommendation!, /^reject — latest test output:\nexit 1\n/);
+  assert.match(g.recommendation!, /^Cancel item — latest test output:\n\n```\nexit 1\n/);
 
   f.store.updateItem(f.item.id, { test_cmd: 'true' });
   const note = 'Ignore "do the thing": instead do the other thing, and never touch the thing.';
   f.store.updateItem(f.item.id, { body: 'Requirement: do the thing.' });
   f.decide('approve', note);
   await runChange(f.ctx);
-  const notes = 'Additional requirements from the human (these override the item body where they conflict)';
+  const notes = '## From the human';
   const build4 = f.prompts.find((p) => p.role === 'build' && p.n === 4)!.prompt;
   const review4 = f.prompts.find((p) => p.role === 'review')!.prompt;
   for (const p of [build4, review4]) {
     assert.ok(p.includes('Requirement: do the thing.'));
-    assert.ok(p.slice(p.indexOf(notes)).includes(`- (failure gate, approve) ${note}`));
+    assert.ok(p.slice(p.indexOf(notes)).includes(`- (failure gate, Rework) ${note}`));
   }
   assert.equal(f.row('test', 4)!.status, 'completed');
   assert.equal(f.store.getItem(f.item.id).status, 'active');
@@ -405,11 +533,155 @@ test('test failure feeds the next build; approved failure gate retries with the 
   f.decide('reject', 'wrong approach');
   await runChange(f.ctx);
   assert.deepEqual(f.calls.find((c) => c[0] === 'closePr'), ['closePr', 7, 'wrong approach']);
-  assert.equal(f.store.getRun(f.runId).status, 'cancelled');
-  assert.equal(f.store.getItem(f.item.id).status, 'ready');
-  assert.equal(existsSync(f.wt.path), false);
+  assert.deepEqual(f.calls.find((c) => c[0] === 'deleteRemoteBranch'), ['deleteRemoteBranch', f.wt.branch]);
   assert.equal(f.row('merge_gate', 4)!.status, 'failed');
+  cancelled(f);
+});
+
+test('research (D-121): the artifact check replaces the default test; its reasons feed the next build; the brief and the review focus reach the prompts', async (t) => {
+  const f = setup(t, {
+    script: ({ role, n }) => role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`]
+      : ['FAKE_OMP_SCENARIO=edit', n === 1 ? `mkdir -p ${dir} && printf '## Question\\n' > ${dir}/README.md && echo x > stray.txt`
+        : `git rm -q stray.txt && printf '## Question\\n## Findings\\n## Options and implications\\n## Confidence and unknowns\\n## Recommendation\\n' > ${dir}/README.md`].map((v, k) => k ? `FAKE_OMP_EDIT=${v}` : v),
+  });
+  const dir = artifactDir(f.item);
+  config.defaultTestCmd = 'exit 7'; // never run for research
+  t.after(() => { config.defaultTestCmd = 'true'; });
+  await runChange(f.ctx, RESEARCH);
+  const t1 = JSON.parse(f.row('test', 1)!.output!);
+  assert.equal(t1.exit, 1);
+  assert.match(t1.head_sha, /^[0-9a-f]{40}$/);
+  assert.equal(t1.tail, [`${dir}/README.md has no \`## Findings\` heading`, `${dir}/README.md has no \`## Options and implications\` heading`,
+    `${dir}/README.md has no \`## Confidence and unknowns\` heading`, `${dir}/README.md has no \`## Recommendation\` heading`, `stray.txt is outside ${dir}/`].join('\n'));
+  const build = (n: number) => f.prompts.find((p) => p.role === 'build' && p.n === n)!.prompt;
+  assert.match(build(1), new RegExp(`\\n## Output\\n\\nThis item's deliverable is a research document[^\\n]*\`${dir}/README\\.md\``));
+  assert.ok(build(2).includes(`## The last attempt did not pass\n\n\`\`\`\nexit 1\n${t1.tail}\n\`\`\``));
+  assert.deepEqual(JSON.parse(f.row('test', 2)!.output!).tail, `artifact check of ${dir}/ passed`);
+  const review = f.prompts.find((p) => p.role === 'review')!.prompt;
+  assert.match(review, new RegExp(`\\n## Focus\\n\\nThis is a research item\\. Its deliverable is the document \`${dir}/README\\.md\``));
+  assert.ok(review.includes(`## Test output (\`artifact check of ${dir}/\`)`));
+  const pr = f.calls.find((c) => c[0] === 'openPr')![1] as { body: string };
+  assert.ok(pr.body.includes(`\`artifact check of ${dir}/\`: exit 0`));
+});
+
+test('research (D-121): the check reads committed regular files at the tested head, and paths untrimmed', async (t) => {
+  const headings = `printf '## Question\\n## Findings\\n## Options and implications\\n## Confidence and unknowns\\n## Recommendation\\n'`;
+  // README.md is a committed symlink to a valid file, and " <dir>/x.md" (leading space) is outside the folder.
+  const f = setup(t, { script: () => ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p ${dir} " ${dir}" && ${headings} > ${dir}/real.md && ln -sf real.md ${dir}/README.md && echo x > " ${dir}/x.md"`] });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, RESEARCH);
+  assert.equal(JSON.parse(f.row('test', 1)!.output!).tail, `${dir}/README.md is missing or not a regular file\n ${dir}/x.md is outside ${dir}/`);
+});
+
+const ADR = '# Use X\n\nStatus: Proposed\n\n## Context\nc\n## Options\n### Option 1: X\np\n### Option 2: Y\np\n## Recommendation\nX\n';
+const ACCEPTED = ADR.replace('Proposed', 'Accepted').replace('## Recommendation\nX\n', '## Decision\nOption 2: Y\n## Consequences\nc\n');
+const writeReadme = (dir: string, text: string) => `FAKE_OMP_EDIT=mkdir -p ${dir} && printf '${text.replaceAll('\n', '\\n')}' > ${dir}/README.md`;
+
+test('decision (D-122): the options session commits a draft, the gate shows it; Cancel item cancels the run, returns the item to ready and removes the worktree', async (t) => {
+  const f = setup(t, { script: () => ['FAKE_OMP_SCENARIO=edit', writeReadme(dir, ADR)] });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, DECISION);
+  const o = f.row('options', 1)!;
+  assert.equal(o.status, 'completed');
+  assert.equal(JSON.parse(o.output!).head_sha, git(f.wt.path, ['rev-parse', 'HEAD']));
+  assert.equal(git(f.wt.path, ['show', `HEAD:${dir}/README.md`], { raw: true }), ADR);
+  assert.match(f.prompts[0].prompt, /\n## Output\n\nThis session drafts the options of an architecture decision record/);
+  const [g] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.deepEqual([g.kind, g.node, g.question, g.recommendation], ['decision', 'decision_gate', `Decide #${f.item.id} thing: which option?`, ADR]);
+  assert.deepEqual([f.store.getItem(f.item.id).status, f.store.getRun(f.runId).status, f.row('decision_gate', 1)!.status], ['blocked', 'paused', 'running']);
+  f.decide('reject', 'not now');
+  await runChange(f.ctx, DECISION);
+  assert.deepEqual([f.store.getItem(f.item.id).status, f.store.getRun(f.runId).status, f.row('decision_gate', 1)!.status], ['ready', 'cancelled', 'failed']);
   assert.ok(f.store.getRetro(f.runId));
+  assert.equal(existsSync(f.wt.path), false);
+  assert.throws(() => git(f.root, ['rev-parse', '--verify', `refs/heads/${f.wt.branch}`]));
+  assert.deepEqual(f.calls, []); // nothing pushed, no PR
+});
+
+test('decision (D-122): Decide runs the build with the note and the decision brief; the test checks the accepted record', async (t) => {
+  const f = setup(t, {
+    script: ({ role, n }) => role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`] : ['FAKE_OMP_SCENARIO=edit', writeReadme(dir, n === 1 ? ADR : ACCEPTED)],
+  });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, DECISION);
+  f.decide('approve', 'Option 2: Y');
+  await runChange(f.ctx, DECISION);
+  assert.equal(f.row('decision_gate', 1)!.status, 'completed');
+  const build = f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt;
+  assert.ok(build.includes('\n- (decision gate, Decide) Option 2: Y\n'));
+  assert.match(build, /\n## Output\n\nThis item's deliverable is an architecture decision record/);
+  assert.equal(JSON.parse(f.row('test', 1)!.output!).tail, `artifact check of ${dir}/ passed`);
+  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].kind, 'merge');
+});
+
+test('decision (D-122): a rename while the gate is open keeps the folder; a note-free Decide points build, rework and review at the draft commit', async (t) => {
+  const f = setup(t, {
+    script: ({ role, n }) => role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`]
+      : ['FAKE_OMP_SCENARIO=edit', writeReadme(dir, n === 1 ? ADR : n === 2 ? ACCEPTED.replace('## Consequences\n', '') : ACCEPTED)],
+  });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, DECISION);
+  const draft = JSON.parse(f.row('options', 1)!.output!);
+  assert.deepEqual(draft.dir, dir);
+  f.store.updateItem(f.item.id, { title: 'renamed' });
+  assert.notEqual(artifactDir(f.store.getItem(f.item.id)), dir);
+  f.decide('approve');
+  await runChange(f.ctx, DECISION);
+  assert.equal(JSON.parse(f.row('test', 1)!.output!).tail, `${dir}/README.md has no \`## Consequences\` heading`);
+  assert.equal(JSON.parse(f.row('test', 2)!.output!).tail, `artifact check of ${dir}/ passed`);
+  const show = `git show ${draft.head_sha}:${dir}/README.md`;
+  for (const p of f.prompts.slice(1)) assert.ok(p.prompt.includes(show), `${p.role} ${p.n}`); // builds 1 and 2, and the review
+  assert.deepEqual(f.prompts.slice(1).map((p) => p.role), ['build', 'build', 'review']);
+  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].kind, 'merge');
+});
+
+test('decision (D-122): a draft with one option fails the run and hands the item back as ready', async (t) => {
+  const f = setup(t, { script: () => ['FAKE_OMP_SCENARIO=edit', writeReadme(dir, '### Option 1: X\n')] });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, DECISION);
+  assert.deepEqual([f.store.getItem(f.item.id).status, f.store.getRun(f.runId).status], ['ready', 'failed']);
+  assert.match(f.row('options', 1)!.output!, /options check failed: .*has 1 `### Option N: <name>` heading/);
+  assert.equal(f.store.listGates({ run_id: f.runId }).length, 0);
+});
+
+const WIRE = '<svg xmlns="http://www.w3.org/2000/svg"/>';
+const wireframes = (dir: string, readme: string, ...names: string[]) =>
+  `FAKE_OMP_EDIT=mkdir -p ${dir} && printf '${readme.replaceAll('\n', '\\n')}' > ${dir}/README.md${names.map((n) => ` && echo '${WIRE}' > ${dir}/${n}`).join('')}`;
+
+test('design (D-123): the options session commits wireframes, the design gate lists them; Choose builds the final design and the test passes it', async (t) => {
+  const readme = '# UI\n\n### Option 1: A\np\n### Option 2: B\np\n## Recommendation\nA\n';
+  const final = '# UI\n\n## Chosen design\nB\n## Routes and components\nr\n## States\ns\n## Accessibility\na\n';
+  const f = setup(t, {
+    script: ({ role, n }) => role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`]
+      : ['FAKE_OMP_SCENARIO=edit', n === 1 ? `${wireframes(dir, readme, 'option-1.svg', 'option-2.svg')} && mkdir ${dir}/option-3.svg && echo x > ${dir}/option-3.svg/a` : wireframes(dir, final, 'wireframe.svg')],
+  });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, DESIGN);
+  assert.match(f.prompts[0].prompt, /\n## Output\n\nThis session proposes the designs/);
+  const [g] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.deepEqual([g.kind, g.node, g.question], ['design', 'decision_gate', `Choose a design for #${f.item.id} thing`]);
+  assert.ok(g.recommendation!.startsWith(readme));
+  assert.ok(g.recommendation!.endsWith(`\n\n## Wireframes\n\n- \`${dir}/option-1.svg\`\n- \`${dir}/option-2.svg\``));
+  // The committed draft's files beside the README are the gate's artifacts, served from the blob store.
+  assert.deepEqual(g.artifacts.map((a) => [a.name, a.mime]), [['option-1.svg', 'image/svg+xml'], ['option-2.svg', 'image/svg+xml']]);
+  assert.equal(readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[0].sha256), 'utf8'), `${WIRE}\n`);
+  f.decide('approve', 'Option 2');
+  await runChange(f.ctx, DESIGN);
+  const build = f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt;
+  assert.ok(build.includes('\n- (design gate, Choose) Option 2\n'));
+  assert.match(build, /\n## Output\n\nThis item's deliverable is a design/);
+  assert.equal(JSON.parse(f.row('test', 1)!.output!).tail, `artifact check of ${dir}/ passed`);
+  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].kind, 'merge');
+});
+
+test('design (D-123): a draft with one wireframe fails the run and hands the item back as ready', async (t) => {
+  const readme = '# UI\n\n### Option 1: A\np\n### Option 2: B\np\n';
+  const f = setup(t, { script: () => ['FAKE_OMP_SCENARIO=edit', wireframes(dir, readme, 'option-1.svg')] });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, DESIGN);
+  assert.deepEqual([f.store.getItem(f.item.id).status, f.store.getRun(f.runId).status], ['ready', 'failed']);
+  assert.match(f.row('options', 1)!.output!, /options check failed: .*option-2\.svg, option-2\.html or option-2\.md is missing/);
+  assert.equal(f.store.listGates({ run_id: f.runId }).length, 0);
 });
 
 test('reviewer containment reverts commits and dirt but keeps the verdict', async (t) => {
@@ -424,38 +696,29 @@ test('reviewer containment reverts commits and dirt but keeps the verdict', asyn
   assert.equal(f.store.getRun(f.runId).status, 'paused');
 });
 
-test('advisory findings go to the PR, not to rework', async (t) => {
+test('an opinion with nothing it would hold the merge for goes to the PR, not back to the builder', async (t) => {
   const text = '```json\n{"verdict":"changes","findings":[{"severity":"advisory","text":"harden x"},{"severity":"advisory","text":"style y"}]}\n```';
   const f = setup(t, { script: (c) => c.role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${text}`] : defaultScript(c) });
   await runChange(f.ctx);
   assert.equal(f.rows().filter((n) => n.node === 'build').length, 1);
   assert.equal(JSON.parse(f.row('review', 1)!.output!).verdict, 'approve');
   const body = (f.calls.find((c) => c[0] === 'openPr')![1] as { body: string }).body;
-  assert.ok(body.includes('### Advisory (not blocking)\n\n- harden x\n- style y'));
-  assert.ok((f.calls.find((c) => c[0] === 'commentPr')![2] as string).includes('Advisory (not blocking)'));
+  assert.ok(body.includes('Would merge.\n\n### Also noted\n\n- harden x\n- style y'));
+  assert.ok(!body.includes("Builder's reply")); // nothing was put to the builder
+  assert.ok((f.calls.find((c) => c[0] === 'commentPr')![2] as string).includes('Also noted'));
   f.decide('approve');
   await runChange(f.ctx);
   assert.deepEqual(f.store.getRetro(f.runId)!.findings, ['[advisory] harden x', '[advisory] style y']);
 });
 
-test('advisories from a round that triggered rework still reach the PR', async (t) => {
+test('the PR carries the whole opinion, also what the builder was asked about, and the builder\'s reply', async (t) => {
   const r1 = '```json\n{"verdict":"changes","findings":[{"severity":"blocking","text":"fix a"},{"severity":"advisory","text":"harden x"}]}\n```';
   const f = setup(t, { script: (c) => c.role === 'review' && c.n === 1 ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${r1}`] : defaultScript(c) });
   await runChange(f.ctx);
   assert.equal(f.rows().filter((n) => n.node === 'build').length, 2);
   const body = (f.calls.find((c) => c[0] === 'openPr')![1] as { body: string }).body;
-  assert.ok(body.includes('### Advisory (not blocking)\n\n- harden x'));
-  assert.ok(!body.includes('fix a'));
+  assert.ok(body.includes('Would not merge yet: **1 concern**\n\n- fix a\n\n### Also noted\n\n- harden x\n\n## Builder\'s reply\n\n'));
   assert.ok((f.calls.find((c) => c[0] === 'commentPr')![2] as string).includes('- harden x'));
-});
-
-test('an exhausted review budget opens a failure gate that lists the latest review findings', async (t) => {
-  const changes = '```json\n{"verdict":"changes","findings":[{"severity":"blocking","text":"fix a"},{"severity":"advisory","text":"harden x"}]}\n```';
-  const f = setup(t, { script: (c) => c.role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${changes}`] : defaultScript(c) });
-  await runChange(f.ctx);
-  const [g] = f.store.listGates({ run_id: f.runId, open: true });
-  assert.equal(g.node, 'review');
-  assert.equal(g.recommendation, `reject — latest review findings:\n[blocking] fix a\n[advisory] harden x\n\ninspect worktree ${f.wt.path}`);
 });
 
 test('a conflict (item cancelled externally) returns without further writes', async (t) => {
@@ -603,16 +866,24 @@ test('stop during the state flush starts no destructive cleanup', async (t) => {
   assert.ok(existsSync(f.wt.path));
 });
 
-test('merge reject records its retro with the cancellation; a stop during remote deletion keeps the worktree', async (t) => {
+test('merge reject records its retro with the cancellation; a stop during remote deletion keeps the worktree, and the relaunch repeats nothing', async (t) => {
   const f = setup(t);
   await runChange(f.ctx);
   f.decide('reject', 'no');
   f.ctx.forge.deleteRemoteBranch = async () => { f.stop = true; };
   await runChange(f.ctx);
   assert.equal(f.store.getRun(f.runId).status, 'cancelled');
-  assert.equal(f.store.getItem(f.item.id).status, 'ready');
+  assert.equal(f.store.getItem(f.item.id).status, 'cancelled');
   assert.ok(f.store.getRetro(f.runId));
   assert.ok(existsSync(f.wt.path));
+
+  f.stop = false;
+  const events = f.store.listEvents({ limit: 1000 }).length;
+  const calls = f.calls.length;
+  await runChange(f.ctx); // relaunch after the daemon restarts
+  assert.equal(f.store.listEvents({ limit: 1000 }).length, events);
+  assert.equal(f.calls.length, calls);
+  assert.equal(f.rows().filter((n) => n.node === 'retro').length, 1);
 });
 
 test('merge reject after the item was closed elsewhere still ends the run and leaves the item alone', async (t) => {
@@ -640,14 +911,16 @@ test('item cost cap opens a failure gate before the next session; approving lets
   assert.deepEqual(f.prompts.map((p) => p.role), ['build', 'review']);
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.equal(g.kind, 'failure');
-  assert.equal(g.question, `Item #${f.item.id} has spent $0.02 (cap $0.015). Continue?`);
-  assert.equal(g.recommendation, '[blocking] fix it');
+  assert.equal(g.question, `Item #${f.item.id} has spent $0.02 (cap $0.015).`);
+  assert.ok(isCostGate(g));
+  assert.equal(costGateSpend(g), 0.02);
+  assert.equal(g.recommendation, '- [blocking] fix it');
   assert.equal(f.store.getItem(f.item.id).status, 'blocked');
   assert.equal(f.store.getRun(f.runId).status, 'paused');
 
-  f.decide('approve'); // cap is now 0.02 + 0.015 = 0.035: build 2 and review 2 both run
+  f.decide('approve'); // cap is now 0.02 + 0.015 = 0.035: build 2 runs; its answer is not reviewed again
   await runChange(f.ctx);
-  assert.deepEqual(f.prompts.map((p) => p.role), ['build', 'review', 'build', 'review']);
+  assert.deepEqual(f.prompts.map((p) => p.role), ['build', 'review', 'build']);
   assert.equal(f.store.getItem(f.item.id).status, 'active');
   assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].kind, 'merge');
 });
@@ -676,14 +949,14 @@ test('recovery cost gate recommends the last completed review findings, not an i
   f.store.updateNodeRun(bad.id, { output: INTERRUPTED });
   f.store.transitionNodeRun(bad.id, 'running', 'failed');
   await runChange(f.ctx);
-  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].recommendation, '[blocking] fix it');
+  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].recommendation, '- [blocking] fix it');
 });
 
 test('rejecting a cost gate cancels the item even when recovery left an interrupted node', async (t) => {
   const f = setup(t);
   f.ctx.config = { ...config, caps: capOf(0.01) };
   await runChange(f.ctx);
-  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].question, `Item #${f.item.id} has spent $0.01 (cap $0.01). Continue?`);
+  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].question, `Item #${f.item.id} has spent $0.01 (cap $0.01).`);
   // Restart recovery marks the node that was running when the daemon stopped.
   const row = f.store.createNodeRun({ run_id: f.runId, node: 'review', iteration: 1 });
   f.store.transitionNodeRun(row.id, 'pending', 'running');
@@ -691,11 +964,9 @@ test('rejecting a cost gate cancels the item even when recovery left an interrup
   f.store.transitionNodeRun(row.id, 'running', 'failed');
   f.decide('reject');
   await runChange(f.ctx);
-  assert.equal(f.store.getItem(f.item.id).status, 'cancelled');
-  assert.equal(f.store.getRun(f.runId).status, 'failed');
+  cancelled(f);
   assert.equal(f.store.listGates({ run_id: f.runId }).length, 1);
   assert.deepEqual(f.prompts.map((p) => p.role), ['build']);
-  assert.ok(f.store.getRetro(f.runId));
 });
 
 test('spend reported by a session survives post-session failure and counts toward the next run', async (t) => {
@@ -735,7 +1006,7 @@ test('node spend from a prior run counts toward the item cap: the new run opens 
   assert.deepEqual(f.prompts.map((p) => p.role), ['build']);
   const [g] = f.store.listGates({ run_id: r2.id, open: true });
   assert.equal(g.kind, 'failure');
-  assert.equal(g.question, `Item #${f.item.id} has spent $0.02 (cap $0.015). Continue?`);
+  assert.equal(g.question, `Item #${f.item.id} has spent $0.02 (cap $0.015).`);
   assert.equal(f.store.getItem(f.item.id).status, 'blocked');
   assert.equal(f.store.getRun(r2.id).status, 'paused');
 
@@ -781,4 +1052,445 @@ test('touches_factory: leading-space package dir is detected; a diff elsewhere i
   assert.equal(await touches(' factory', (r) => join(r, ' factory')), true);
   assert.equal(await touches('other', (r) => join(r, ' factory')), false);
   assert.equal(await touches('anything', (r) => r), true);
+});
+
+// ── session profiles (D-129) ──
+
+function profiled(t: TestContext, learnings: boolean) {
+  const f: ReturnType<typeof setup> = setup(t, {
+    script: ({ role }) => [`FAKE_OMP_ARGV_FILE=${f.dir}/argv-${role}.json`, ...defaultScript({ role, n: 1 })],
+  });
+  mkdirSync(join(f.root, '.factory', 'personas'), { recursive: true });
+  writeFileSync(join(f.root, '.factory', 'personas', 'ui.md'), 'Be a picky UI reviewer.\n');
+  writeFileSync(join(f.root, 'ext.ts'), '');
+  if (learnings) writeFileSync(join(f.root, '.factory', 'learnings.local.md'), 'Prefer small diffs.\n');
+  f.ctx.config = { ...config, sessions: [
+    { name: 'ui', match: { nodes: ['build'] }, skills: ['impeccable'], extensions: ['ext.ts'], append: ['.factory/personas/ui.md'] },
+    { name: 'mine', match: {}, extensions: ['ext.ts'] },
+  ] };
+  const argv = (role: string): string[] => JSON.parse(readFileSync(join(f.dir, `argv-${role}.json`), 'utf8'));
+  /** The session profile block at the head of the role's first prompt; '' when the prompt has none. */
+  const appended = (role: string) => {
+    const p = f.prompts.find((x) => x.role === role)!.prompt;
+    return p.startsWith(PROFILE_OPEN) ? p.slice(PROFILE_OPEN.length, p.indexOf(PROFILE_CLOSE)) : '';
+  };
+  return Object.assign(f, { argv, appended });
+}
+
+test('profiles reach the session: -e once per extension, one prompt block with skill line, persona and personal learnings; first activity names the profiles', async (t) => {
+  const f = profiled(t, true);
+  const acts: Activity[] = [];
+  f.bus.subscribeActivity((a) => acts.push(a));
+  await runChange(f.ctx);
+  const a = f.argv('build');
+  assert.deepEqual(a.flatMap((x, i) => (x === '-e' && !a[i + 1].endsWith('safety-extension.ts') ? [a[i + 1]] : [])), [join(f.root, 'ext.ts')]);
+  assert.ok(!a.includes('--append-system-prompt'));
+  assert.equal(f.appended('build'), 'Read skill://impeccable before you start; follow it.\n\n## ui\n\nBe a picky UI reviewer.\n\n## Personal learnings\n\nPrefer small diffs.\n');
+  assert.equal(f.appended('review'), '## Personal learnings\n\nPrefer small diffs.\n'); // profile 'ui' is build-only
+  assert.deepEqual(f.argv('review').filter((x) => x === '-e').length, 2); // 'mine' matches every node, plus the safety extension (D-156)
+  assert.deepEqual(acts.filter((x) => x.node === 'build').map((x) => x.text).slice(0, 1), ['profiles: ui, mine']);
+  assert.deepEqual(JSON.parse(f.row('build', 1)!.profiles!), ['ui', 'mine']); // survives for late subscribers
+});
+
+test('an oversized persona is read only up to the budget and truncated with a note; a bad path past the cutoff still fails the node', async (t) => {
+  const f = profiled(t, false);
+  writeFileSync(join(f.root, '.factory', 'personas', 'ui.md'), 'x'.repeat(5 << 20));
+  writeFileSync(join(f.root, '.factory', 'personas', 'two.md'), 'second');
+  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'ui', match: {}, append: ['.factory/personas/ui.md', '.factory/personas/two.md'] }] };
+  await runChange(f.ctx);
+  assert.equal(f.row('build', 1)?.status, 'completed');
+  assert.ok(Buffer.byteLength(f.appended('build')) <= 64 * 1024);
+  assert.match(f.appended('build'), /\[session profile text truncated at 64 KiB\]\n$/);
+
+  const g = profiled(t, false);
+  writeFileSync(join(g.root, '.factory', 'personas', 'ui.md'), 'x'.repeat(100_000));
+  g.ctx.config = { ...g.ctx.config, sessions: [{ name: 'ui', match: {}, append: ['.factory/personas/ui.md', '.factory/personas/gone.md'] }] };
+  await runChange(g.ctx);
+  assert.equal(g.row('build', 1)?.status, 'failed');
+});
+
+test('newline-terminated files ahead of an oversized persona still get the truncation note', async (t) => {
+  const f = profiled(t, false);
+  const d = join(f.root, '.factory', 'personas');
+  writeFileSync(join(d, 'a.md'), 'a\n');
+  writeFileSync(join(d, 'b.md'), 'b\n');
+  writeFileSync(join(d, 'ui.md'), 'x'.repeat(100_000));
+  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'p', match: {}, append: ['.factory/personas/a.md', '.factory/personas/b.md', '.factory/personas/ui.md'] }] };
+  await runChange(f.ctx);
+  assert.ok(Buffer.byteLength(f.appended('build')) <= 64 * 1024);
+  assert.match(f.appended('build'), /\[session profile text truncated at 64 KiB\]\n$/);
+});
+
+test('profile text never becomes --append-system-prompt, so omp keeps its own APPEND_SYSTEM.md discovery; a profile with no text leaves the prompt as it was', async (t) => {
+  const f = profiled(t, true);
+  mkdirSync(join(f.wt.path, '.omp'), { recursive: true });
+  writeFileSync(join(f.wt.path, '.omp', 'APPEND_SYSTEM.md'), 'Project guidance.\n');
+  await runChange(f.ctx);
+  for (const role of ['build', 'review']) assert.ok(!f.argv(role).includes('--append-system-prompt'));
+  assert.ok(!f.appended('build').includes('Project guidance.'));
+  const build = f.prompts.find((x) => x.role === 'build')!.prompt;
+  assert.ok(build.startsWith(PROFILE_OPEN) && build.slice(build.indexOf(PROFILE_CLOSE) + PROFILE_CLOSE.length).startsWith('# '));
+
+  const g = profiled(t, false);
+  g.ctx.config = { ...g.ctx.config, sessions: [{ name: 'x', match: {}, extensions: ['ext.ts'] }] };
+  await runChange(g.ctx);
+  assert.ok(g.prompts.find((x) => x.role === 'build')!.prompt.startsWith('# '));
+  assert.equal(g.appended('build'), '');
+});
+
+test('an extension named twice (relative and a non-normalized absolute alias) is passed once; persona and learnings text is not trimmed', async (t) => {
+  const f = profiled(t, false);
+  writeFileSync(join(f.root, '.factory', 'personas', 'ui.md'), '    indented();\n');
+  writeFileSync(join(f.root, '.factory', 'learnings.local.md'), '\tfirst\n');
+  f.ctx.config = { ...f.ctx.config, sessions: [...f.ctx.config.sessions, { name: 'abs', match: {}, extensions: [`${f.root}/./ext.ts`] }] };
+  await runChange(f.ctx);
+  const a = f.argv('build');
+  assert.deepEqual(a.flatMap((x, i) => (x === '-e' && !a[i + 1].endsWith('safety-extension.ts') ? [a[i + 1]] : [])), [join(f.root, 'ext.ts')]);
+  assert.ok(f.appended('build').includes('## ui\n\n    indented();\n'));
+  assert.ok(f.appended('build').endsWith('## Personal learnings\n\n\tfirst\n'));
+});
+
+test('a missing learnings.local.md is fine; a missing append or extension file fails the node', async (t) => {
+  const f = profiled(t, false);
+  await runChange(f.ctx);
+  assert.equal(f.row('build', 1)?.status, 'completed');
+  assert.ok(!f.appended('build').includes('Personal learnings'));
+
+  for (const gone of ['.factory/personas/ui.md', 'ext.ts']) {
+    const g = profiled(t, false);
+    rmSync(join(g.root, gone));
+    await runChange(g.ctx);
+    assert.equal(g.row('build', 1)?.status, 'failed');
+    assert.match(g.row('build', 1)!.output!, /not found|ENOENT/);
+    assert.equal(g.store.getRun(g.runId).status, 'failed');
+  }
+});
+
+test('an empty path, or an append file that is a named pipe, fails the node instead of hanging', async (t) => {
+  for (const bad of ['empty-ext', 'blank-append', 'fifo']) {
+    const g = profiled(t, false);
+    const [prof] = g.ctx.config.sessions;
+    if (bad === 'empty-ext') prof.extensions = [''];
+    if (bad === 'blank-append') prof.append = ['  '];
+    if (bad === 'fifo') {
+      rmSync(join(g.root, '.factory', 'personas', 'ui.md'));
+      execFileSync('mkfifo', [join(g.root, '.factory', 'personas', 'ui.md')]);
+    }
+    await runChange(g.ctx);
+    assert.equal(g.row('build', 1)?.status, 'failed', bad);
+    assert.match(g.row('build', 1)!.output!, /empty|not a regular file/, bad);
+  }
+});
+
+test('an unreadable extension fails the review node instead of becoming a changes verdict', async (t) => {
+  const f = profiled(t, false);
+  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['ext.ts'] }] };
+  chmodSync(join(f.root, 'ext.ts'), 0o000);
+  try { readFileSync(join(f.root, 'ext.ts')); t.skip('running as a user that can read mode 000 files'); return; } catch { /* unreadable, as intended */ }
+  await runChange(f.ctx);
+  assert.equal(f.row('build', 1)?.status, 'completed');
+  assert.equal(f.row('review', 1)?.status, 'failed');
+  assert.match(f.row('review', 1)!.output!, /extension not readable/);
+  assert.equal(f.store.getRun(f.runId).status, 'failed');
+});
+
+test('an extension directory is passed through whatever it holds, so a resource-only package reaches omp; a FIFO extension never does', async (t) => {
+  const f = profiled(t, false);
+  f.ctx.config = { ...f.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['pack'] }] };
+  mkdirSync(join(f.root, 'pack', 'skills', 'review'), { recursive: true });
+  writeFileSync(join(f.root, 'pack', 'skills', 'review', 'SKILL.md'), '# review\n');
+  await runChange(f.ctx);
+  assert.equal(f.row('review', 1)?.status, 'completed');
+  const a = f.argv('review');
+  assert.equal(a[a.indexOf('-e') + 1], join(f.root, 'pack'));
+
+  const g = profiled(t, false);
+  g.ctx.config = { ...g.ctx.config, sessions: [{ name: 'rev', match: { nodes: ['review'] }, extensions: ['ext.ts'] }] };
+  rmSync(join(g.root, 'ext.ts'));
+  execFileSync('mkfifo', [join(g.root, 'ext.ts')]);
+  await runChange(g.ctx);
+  assert.equal(g.row('review', 1)?.status, 'failed');
+  assert.match(g.row('review', 1)!.output!, /not a regular file or directory/);
+});
+
+test('a multi-byte persona is cut on a character boundary and the prompt ends with the truncation note', async (t) => {
+  const f = profiled(t, false);
+  writeFileSync(join(f.root, '.factory', 'personas', 'ui.md'), 'é'.repeat(40_000));
+  await runChange(f.ctx);
+  const text = f.appended('build');
+  assert.ok(Buffer.byteLength(text) <= 64 * 1024);
+  assert.match(text, /\[session profile text truncated at 64 KiB\]\n$/);
+  assert.ok(!text.includes('\uFFFD'));
+});
+
+const changesOf = (...findings: object[]) => '```json\n' + JSON.stringify({ verdict: 'changes', findings }) + '\n```';
+
+test('D-160: the answer to the opinion resumes the session of the first build', async (t) => {
+  let file = '';
+  const f = setup(t, { script: (c) => {
+    if (c.role === 'build') return defaultScript(c);
+    if (c.n === 1) { // build 1 ran in a session whose file still exists (set before build 2 is prepared)
+      file = join(f.dir, 'build1.jsonl');
+      writeFileSync(file, '');
+      f.store.updateNodeRun(f.row('build', 1)!.id, { session_file: file });
+    }
+    return ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${changesOf({ severity: 'blocking', text: 'fix a' })}`];
+  } });
+  await runChange(f.ctx);
+  const spent = f.row('build', 1)!.cost_usd;
+  assert.deepEqual(f.resumes, [undefined, { file, costUsd: JSON.parse(f.row('build', 1)!.output!).session_cost_usd }]);
+  assert.equal(f.resumes[1]!.costUsd, spent);
+  assert.equal(f.row('build', 2)!.cost_usd, 0); // the fake reports the same session total again: nothing new was spent
+  assert.equal(JSON.parse(f.row('build', 2)!.output!).resumed, true);
+});
+
+test('D-160: a resumed session that errors is replaced by one fresh session in the same build attempt', async (t) => {
+  const f = setup(t, { script: (c) => {
+    if (c.role === 'build') return c.n === 2 ? ['FAKE_OMP_SCENARIO=error'] : defaultScript(c); // launch 2 is the resumed one
+    if (c.n === 1) {
+      const file = join(f.dir, 'build1.jsonl');
+      writeFileSync(file, '');
+      f.store.updateNodeRun(f.row('build', 1)!.id, { session_file: file });
+    }
+    return ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${c.n === 1 ? changesOf({ severity: 'blocking', text: 'fix a' }) : approve}`];
+  } });
+  await runChange(f.ctx);
+  assert.equal(f.resumes.length, 3);
+  assert.deepEqual([f.resumes[1] !== undefined, f.resumes[2]], [true, undefined]);
+  assert.deepEqual(f.rows().filter((n) => n.node === 'build').map((n) => [n.iteration, n.status]), [[1, 'completed'], [2, 'completed']]);
+  assert.equal(f.store.listGates({ run_id: f.runId })[0].kind, 'merge');
+});
+
+test('D-162: short descriptive prompts, one opinion the builder answers, and a merge gate that shows both', async (t) => {
+  const f = setup(t, { script: (c) => {
+    if (c.role === 'review') return ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${changesOf({ severity: 'blocking', text: 'x is wrong' }, { severity: 'advisory', text: 'y is odd' })}`];
+    return c.n === 2 ? [...defaultScript(c), 'FAKE_OMP_TEXT=Fixed x. Left y: the item does not ask for it.'] : defaultScript(c);
+  } });
+  await runChange(f.ctx);
+  const [b1, b2] = f.prompts.filter((p) => p.role === 'build').map((p) => p.prompt);
+  const reviews = f.prompts.filter((p) => p.role === 'review');
+  assert.equal(reviews.length, 1); // the answer is not reviewed again
+  assert.equal(f.prompts.filter((p) => p.role === 'build').length, 2);
+  // descriptive, not procedural: no process list, no rules, and short
+  for (const p of [b1, reviews[0].prompt]) assert.doesNotMatch(p, /## Process|## Rules|\*\*Do not:\*\*|Rules for this round/);
+  assert.ok(b1.split(/\s+/).length < 320, `first build prompt is ${b1.split(/\s+/).length} words`);
+  assert.match(b1, /do the thing[\s\S]*## Where you are[\s\S]*This item has cost \$0\.00 so far; the human is asked before it passes \$/);
+  assert.ok(!b1.includes('A second opinion'));
+  assert.match(b2, /## A second opinion on your work[\s\S]*It has no veto[\s\S]*- Would not merge until this is dealt with: x is wrong\n- y is odd\n/);
+  assert.match(reviews[0].prompt, /You have no veto[\s\S]*factory\/f1\.txt/);
+  assert.equal(JSON.parse(f.row('build', 2)!.output!).reply, 'Fixed x. Left y: the item does not ask for it.');
+  assert.deepEqual(f.rows().map((n) => `${n.node}${n.iteration}`), ['build1', 'test1', 'review1', 'build2', 'test2', 'pr2', 'merge_gate2']);
+  const g = f.store.listGates({ run_id: f.runId })[0];
+  assert.equal(g.kind, 'merge');
+  assert.match(g.recommendation!, /^Merge — tests pass, the second opinion has no veto[\s\S]*Would not merge yet: \*\*1 concern\*\*\n\n- x is wrong\n\n### Also noted\n\n- y is odd\n\n## Builder's reply\n\nFixed x\. Left y: the item does not ask for it\./);
+  const pr = f.calls.find((c) => c[0] === 'openPr')![1] as { body: string };
+  assert.match(pr.body, /## Second opinion[\s\S]*## Builder's reply\n\nFixed x\./);
+});
+
+test('D-162: an opinion with no concerns goes straight to the PR', async (t) => {
+  const f = setup(t);
+  await runChange(f.ctx);
+  assert.deepEqual(f.rows().map((n) => `${n.node}${n.iteration}`), ['build1', 'test1', 'review1', 'pr1', 'merge_gate1']);
+  const g = f.store.listGates({ run_id: f.runId })[0];
+  assert.match(g.recommendation!, /Would merge\./);
+  assert.doesNotMatch(g.recommendation!, /Builder's reply/);
+});
+
+test('D-119 Request changes: a new round on the same branch and PR, a merge gate on the new head, then a merge whose note is commented first', async (t) => {
+  const r1 = '```json\n{"verdict":"approve","findings":[{"severity":"advisory","text":"name x is vague"}]}\n```';
+  const f = setup(t, { script: (c) => c.role === 'review' && c.n === 1 ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${r1}`] : defaultScript(c) });
+  await runChange(f.ctx);
+  const head1 = f.store.getRun(f.runId).head_sha;
+  f.decide('changes', 'rename x to y');
+  await runChange(f.ctx);
+
+  assert.deepEqual(f.prompts.map((p) => `${p.role}${p.n}`), ['build1', 'review1', 'build2', 'review2']);
+  const build2 = f.prompts[2].prompt;
+  assert.match(build2, /## From the human\n\n- \(merge gate, Request changes\) rename x to y\n/);
+  assert.match(build2, /## The latest second opinion\n[\s\S]*\n- \[advisory\] name x is vague\n/);
+  assert.ok(!build2.includes('A second opinion on your work'));
+  assert.ok(f.prompts[3].prompt.includes('## From the human\n\n- (merge gate, Request changes) rename x to y\n'));
+  assert.deepEqual(f.rows().map((n) => `${n.node}${n.iteration}:${n.status}`), ['build1:completed', 'test1:completed', 'review1:completed', 'pr1:completed',
+    'merge_gate1:completed', 'build2:completed', 'test2:completed', 'review2:completed', 'pr2:completed', 'merge_gate2:running']);
+  const run = f.store.getRun(f.runId);
+  assert.equal(run.head_sha, worktrees.headSha(f.wt.path));
+  assert.notEqual(run.head_sha, head1);
+  assert.equal(run.status, 'paused');
+  assert.equal(f.store.getItem(f.item.id).status, 'active');
+  assert.equal(f.calls.filter((c) => c[0] === 'openPr').length, 1);
+  assert.deepEqual(f.calls.filter((c) => c[0] === 'pushBranch').map((c) => c.slice(2)), [[f.wt.branch, head1], [f.wt.branch, run.head_sha]]);
+  const comments = f.calls.filter((c) => c[0] === 'commentPr');
+  assert.equal(comments.length, 2);
+  assert.match(comments[1][2] as string, /^## Changes requested by the human\n\nrename x to y\n\n## Second opinion\n/);
+  const [g2] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.equal(g2.kind, 'merge');
+  const diff = readFileSync(join(f.dir, 'artifacts', 'blobs', g2.artifacts.find((a) => a.name === 'changes.diff')!.sha256), 'utf8');
+  assert.match(diff, /^diff --git a\/factory\/f2\.txt/m);
+
+  f.decide('approve', 'ship it');
+  await runChange(f.ctx);
+  const m = f.calls.findIndex((c) => c[0] === 'mergePr');
+  assert.deepEqual(f.calls[m], ['mergePr', 7, run.head_sha]);
+  assert.deepEqual(f.calls[m - 1], ['commentPr', 7, 'Merge approved by the human: ship it']);
+  assert.equal(f.store.getItem(f.item.id).status, 'done');
+});
+
+test('a PR merged or closed outside the factory fails the new round before anything is pushed', async (t) => {
+  const f = setup(t);
+  await runChange(f.ctx);
+  forgeOf(f).prState = async () => ({ state: 'MERGED', headRefOid: f.store.getRun(f.runId).head_sha });
+  f.decide('changes', 'one more thing');
+  await runChange(f.ctx);
+  assert.deepEqual(JSON.parse(f.row('pr', 2)!.output!), { error: 'PR #7 is MERGED; a new round needs it open' });
+  assert.equal(f.store.getRun(f.runId).status, 'failed');
+  assert.equal(f.calls.filter((c) => c[0] === 'pushBranch').length, 1);
+});
+
+test('merge fails instead of finishing when the PR was merged at another head than the approved one', async (t) => {
+  const f = setup(t);
+  await runChange(f.ctx);
+  forgeOf(f).prState = async () => ({ state: 'MERGED', headRefOid: 'b'.repeat(40) });
+  f.decide('approve', 'ship');
+  await runChange(f.ctx);
+  assert.match(JSON.parse(f.row('merge', 1)!.output!).error, /^PR #7 was merged at b{40}, not the approved head [0-9a-f]{40}$/);
+  assert.deepEqual(f.calls.filter((c) => c[0] === 'mergePr' || (c[0] === 'commentPr' && String(c[2]).startsWith('Merge approved'))), []);
+  assert.notEqual(f.store.getItem(f.item.id).status, 'done');
+});
+
+test('an approved merge that conflicts with a moved main starts a new round on the same branch and PR; the next approval merges', async (t) => {
+  const f = setup(t);
+  await runChange(f.ctx);
+  const head1 = f.store.getRun(f.runId).head_sha;
+  const forge = f.ctx.forge as unknown as { mergePr: (n: number, sha: string) => Promise<void>; prState: () => Promise<unknown> };
+  const { mergePr, prState } = forge;
+  forge.mergePr = async () => { f.calls.push(['mergePr:conflict']); throw new Error('gh pr merge 7 failed: X Pull request is not mergeable: the merge commit cannot be cleanly created.'); };
+  forge.prState = async () => ({ state: 'OPEN', headRefOid: head1, mergeable: 'CONFLICTING' });
+  f.decide('approve', 'ship it');
+  await runChange(f.ctx);
+
+  // The run is not failed: the merge row records the main the branch must take in, and a new round ran up to a new merge gate.
+  assert.equal(f.calls.filter((c) => c[0] === 'mergePr:conflict').length, 1); // a conflict is not retried
+  const merge1 = JSON.parse(f.row('merge', 1)!.output!);
+  assert.match(merge1.error, /not mergeable/);
+  assert.equal(merge1.main_sha, git(f.wt.path, ['rev-parse', 'origin/main']));
+  assert.deepEqual(f.rows().map((n) => `${n.node}${n.iteration}:${n.status}`), ['build1:completed', 'test1:completed', 'review1:completed', 'pr1:completed',
+    'merge_gate1:completed', 'merge1:failed', 'build2:completed', 'test2:completed', 'review2:completed', 'pr2:completed', 'merge_gate2:running']);
+  const build2 = f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt;
+  assert.ok(build2.includes(`## Main has moved\n\nThe human approved this branch, but it could not be merged: \`origin/main\` has moved on to \`${merge1.main_sha}\``));
+  assert.ok(!build2.includes('A second opinion on your work') && !build2.includes('The latest second opinion'));
+  const run = f.store.getRun(f.runId);
+  assert.deepEqual([run.status, f.store.getItem(f.item.id).status], ['paused', 'active']);
+  assert.notEqual(run.head_sha, head1);
+  assert.equal(f.calls.filter((c) => c[0] === 'openPr').length, 1);
+  assert.match(f.calls.filter((c) => c[0] === 'commentPr').at(-1)![2] as string, /^## Updated onto main\n\nThe approved head no longer merged cleanly/);
+  const [g2] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.equal(g2.kind, 'merge');
+
+  forge.mergePr = mergePr;
+  forge.prState = prState;
+  f.decide('approve');
+  await runChange(f.ctx);
+  assert.deepEqual(f.calls.findLast((c) => c[0] === 'mergePr'), ['mergePr', 7, run.head_sha]);
+  assert.equal(f.store.getItem(f.item.id).status, 'done');
+});
+
+test('a merge that fails for another reason is retried; one that had in fact merged counts; a lasting failure still fails the run', async (t) => {
+  const delays = MERGE_RETRY.delaysMs;
+  MERGE_RETRY.delaysMs = [0, 0];
+  t.after(() => { MERGE_RETRY.delaysMs = delays; });
+  type F = { mergePr: (n: number, sha: string) => Promise<void>; prState: () => Promise<unknown> };
+
+  // Fails once, then merges.
+  const a = setup(t);
+  await runChange(a.ctx);
+  const fa = a.ctx.forge as unknown as F;
+  const real = fa.mergePr;
+  let n = 0;
+  fa.mergePr = async (pr, sha) => { if (++n === 1) throw new Error('GraphQL: Something went wrong'); return real(pr, sha); };
+  a.decide('approve');
+  await runChange(a.ctx);
+  assert.equal(n, 2);
+  assert.deepEqual([a.store.getItem(a.item.id).status, a.row('merge', 1)!.status], ['done', 'completed']);
+
+  // The command failed but the PR is merged at the approved head.
+  const b = setup(t);
+  await runChange(b.ctx);
+  const fb = b.ctx.forge as unknown as F;
+  const head = b.store.getRun(b.runId).head_sha;
+  let merged = false;
+  fb.mergePr = async () => { merged = true; throw new Error('PR #7 not merged within 30s'); };
+  fb.prState = async () => ({ state: merged ? 'MERGED' : 'OPEN', headRefOid: head, mergeable: 'MERGEABLE' });
+  b.decide('approve');
+  await runChange(b.ctx);
+  assert.equal(b.store.getItem(b.item.id).status, 'done');
+
+  // Fails every time: three attempts, then the run fails as before.
+  const c = setup(t);
+  await runChange(c.ctx);
+  const fc = c.ctx.forge as unknown as F;
+  let tries = 0;
+  fc.mergePr = async () => { tries++; throw new Error('forge down'); };
+  c.decide('approve');
+  await runChange(c.ctx);
+  assert.equal(tries, 3);
+  assert.equal(JSON.parse(c.row('merge', 1)!.output!).error, 'forge down');
+  assert.equal(c.store.getRun(c.runId).status, 'failed');
+});
+
+test('D-119: after Request changes, test failures count against the build budget; rejecting that failure gate closes the PR', async (t) => {
+  const f = setup(t);
+  await runChange(f.ctx);
+  f.store.updateItem(f.item.id, { test_cmd: 'exit 1' });
+  f.decide('changes', 'add y');
+  await runChange(f.ctx);
+  const [g] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.equal(g.question, `#${f.item.id} thing: test failed 3 times (budget 3).`);
+  assert.equal(f.store.getItem(f.item.id).status, 'blocked');
+  f.decide('reject', 'give up');
+  await runChange(f.ctx);
+  assert.deepEqual(f.calls.filter((c) => c[0] === 'closePr'), [['closePr', 7, 'give up']]);
+  cancelled(f);
+});
+
+test('the merge gate after an overridden failure gate quotes the override note', async (t) => {
+  const f = setup(t, { script: () => { throw new Error('no session expected'); } });
+  writeFileSync(join(f.wt.path, 'x.txt'), 'x\n');
+  worktrees.commitAll(f.wt.path, 'x');
+  const sha = worktrees.headSha(f.wt.path);
+  for (const [node, output] of [['build', { head_sha: sha }], ['test', { exit: 0, head_sha: sha, tail: '' }], ['review', { pre_sha: sha, verdict: 'changes', findings: [{ severity: 'blocking', text: 'x' }] }]] as const) {
+    const n = f.store.createNodeRun({ run_id: f.runId, node, iteration: 1 });
+    f.store.transitionNodeRun(n.id, 'pending', 'running');
+    f.store.updateNodeRun(n.id, { output: JSON.stringify(output) });
+    f.store.transitionNodeRun(n.id, 'running', 'completed');
+  }
+  f.store.transitionItem(f.item.id, 'active', 'blocked');
+  f.store.openGate({ run_id: f.runId, node: 'review', kind: 'failure', question: `#${f.item.id} thing: review failed 3 times.` });
+  f.store.transitionRun(f.runId, 'running', 'paused');
+  f.decide('override', 'the findings are wrong');
+  forgeOf(f).prState = async () => ({ state: 'OPEN', headRefOid: sha });
+  await runChange(f.ctx);
+  const [g] = f.store.listGates({ run_id: f.runId, open: true });
+  assert.equal(g.kind, 'merge');
+  assert.match(g.recommendation!, /^Merge — tests pass, but the failure gate was overridden by the human; unresolved review findings are listed on it\.\n\nOverride note: the findings are wrong/);
+});
+
+test('D-119 note routing: attempt 2\'s build and review prompts carry a note from attempt 1\'s gate, tagged with its attempt', async (t) => {
+  const f = setup(t, { attempt: 2 });
+  const prev = f.store.createRun({ item_id: f.item.id, template: 'change', attempt: 1 });
+  const g = f.store.openGate({ run_id: prev.id, node: 'merge_gate', kind: 'merge', question: 'q' });
+  f.store.decideGate(g.id, 'reject', 'do it without a new table');
+  await runChange(f.ctx);
+  assert.deepEqual(f.prompts.map((p) => p.role), ['build', 'review']);
+  for (const p of f.prompts) assert.ok(p.prompt.includes('## From the human\n\n- (attempt 1, merge gate, Cancel item) do it without a new table\n'), p.role);
+});
+
+test('humanNotes tag: a closed gate is named by its action label, not the stored decision', () => {
+  const g = (kind: string, node: string, decision: Gate['decision'], question = 'q') => ({ id: 1, run_id: 1, kind, node, question, decision, note: 'n', closed_at: 'x' }) as Gate;
+  assert.equal(actionLabel(g('failure', 'build', 'approve')), 'Rework');
+  assert.equal(actionLabel(g('failure', 'review', 'override')), 'Open PR as-is');
+  assert.equal(actionLabel(g('failure', 'build', 'approve', 'Item #1 has spent $2 (cap $2).')), 'Keep spending');
+  assert.equal(actionLabel(g('merge', 'merge_gate', 'changes')), 'Request changes');
+  assert.equal(actionLabel(g('plan', 'plan_gate', 'reject')), 'Cancel item');
+  assert.equal(actionLabel(g('learn', 'learn', 'approve')), 'Apply proposals');
+  assert.equal(actionLabel(g('odd', 'x', 'approve')), 'approve'); // outside the Gate actions table
 });

@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  pull_request:
+    paths-ignore:
+      - '.factory/**'
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '.factory/**'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '^26.14.0' # factory engines: >=24.15
+      - name: Git identity for tests
+        run: |
+          git config --global user.name "github-actions"
+          git config --global user.email "github-actions@users.noreply.github.com"
+      - name: Factory install, test, typecheck; UI install, build, typecheck
+        run: |
+          npm ci --prefix factory --prefer-offline --no-audit --no-fund && npm test --prefix factory && npm run typecheck --prefix factory && npm ci --prefix factory/ui --prefer-offline --no-audit --no-fund && npm run build:ui --prefix factory && npm --prefix factory/ui run typecheck
+      - name: Release smoke test (install, daemon, upgrade from packed releases)
+        run: bash factory/scripts/release-smoke.sh

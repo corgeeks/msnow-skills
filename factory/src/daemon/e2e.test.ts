@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { main } from '../cli/main.ts';
 import { killAllSessions } from './omp.ts';
 import { testText } from './retro.ts';
 import { INTERRUPTED, RESTART_HINT } from './template-change.ts';
-import { APPROVE, defaultScript, gitOut, setupFactory, waitFor, type Script } from '../../test/e2e-harness.ts';
+import { APPROVE, defaultScript, gitOut, outputDir, proposes, setupFactory, waitFor, writes, type Script } from '../../test/e2e-harness.ts';
 
 type F = Awaited<ReturnType<typeof setupFactory>>;
 const runOf = (f: F, itemId: number) => waitFor(() => f.store.listRuns({ item_id: itemId })[0]);
@@ -72,7 +72,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     assert.deepEqual(retro.failures, ['test #1: exit 1']);
   });
 
-  await t.test('review changes then rework', async (t) => {
+  await t.test('a second opinion with a concern: the builder answers once, and the PR follows without another review', async (t) => {
     const script: Script = (c) => c.role === 'review' && c.n === 1
       ? { FAKE_OMP_SCENARIO: 'complete', FAKE_OMP_TEXT: '```json\n{"verdict":"changes","findings":[{"severity":"blocking","text":"rename x"}]}\n```' }
       : defaultScript(c);
@@ -82,7 +82,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     const review = (it: number) => out(rows.find((n) => n.node === 'review' && n.iteration === it)!.output);
     assert.equal(review(1).verdict, 'changes');
     assert.ok(rows.some((n) => n.node === 'build' && n.iteration === 2));
-    assert.equal(review(2).verdict, 'approve');
+    assert.equal(rows.filter((n) => n.node === 'review').length, 1);
     assert.deepEqual(Object.keys(f.gh().prs), ['1']);
     await f.decide(gate.id, 'approve');
     await waitFor(() => f.store.getItem(item.id).status === 'done' && f.store.getRetro(run.id));
@@ -105,10 +105,10 @@ test('e2e', { concurrency: 1 }, async (t) => {
 
       if (decision === 'reject') {
         await f.decide(gate.id, 'reject');
-        await waitFor(() => f.store.getRetro(run.id));
+        await waitFor(() => f.store.getRetro(run.id) && !existsSync(wt));
         assert.equal(f.store.getItem(item.id).status, 'cancelled');
-        assert.equal(f.store.getRun(run.id).status, 'failed');
-        assert.ok(existsSync(wt));
+        assert.equal(f.store.getRun(run.id).status, 'cancelled');
+        assert.equal(f.git(['branch', '--list', `factory/${item.id}-1`]), '');
         assert.deepEqual(f.gh().prs, {});
         assert.equal(f.store.getRetro(run.id)!.failures.length, 3);
         return;
@@ -135,31 +135,6 @@ test('e2e', { concurrency: 1 }, async (t) => {
   };
   const testedHead = (f: F, runId: number) => out(f.nodes(runId).findLast((n) => n.node === 'test')!.output).head_sha;
 
-  await t.test('override of a review-exhausted gate opens the PR and merge gate for the tested SHA', async (t) => {
-    const f = await setupFactory(t, { script: changes('rename x') });
-    const { item, gate, run } = await reviewGate(f);
-    const sha = testedHead(f, run.id);
-    assert.equal(f.git(['rev-parse', `refs/heads/factory/${item.id}-1`]), sha);
-    assert.equal((await f.rawDecide(gate.id, 'override', 'good enough')).status, 200);
-    const mg = await waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === 'merge'));
-    assert.equal(mg.run_id, run.id);
-    const r = f.store.getRun(run.id);
-    assert.equal(r.head_sha, sha);
-    assert.equal(f.store.getItem(item.id).status, 'active');
-    assert.equal(f.git(['ls-remote', 'origin', `factory/${item.id}-1`]).split(/\s/)[0], sha);
-    const pr = f.gh().prs['1'];
-    for (const text of [pr.body, pr.comments[0]]) {
-      assert.match(text, /Overridden by the human/);
-      assert.match(text, /Note: good enough/);
-      assert.match(text, /- \[blocking\] rename x/);
-      assert.match(text, /- \[advisory\] style r2/);
-      assert.match(text, /- \[advisory, earlier round\] style r1/);
-    }
-    assert.ok(!f.nodes(run.id).some((n) => n.node === 'build' && n.iteration === 3));
-    await f.decide(mg.id, 'approve');
-    await waitFor(() => f.store.getItem(item.id).status === 'done' && f.store.getRetro(run.id));
-  });
-
   await t.test('override is a 400 when the latest test failed, even if an older test passed at the tip', async (t) => {
     const f = await setupFactory(t);
     writeFileSync(join(f.T, 'fail'), '');
@@ -182,60 +157,6 @@ test('e2e', { concurrency: 1 }, async (t) => {
     assert.equal(f.store.getItem(item.id).status, 'blocked');
   });
 
-  await t.test('override is a 400 when the branch moved', async (t) => {
-    const f = await setupFactory(t, { script: changes('rename x') });
-    const { gate, run } = await reviewGate(f);
-    gitOut(f.store.getRun(run.id).worktree!, ['commit', '--allow-empty', '-qm', 'moved']);
-    assert.equal((await f.rawDecide(gate.id, 'override')).status, 400);
-    assert.equal(f.store.listGates({ open: true })[0].id, gate.id);
-  });
-
-  await t.test('override is a 400 on a merge gate, open or closed', async (t) => {
-    const f = await setupFactory(t);
-    const { gate } = await toMergeGate(f);
-    assert.equal((await f.rawDecide(gate.id, 'override')).status, 400);
-    await f.decide(gate.id, 'reject');
-    assert.equal((await f.rawDecide(gate.id, 'override')).status, 400);
-  });
-
-  await t.test('a PR head that is not the tested SHA fails the pr node', async (t) => {
-    const f = await setupFactory(t, { script: changes('rename x') });
-    const { item, gate, run } = await reviewGate(f);
-    const real = f.forge.prState;
-    f.forge.prState = async (n) => ({ ...(await real(n)), headRefOid: 'deadbeef' });
-    await f.decide(gate.id, 'override');
-    await waitFor(() => f.store.getRun(run.id).status === 'failed' && f.store.getRetro(run.id));
-    const pr = f.nodes(run.id).find((n) => n.node === 'pr')!;
-    assert.equal(pr.status, 'failed');
-    assert.match(out(pr.output).error, /not the tested SHA/);
-    assert.match(f.store.getRetro(run.id)!.notes, /^node pr errored: /);
-    assert.equal(f.store.getItem(item.id).status, 'ready');
-    assert.ok(!f.store.listGates({ open: true }).some((g) => g.kind === 'merge'));
-  });
-
-  await t.test('a restart after the PR opened keeps the override: a mismatched head still fails the pr node', async (t) => {
-    const f = await setupFactory(t, { script: changes('rename x') });
-    const { gate, run } = await reviewGate(f);
-    const realOpen = f.forge.openPr;
-    let stopping: Promise<void> | undefined;
-    f.forge.openPr = async (a) => { const pr = await realOpen(a); stopping = f.engine.stop(); return pr; };
-    await f.decide(gate.id, 'override', 'good enough');
-    await waitFor(() => stopping);
-    await stopping;
-    assert.equal(f.nodes(run.id).find((n) => n.node === 'pr')!.status, 'running');
-    f.forge.openPr = realOpen;
-    const real = f.forge.prState;
-    f.forge.prState = async (n) => ({ ...(await real(n)), headRefOid: 'deadbeef' });
-    f.engine = f.newEngine();
-    await f.engine.start();
-    await waitFor(() => f.store.getRun(run.id).status === 'failed' && f.store.getRetro(run.id));
-    const prs = f.nodes(run.id).filter((n) => n.node === 'pr');
-    assert.deepEqual(prs.map((n) => n.status), ['failed']);
-    assert.match(out(prs[0].output).error, /not the tested SHA/);
-    assert.equal(Object.keys(f.gh().prs).length, 1);
-    assert.ok(!f.store.listGates({ open: true }).some((g) => g.kind === 'merge'));
-  });
-
   await t.test('merge-gate reject', async (t) => {
     const f = await setupFactory(t);
     const { item, gate, run } = await toMergeGate(f);
@@ -244,7 +165,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     await waitFor(() => f.store.getRetro(run.id));
     assert.equal(f.gh().prs['1'].state, 'CLOSED');
     assert.equal(f.store.getRun(run.id).status, 'cancelled');
-    assert.equal(f.store.getItem(item.id).status, 'ready');
+    assert.equal(f.store.getItem(item.id).status, 'cancelled');
     assert.equal(existsSync(wt), false);
     assert.equal(f.git(['branch', '--list', `factory/${item.id}-1`]), '');
     assert.equal(f.git(['ls-remote', 'origin', `factory/${item.id}-1`]), '');
@@ -281,6 +202,37 @@ test('e2e', { concurrency: 1 }, async (t) => {
     assert.equal(gitOut(wt2, ['rev-parse', 'HEAD^']), base);
   });
 
+  await t.test('learn: approve with routes creates ready children and writes the personal file', async (t) => {
+    const learn = '```json\n' + JSON.stringify({ summary: 'what the runs show', proposals: [
+      { title: 'Document retries', kind: 'convention', audience: 'team', targets: ['docs/retries.md'], change: 'Add a retries section.', evidence: [{ kind: 'source', ref: 'https://example.com/retries' }], confidence: 'high', unknowns: [] },
+      { title: 'Terse gate notes', kind: 'preference', audience: 'me', targets: [], change: 'Keep my gate notes terse.', evidence: [{ kind: 'item', ref: '1' }], confidence: 'medium', unknowns: [] },
+      { title: 'Unsure', kind: 'process', audience: 'team', targets: ['docs/x.md'], change: 'Maybe.', evidence: [{ kind: 'run', ref: '99' }], confidence: 'low', unknowns: ['all of it'] },
+    ] }) + '\n```';
+    const challenge = '```json\n' + JSON.stringify({ verdicts: ['high', 'medium', 'low'].map((confidence, i) => ({ n: i + 1, verdict: 'support', reasons: ['ok'], missing_evidence: [], confidence })) }) + '\n```';
+    const f = await setupFactory(t, {
+      script: (c) => c.role === 'build' && c.n === 1 ? { FAKE_OMP_SCENARIO: 'complete', FAKE_OMP_TEXT: learn }
+        : c.role === 'review' && c.n === 1 ? { FAKE_OMP_SCENARIO: 'complete', FAKE_OMP_TEXT: challenge } : defaultScript(c),
+    });
+    writeFileSync(join(f.root, '.git', 'info', 'exclude'), '.factory/*.local.*\n');
+    const item = f.store.createItem({ title: 'retro', template: 'learn' });
+    f.store.transitionItem(item.id, 'draft', 'ready');
+    f.store.transitionItem(item.id, 'ready', 'queued');
+    const gate = await openGate(f);
+    assert.equal(gate.kind, 'learn');
+    assert.match(gate.recommendation!, /- run 99 \(not found\)/);
+    assert.match(f.prompts[0].prompt, /No specific question/);
+    const ask = await f.rawDecide(gate.id, 'approve');
+    assert.deepEqual([ask.status, ask.json.error?.code], [400, 'unresolved_route']);
+    await f.decide(gate.id, 'approve', 'route 3 skip');
+    const run = await runOf(f, item.id);
+    await waitFor(() => f.store.getRun(run.id).status === 'completed' && f.store.getRetro(run.id));
+    assert.equal(f.store.getItem(item.id).status, 'ready');
+    assert.deepEqual(f.store.getChildren(item.id).map((c) => [c.title, c.status, c.type]), [['Learn: Document retries', 'ready', 'learning']]);
+    const personal = readFileSync(join(f.root, '.factory', 'learnings.local.md'), 'utf8');
+    assert.match(personal, new RegExp(`^<!-- factory-learning gate=${gate.id} n=2 -->\n## Terse gate notes\n`));
+    assert.doesNotMatch(personal, /Unsure|Document retries/);
+  });
+
   await t.test('restart mid-run', async (t) => {
     const script: Script = (c) => c.role === 'build' && c.n === 1 ? { FAKE_OMP_SCENARIO: 'hang' } : defaultScript(c);
     const f = await setupFactory(t, { script });
@@ -303,8 +255,58 @@ test('e2e', { concurrency: 1 }, async (t) => {
     assert.equal(updates[1].output, INTERRUPTED);
     const builds = f.nodes(run.id).filter((n) => n.node === 'build');
     assert.deepEqual(builds.map((n) => [n.id, n.iteration, n.status]), [[build.id, 1, 'completed']]);
-    assert.match(f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt, /## Resume/);
+    assert.match(f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt, /An earlier session on it was cut off/);
     await f.decide(gate.id, 'approve');
     await waitFor(() => f.store.getItem(item.id).status === 'done');
+  });
+
+  await t.test('composition: a plan item splits into research, decision and change; each reaches the next through Finished sibling outputs', async (t) => {
+    const child = (title: string, template: string, depends_on: number[]) => ({ title, body: `**Do:** ${title}`, tier: 'light', template, depends_on });
+    const plan = { summary: 'research, decide, build', children: [child('Survey the options', 'research', []), child('Pick an approach', 'decision', [0]), child('Build the approach', 'change', [1])] };
+    const README = (...parts: string[]) => parts.join('\n\n') + '\n';
+    const script: Script = (c) => {
+      if (c.role === 'plan') return proposes(plan);
+      if (c.role === 'review') return defaultScript(c);
+      const dir = outputDir(c.prompt);
+      switch (c.n) {
+        case 1: return writes({ [`${dir}/README.md`]: README('# Survey', '## Question', 'q', '## Findings', 'f', '## Options and implications', 'o', '## Confidence and unknowns', 'u', '## Recommendation', 'r') });
+        case 2: return writes({ [`${dir}/README.md`]: README('# ADR', 'Status: Proposed', '## Context', 'c', '## Options', '### Option 1: a', 'a', '### Option 2: b', 'b', '## Recommendation', 'a') });
+        case 3: return writes({ [`${dir}/README.md`]: README('# ADR', 'Status: Accepted', '## Context', 'c', '## Options', '### Option 1: a', 'a', '### Option 2: b', 'b', '## Decision', 'b', '## Consequences', 'x') });
+        default: return defaultScript(c);
+      }
+    };
+    const f = await setupFactory(t, { script });
+    const parent = f.store.createItem({ title: 'compose', body: 'b', template: 'plan' });
+    f.store.transitionItem(parent.id, 'draft', 'ready');
+    f.store.transitionItem(parent.id, 'ready', 'queued');
+    await f.decide((await openGate(f)).id, 'approve');
+    const kids = await waitFor(() => { const k = f.store.getChildren(parent.id); return k.length === 3 ? k : null; });
+    assert.deepEqual(kids.map((k) => k.template), ['research', 'decision', 'change']);
+    assert.deepEqual(kids.map((k) => f.store.getDeps(k.id).map((d) => d.id)), [[], [kids[0].id], [kids[1].id]]);
+    assert.equal(await main(['start', String(parent.id), '--port', String(f.port)]), 0);
+
+    const nextGate = (kind: string) => waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === kind));
+    const inMain = () => { f.git(['fetch', '-q', 'origin']); return f.git(['ls-tree', '-r', '--name-only', 'origin/main']); };
+    const build = async (n: number) => (await waitFor(() => f.prompts.find((p) => p.role === 'build' && p.n === n))).prompt;
+
+    await f.decide((await nextGate('merge')).id, 'approve'); // research
+    const research = outputDir(await build(1));
+    await waitFor(() => inMain().includes(`${research}/README.md`));
+
+    const dg = await nextGate('decision');
+    assert.ok(dg.recommendation!.includes('### Option 2: b'));
+    await f.decide(dg.id, 'approve', 'Option 2');
+    await f.decide((await nextGate('merge')).id, 'approve'); // decision
+    const decisionPrompt = await build(3);
+    const decision = outputDir(decisionPrompt);
+    assert.ok(decisionPrompt.includes(`outputs: ${research}/`), 'the research output is listed');
+    assert.ok(decisionPrompt.includes('Option 2'), 'the note reaches the build');
+    await waitFor(() => inMain().includes(`${decision}/README.md`));
+
+    await f.decide((await nextGate('merge')).id, 'approve'); // change
+    const changePrompt = await build(4);
+    for (const dir of [research, decision]) assert.ok(changePrompt.includes(`outputs: ${dir}/`), dir);
+    await waitFor(() => f.store.getItem(parent.id).status === 'done');
+    assert.deepEqual(f.store.getChildren(parent.id).map((k) => k.status), ['done', 'done', 'done']);
   });
 });

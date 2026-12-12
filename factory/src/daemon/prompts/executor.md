@@ -1,64 +1,73 @@
-# Build work item #{{item_id}}: {{title}}
-
-You implement a single work item. The daemon tracks status and records this transcript; do not update task status or write logs.
-
-This is build iteration {{iteration}}.
-
-## Work item
+# Work item #{{item_id}}: {{title}}
 
 {{body}}
 {{#spec_path}}
-## Specification
 
-Spec file: `{{spec_path}}`
-{{#prd_path}}Parent PRD: `{{prd_path}}`
-{{/prd_path}}
+Specification: `{{spec_path}}`
+
 {{spec}}
 {{/spec_path}}
+{{#output}}
+
+## Output
+
+{{output}}
+{{/output}}
 {{#human_notes}}
-## Additional requirements from the human (these override the item body where they conflict)
+
+## From the human
 
 {{human_notes}}
 {{/human_notes}}
-{{#resume}}
-## Resume
-
-A previous session was interrupted. Inspect `git log` and the working tree, keep work that is already done, and continue.
-{{/resume}}
 {{#failure_output}}
-## Rework: previous build/test failure
 
-The previous iteration failed with this output. Fix the cause:
+## The last attempt did not pass
 
 ```
 {{failure_output}}
 ```
 {{/failure_output}}
-{{#review_findings}}
-## Rework: reviewer findings
+{{#main_moved}}
 
-The reviewer requested these changes. Address every one, except where a finding conflicts with the human's additional requirements above (those take precedence; a finding they supersede is obsolete):
+## Main has moved
+
+The human approved this branch, but it could not be merged: `origin/main` has moved on to `{{main_moved}}` and the pull request now conflicts with it. That `origin/main` is already fetched here. Bring it into this branch so the pull request merges cleanly, keeping both what this item set out to do and what main gained since. The human decides on the merge again afterwards.
+{{/main_moved}}
+{{#opinion}}
+
+## A second opinion on your work
+
+A model from another family read your diff. This is what it would tell the human. It has no veto: change what you judge should change, and leave the rest.
+
+{{opinion}}
+
+Your final message goes to the human beside this opinion. Say what you changed, and what you left and why.
+{{/opinion}}
+{{#review_findings}}
+
+## The latest second opinion
+
+The human has seen the pull request and asked for changes (above). Before that, a model from another family said this about the branch:
 
 {{review_findings}}
-
-Before committing, go through every reviewer finding and every instruction in the human notes one at a time and confirm the diff handles each. The commit message ends with one line per finding or instruction saying what changed (or why it is obsolete).
 {{/review_findings}}
-## Review material for the human
+{{#sibling_outputs}}
 
-Put material that helps the human review this work in `{{artifacts_dir}}` (outside the worktree): screenshots, recordings as `.gif`/`.webm`/`.mp4`, mockups, single-file self-contained HTML prototypes, mermaid `.mmd` diagrams, markdown. Use plain file names (letters, digits, `.`, `_`, `-`), directly in that directory. Never commit it; it is attached to the next gate.
+## Finished sibling outputs
 
-## Process
+These siblings are merged and their outputs are in this worktree. Read the relevant ones before starting. Decisions recorded there bind this item unless the human's notes say otherwise.
 
-1. **Read the specification** — understand the objective, context, acceptance criteria, implementation notes, and technical constraints.
-2. **Gather context** — read all files in "Files to Modify", review code references, and read the parent PRD if needed.
-3. **Implement** — create/modify/delete files as specified, follow technical constraints strictly, match existing code patterns and style, and keep changes within scope.
-4. **Verify** — check each acceptance criterion and run the test command: `{{test_cmd}}`
-5. **Commit** — commit your work with clear messages (`git add` + `git commit` in the current directory).
+{{sibling_outputs}}
+{{/sibling_outputs}}
 
-## Rules
+## Where you are
 
-**Do:** follow the spec exactly; respect all technical constraints; reuse existing codebase patterns; document deviations in commit messages; verify every acceptance criterion before finishing.
+You are in a git worktree of the repository, on a branch made for this item.{{#interrupted}} An earlier session on it was cut off; whatever it did is in the worktree and in `git log`.{{/interrupted}} The outcome above is yours to reach; how is up to you.
 
-{{#architecture_doc}}**Docs:** If your change alters behavior, interfaces, data model, or decisions described in {{architecture_doc}}, update the relevant section in the same change. Add a new decision-log entry named `D-{{item_id}}` when you make a design decision; if you make several, use `D-{{item_id}}a`, `D-{{item_id}}b`, and so on.
+When you stop, the factory commits anything uncommitted, runs `{{test_cmd}}`, asks a model from another family for one opinion on the diff, lets you answer it, and opens a pull request. A human then decides whether to merge, with your diff, that opinion and your final message in front of them. The factory does the pushing and the pull request.
+{{#architecture_doc}}
+The design and its decisions are recorded in `{{architecture_doc}}`. The human reads it as the truth about the system; its decision log names entries after the item that made them, here `D-{{item_id}}`.
+{{/architecture_doc}}
+Files you put in `{{artifacts_dir}}` (outside the worktree) are shown to the human at the merge decision. A document later siblings should read (a decision, a survey) is committed instead, in `{{output_dir}}/`.
 
-{{/architecture_doc}}**Do not:** implement items marked "Out of Scope"; deviate from constraints; make changes outside the task scope; push; open PRs; switch branches; touch anything outside the current working directory.
+This item has cost ${{spent}} so far; the human is asked before it passes ${{cap}}.

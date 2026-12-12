@@ -7,12 +7,14 @@ export type NodeStatus = (typeof NODE_STATUSES)[number];
 export const TIERS = ['heavy', 'standard', 'light'] as const;
 export type Tier = (typeof TIERS)[number];
 /** Run templates. Validated in app code, not by a DB CHECK, so adding one needs no migration. */
-export const TEMPLATES = ['change', 'plan'] as const;
+export const TEMPLATES = ['change', 'plan', 'learn', 'research', 'decision', 'design', 'external'] as const;
 export type Template = (typeof TEMPLATES)[number];
-export type GateDecision = 'approve' | 'reject' | 'override';
+export type GateDecision = 'approve' | 'reject' | 'override' | 'changes';
+/** What a client sends to decide a gate; the Gate actions table (architecture.md section 5) maps it to a `GateDecision`. */
+export type Direction = 'forward' | 'back' | 'stop';
 export type EventType =
   | 'item.created' | 'item.updated' | 'run.created' | 'run.updated' | 'project.created'
-  | 'node.updated' | 'gate.opened' | 'gate.closed' | 'retro.recorded' | 'main.red' | 'main.green';
+  | 'node.updated' | 'gate.opened' | 'gate.closed' | 'retro.recorded' | 'main.red' | 'main.green' | 'session.denied';
 
 /** Project keys: validated in app code (the DB CHECK only guards the first letter). */
 export const PROJECT_KEY = /^[A-Z][A-Z0-9]{1,9}$/;
@@ -35,6 +37,8 @@ export interface Run {
 export interface NodeRun {
   id: number; run_id: number; node: string; iteration: number; status: NodeStatus;
   model: string | null; session_file: string | null; cost_usd: number; output: string | null;
+  /** D-129: JSON array of the session profile names applied to this attempt; null if the node ran no profile-aware session. */
+  profiles: string | null;
   started_at: string | null; ended_at: string | null;
 }
 export interface Gate {
@@ -49,6 +53,13 @@ export const isCostGate = (g: Gate) => g.kind === 'failure' && /^Item #\d+ has s
 /** A file attached to a gate (D-112); served by GET /api/artifacts/:id. */
 export interface GateArtifact { id: number; gate_id: number; name: string; mime: string; size: number; sha256: string }
 export interface GateWithPr extends Gate { pr_number: number | null; pr_url: string | null; artifacts: GateArtifact[] }
+/** One entry of an open gate's `actions` (GET /api/gates, GET /api/runs/:id). `eligible` is false only for a forward the daemon would refuse, with its `reason`. */
+export interface GateActionView {
+  direction: Direction; label: string; decision: GateDecision; eligible: boolean; reason?: string;
+  consequence: string; note: string; noteRequired: boolean;
+}
+/** A gate as the API returns it: `actions` while open (empty for a learn gate), `taken` once closed. */
+export interface GateView extends GateWithPr { actions?: GateActionView[]; taken?: { direction: Direction; label: string } }
 export interface FactoryEvent {
   seq: number; item_id: number | null; run_id: number | null; node: string | null;
   type: EventType; data: Record<string, unknown>; at: string;
@@ -64,12 +75,22 @@ export interface BatchItem {          // POST /api/items/batch input (import + C
 }
 export interface BatchResult { ids: Record<string, number>; created: string[]; skipped: string[] }
 export interface ItemSummary extends WorkItem { open_deps: number }   // GET /api/items
-export interface ItemDetail { item: WorkItem; deps: WorkItem[]; dependents: WorkItem[]; children: WorkItem[]; runs: Run[] }
-export interface RunDetail { run: Run; node_runs: NodeRun[]; gates: GateWithPr[] }
+/** `outputs`: a folder of committed artifacts on main (D-120) with its files and README.md text (capped at 256 KiB), or null when the item has none. */
+export interface ItemOutputs { dir: string; files: string[]; readme: string | null }
+export interface ItemDetail { item: WorkItem; deps: WorkItem[]; dependents: WorkItem[]; children: WorkItem[]; runs: Run[]; outputs: ItemOutputs | null }
+export interface RunDetail { run: Run; node_runs: NodeRun[]; gates: GateView[] }
 export type ActiveRun = RunDetail & { item: WorkItem }   // GET /api/runs/active: runs in pending|running|paused, by id
 export interface Retro {
   run_id: number; failures: string[]; findings: string[]; rework_count: number;
   cost_usd: number; duration_s: number; notes: string;
+}
+/** D-129: a session profile; the ones whose `match` fits a node run add skills, extensions and persona files to its omp session. A missing matcher matches anything. */
+export interface SessionProfile {
+  name: string;
+  match: { nodes?: string[]; types?: string[]; projects?: string[] };
+  skills?: string[];
+  extensions?: string[];  // paths, repo-relative or absolute
+  append?: string[];      // paths of persona/guidance markdown, repo-relative or absolute
 }
 export interface Config {
   port: number;
@@ -79,9 +100,11 @@ export interface Config {
     reviewer: Record<string, string>; // author model family -> reviewer model
   };
   caps: { sessionMinutes: number; sessionCostUsd: number; itemCostUsd: Record<Tier, number> };
-  loop: { maxBuildAttempts: number; maxReviewRounds: number; maxParallel: number };
+  loop: { maxBuildAttempts: number; maxParallel: number };
   git: { stateCommitPrefix: string; stateCommitDebounceSec: number; commitState: boolean };
   defaultTestCmd: string;
   /** Repo-relative path of the architecture doc the prompts point agents at; null omits those references. */
   architectureDoc: string | null;
+  /** Session profiles (D-129); the committed and local arrays are concatenated, committed first. */
+  sessions: SessionProfile[];
 }

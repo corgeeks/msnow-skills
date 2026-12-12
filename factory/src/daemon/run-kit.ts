@@ -1,12 +1,17 @@
 import { randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { constants } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { ingest, symlinked } from './artifacts.ts';
+import { ingest, symlinked, type Generated } from './artifacts.ts';
 import { git } from './git.ts';
+import { resolveProfiles } from './profiles.ts';
 import { computeRetro } from './retro.ts';
 import { ConflictError, type NodeRunPatch, type Store } from './store.ts';
+import type { Role } from './policy.ts';
 import type { ChangeContext } from './template-change.ts';
-import { costGatePrefix, isCostGate, type Config, type Gate, type ItemStatus, type NodeRun, type Run, type RunStatus, type Tier } from '../shared/types.ts';
+import { takenAction } from '../shared/gate-actions.ts';
+import { costGatePrefix, isCostGate, type Config, type Gate, type ItemStatus, type NodeRun, type Run, type RunStatus, type Tier, type WorkItem } from '../shared/types.ts';
 
 // Shared by every template runner: cost cap, gate history helpers, the per-run kit, and the re-entrant driver with fail-fast (D-41).
 
@@ -25,10 +30,14 @@ export function errorMessage(e: unknown): string {
   try { return String(e instanceof Error ? e.message : e); } catch { return 'unknown error'; }
 }
 
+/** A closed gate's action label (`Rework`); the stored decision for a gate or decision outside the Gate actions table. */
+export const actionLabel = (g: Gate) => takenAction(g)?.label ?? g.decision;
+
 export const latest = (gates: Gate[]) => gates.reduce<Gate | undefined>((m, g) => (!m || g.id > m.id ? g : m), undefined);
-// Closed gates' notes in order with their decision; identical text goes to every prompt that carries them.
-export const humanNotes = (gates: Gate[]) => gates.filter((g) => g.decision && g.note)
-  .sort((a, b) => a.id - b.id).map((g) => `- (${g.kind} gate, ${g.decision}) ${g.note}`).join('\n');
+/** Closed gates' notes in order with their decision; identical text goes to every prompt that carries them. Given the item's runs, a note from a run other than `runId` names that run's attempt (D-119 note routing). */
+export const humanNotes = (gates: Gate[], runs?: Pick<Run, 'id' | 'attempt'>[], runId?: number) => gates.filter((g) => g.decision && g.note)
+  .sort((a, b) => a.id - b.id)
+  .map((g) => `- (${!runs || g.run_id === runId ? '' : `attempt ${runs.find((r) => r.id === g.run_id)?.attempt}, `}${g.kind} gate, ${actionLabel(g)}) ${g.note}`).join('\n');
 
 // Spend and cap are compared in whole micro-dollars: float sums (ten $0.01 → 0.0999…) must not miss the cap, fractional-cent caps must survive.
 const micros = (usd: number) => Math.round(usd * 1e6);
@@ -47,18 +56,69 @@ export function costGateSpend(g: Gate): number {
   return x;
 }
 
+// At least one micro-dollar of headroom: a sub-micro tier cap would otherwise round to the spend it was approved at and gate again at once.
+const capMicros = (i: Pick<StepInput, 'config' | 'tier' | 'approvedSpend'>) =>
+  micros(i.approvedSpend) + Math.max(1, micros(i.config.caps.itemCostUsd[i.tier ?? 'standard']));
+/** The item's effective cap in USD: the tier cap on top of the highest spend an approved cost gate was opened at (D-53). */
+export const itemCap = (i: Pick<StepInput, 'config' | 'tier' | 'approvedSpend'>) => capMicros(i) / 1e6;
+
 /** The cost-gate step that replaces a session at `node` once the item's spend reaches its cap; undefined below it. */
 export function costGate<N extends string>(i: StepInput, node: N): { kind: 'open_cost_gate'; node: N; spent: number; cap: number } | undefined {
-  // At least one micro-dollar of headroom: a sub-micro tier cap would otherwise round to the spend it was approved at and gate again at once.
-  const cap = micros(i.approvedSpend) + Math.max(1, micros(i.config.caps.itemCostUsd[i.tier ?? 'standard']));
+  const cap = capMicros(i);
   return micros(i.itemCost) >= cap ? { kind: 'open_cost_gate', node, spent: i.itemCost, cap: cap / 1e6 } : undefined;
+}
+
+/** What `nextStep` reads for a run: its rows, the item's spend across all its runs, and the highest spend an approved cost gate was opened at. */
+export function stepInput(store: Store, config: Config, r: Run): StepInput {
+  const itemRuns = store.listRuns({ item_id: r.item_id });
+  return {
+    run: r, nodeRuns: store.listNodeRuns(r.id), gates: store.listRunGates(r.id), retro: store.getRetro(r.id) !== undefined, config,
+    // Node costs are the source of truth; run.cost_usd is a derived total that may lag.
+    itemCost: itemRuns.flatMap((x) => store.listNodeRuns(x.id)).reduce((sum, n) => sum + n.cost_usd, 0),
+    tier: store.getItem(r.item_id).tier,
+    approvedSpend: Math.max(0, ...itemRuns.flatMap((x) => store.listRunGates(x.id)).filter((g) => g.decision === 'approve' && isCostGate(g)).map(costGateSpend)),
+  };
+}
+
+const MAX_APPEND = 64 * 1024;
+const CUT_NOTE = '\n\n[session profile text truncated at 64 KiB]\n';
+/** Session profile text is wrapped in these and put ahead of the node's prompt (D-129). */
+export const PROFILE_OPEN = 'Guidance from the session profiles configured for this repository. It applies to the whole task below.\n\n<session-profile>\n';
+export const PROFILE_CLOSE = '</session-profile>\n\n';
+
+/** The first `n` bytes of `text`; a multi-byte character split by the cut is dropped. */
+const headBytes = (text: string, n: number) => Buffer.from(text).subarray(0, n).toString().replace(/\uFFFD$/, '');
+
+/** `text` cut to `max` bytes including a closing note; unchanged if it fits, empty if not even the note fits. */
+function cutTo(text: string, max: number, note: string): string {
+  if (Buffer.byteLength(text) <= max) return text;
+  const keep = max - Buffer.byteLength(note);
+  return keep >= 0 ? headBytes(text, keep) + note : '';
+}
+
+/** The first `max` bytes of a regular file as text (anything else throws). A cut inside a multi-byte character yields U+FFFD at the very end, which is dropped with the rest of the overflow when the text is cut. */
+async function readHead(path: string, max: number): Promise<string> {
+  // Nonblocking: a named pipe without a writer must not hang the open before the session timeout exists.
+  const fh = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    if (!(await fh.stat()).isFile()) throw new Error(`session profile file is not a regular file: ${path}`);
+    // A short read is not EOF: read until EOF or `max` bytes.
+    const buf = Buffer.alloc(max);
+    let n = 0;
+    while (n < max) {
+      const { bytesRead } = await fh.read(buf, n, max - n, n);
+      if (bytesRead === 0) break;
+      n += bytesRead;
+    }
+    return buf.toString('utf8', 0, n);
+  } finally { await fh.close(); }
 }
 
 export type RunKit = ReturnType<typeof runKit>;
 
 /** Per-run helpers. `cur` is the node run to mark failed if a step throws. */
 export function runKit(ctx: ChangeContext) {
-  const { store, bus, config, paths, worktrees: wt, runId } = ctx;
+  const { store, bus, config, paths, worktrees: wt, forge, runId } = ctx;
   let cur: NodeRun | undefined;
   const halt = () => { if (ctx.stopped()) throw STOP; };
   const run = () => store.getRun(runId);
@@ -72,9 +132,10 @@ export function runKit(ctx: ChangeContext) {
     store.updateNodeRun(row.id, { ...p, ended_at: now() });
     store.transitionNodeRun(row.id, 'running', status);
   };
+  // Insert and start in one transaction: a crash never leaves a `pending` row, which recovery would not mark interrupted.
   const begin = (node: string, iteration: number, row?: NodeRun, model?: string): NodeRun =>
     (cur = row ? store.transitionNodeRun(row.id, 'failed', 'running')
-      : store.transitionNodeRun(store.createNodeRun({ run_id: runId, node, iteration, model }).id, 'pending', 'running'));
+      : store.atomic(() => store.transitionNodeRun(store.createNodeRun({ run_id: runId, node, iteration, model }).id, 'pending', 'running')));
   const end = (status: 'completed' | 'failed', p: NodeRunPatch = {}) => { close(cur!, status, p); cur = undefined; };
   /** One store transaction; `cur` is restored on rollback so the failing node stays identifiable. */
   const atomic = <T>(fn: () => T): T => {
@@ -92,7 +153,7 @@ export function runKit(ctx: ChangeContext) {
     return `${fence} ${t} ${fence}`;
   };
   /** Ingests the staging dir; the result spreads into `store.openGate`, with skipped files appended to the recommendation. `generated` is stored independently of the staging dir. */
-  const attach = (recommendation: string, o: { markdown?: boolean; generated?: { name: string; data: Buffer } } = {}) => {
+  const attach = (recommendation: string, o: { markdown?: boolean; generated?: Generated | Generated[] } = {}) => {
     const { files, skipped } = ingest(stagingDir, resolve(paths.artifactsDir, 'blobs'), o.generated);
     return { artifacts: files, recommendation: [recommendation, ...skipped.map((s) => `Artifacts skipped: ${literal(s.name, !!o.markdown)} (${s.reason})`)].join('\n\n') };
   };
@@ -104,9 +165,17 @@ export function runKit(ctx: ChangeContext) {
     mkdirSync(stagingDir, { recursive: true });
     return stagingDir;
   };
+  /** Best-effort cleanup after the outcome is committed; blobs stay. A failure is logged, never thrown, so worktree cleanup still runs. */
+  const unstage = () => {
+    try {
+      const l = symlinked(paths.artifactsDir, runsDir);
+      if (l) throw new Error(`${l} is a symlink; not deleting through it`);
+      rmSync(stagingDir, { recursive: true, force: true });
+    } catch (e) { console.error(`factory: run ${runId}: staging cleanup failed: ${errorMessage(e)}`); }
+  };
   return {
     stagingDir, attach,
-    stage,
+    stage, unstage,
     /** Writes `name` into the staging dir through an exclusively created temp file + rename, so whatever the agent left under that name (a file, a symlink) is replaced, never written through. Throws if the dir is unusable (the caller decides whether that is fatal). */
     writeStaged: (name: string, data: Buffer) => {
       const tmp = join(stage(), `.${name}.${randomBytes(6).toString('hex')}.tmp`);
@@ -114,14 +183,6 @@ export function runKit(ctx: ChangeContext) {
         writeFileSync(tmp, data, { flag: 'wx' });
         renameSync(tmp, join(stagingDir, name));
       } catch (e) { rmSync(tmp, { force: true }); throw e; }
-    },
-    /** Best-effort cleanup after the outcome is committed; blobs stay. A failure is logged, never thrown, so worktree cleanup still runs. */
-    unstage: () => {
-      try {
-        const l = symlinked(paths.artifactsDir, runsDir);
-        if (l) throw new Error(`${l} is a symlink; not deleting through it`);
-        rmSync(stagingDir, { recursive: true, force: true });
-      } catch (e) { console.error(`factory: run ${runId}: staging cleanup failed: ${errorMessage(e)}`); }
     },
     get cur() { return cur; },
     set cur(v: NodeRun | undefined) { cur = v; },
@@ -136,17 +197,86 @@ export function runKit(ctx: ChangeContext) {
       store.recordRetro(retro);
       end('completed');
     },
-    async session(node: string, prompt: string, model: string, cwd: string) {
-      const o = await ctx.runSession(prompt, {
-        cwd, model, sessionDir: paths.sessionsDir,
-        timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
-        onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
+    /** D-129: runs the profiles matching `i` and `node` into the session: skill instructions, persona files and personal learnings as one block ahead of the prompt, extensions as `-e`. A missing append or extension file throws (fails the node, D-41); `.factory/learnings.local.md` is optional. */
+    async session(i: WorkItem, node: Role, prompt: string, model: string, cwd: string, o: { resume?: { file: string; costUsd: number } } = {}) {
+      const r = resolveProfiles(config, { node, type: i.type, project_key: i.project_key });
+      const abs = (p: string) => {
+        if (p.trim() === '') throw new Error('session profile path is empty'); // resolve('') is the repo root, which omp would treat as extension discovery
+        return resolve(paths.root, p);
+      }; // normalizes relative and absolute alike, so aliases of one file dedupe
+      const extensions = [...new Set(r.extensions.map(abs))].map((e) => {
+        // Present and readable before omp spawns: omp swallows a load failure, which would end a review node as a `changes` verdict instead of failing it. What a directory holds is omp's to judge: besides extension entries it may carry only resources (e.g. skills/), which omp's omp-plugins provider loads from `-e` roots.
+        try {
+          const st = statSync(e);
+          if (!st.isFile() && !st.isDirectory()) throw Object.assign(new Error('not a file'), { code: 'NOTFILE' });
+          accessSync(e, st.isDirectory() ? constants.R_OK | constants.X_OK : constants.R_OK);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          throw new Error(`session profile extension ${code === 'ENOENT' ? 'not found' : code === 'NOTFILE' ? 'is not a regular file or directory' : 'not readable'}: ${e}`);
+        }
+        return e;
       });
-      // Persisted before any fallible post-session work: reported spend must survive a later throw or stop.
-      store.updateNodeRun(cur!.id, { cost_usd: cur!.cost_usd + o.costUsd, session_file: o.sessionFile });
-      store.updateRun(runId, { cost_usd: store.listNodeRuns(runId).reduce((s, n) => s + n.cost_usd, 0) });
-      halt();
-      return o;
+      // File contents are appended verbatim (leading indentation can be Markdown); separators go outside them.
+      // `used` is the exact byte count of the final text so far plus the joining "\n" before the next part, so a read that overflows is always seen as an overflow.
+      const parts: string[] = [];
+      let used = 0;
+      const add = (p: string) => {
+        const q = p.endsWith('\n') ? p : `${p}\n`;
+        parts.push(q);
+        used += Buffer.byteLength(q) + 1;
+      };
+      for (const s of r.skills) add(`Read skill://${s} before you start; follow it.`);
+      /** Appends a file under a heading, reading no more than the remaining prompt budget (+1 byte, so overflow shows). Every file is still opened and read at least a byte, so a bad path past the cutoff fails too. */
+      const file = async (heading: string, path: string, optional = false) => {
+        const head = `## ${heading}\n\n`;
+        let body: string;
+        try { body = await readHead(path, Math.max(1, MAX_APPEND - used - Buffer.byteLength(head) + 1)); } catch (e) {
+          if (optional && (e as NodeJS.ErrnoException).code === 'ENOENT') return;
+          throw e;
+        }
+        add(head + body);
+      };
+      for (const a of r.append) await file(a.profile, abs(a.path));
+      await file('Personal learnings', join(paths.root, '.factory', 'learnings.local.md'), true);
+      // The text leads the prompt. It is not passed as `--append-system-prompt`: that flag replaces omp's own APPEND_SYSTEM.md discovery, which stays omp's business (D-129).
+      const text = parts.length ? cutTo(parts.join('\n'), MAX_APPEND, CUT_NOTE) : '';
+      halt(); // a stop during the file reads must not persist state or spawn omp past the kill sweep
+      const names = r.profiles.map((p) => p.name);
+      // Recorded on the node row (the activity line below is transient SSE).
+      store.updateNodeRun(cur!.id, { profiles: JSON.stringify(names) });
+      if (names.length) bus.publishActivity({ run_id: runId, node, text: `profiles: ${names.join(', ')}`, at: now() });
+      const launch = async (resume?: { file: string; costUsd: number }) => {
+        // Recorded as they happen; whatever the session's end still finds is recorded after it.
+        let recorded = 0;
+        const record = (d: { tool: string; reason: string }) => {
+          store.recordRunEvent('session.denied', { item_id: run().item_id, run_id: runId, node }, { tool: d.tool, reason: d.reason });
+          recorded++;
+        };
+        const out = await ctx.runSession(text ? `${PROFILE_OPEN}${text}${PROFILE_CLOSE}${prompt}` : prompt, {
+          cwd, model, sessionDir: paths.sessionsDir, extensions, ...(resume !== undefined && { resume }),
+          safety: { role: node, ctx: { worktree: cwd, artifactsDir: stagingDir, repoRoot: paths.root, port: config.port } },
+          timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
+          onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
+          onDenial: (d) => { try { record(d); } catch { /* the store is closing; the end of the session records it */ } },
+        });
+        // D-156: a refused call is part of the run's record; the session carried on.
+        for (const d of out.denials.slice(recorded)) record(d);
+        if (out.denials.length) bus.publishActivity({ run_id: runId, node, text: `safety policy refused ${out.denials.length} tool call(s)`, at: now() });
+        // Persisted before any fallible post-session work: reported spend must survive a later throw or stop.
+        const spent = { cost_usd: cur!.cost_usd + out.costUsd, session_file: out.sessionFile ?? cur!.session_file };
+        store.updateNodeRun(cur!.id, spent);
+        cur = { ...cur!, ...spent }; // a second launch adds to the first one's spend
+        store.updateRun(runId, { cost_usd: store.listNodeRuns(runId).reduce((s, n) => s + n.cost_usd, 0) });
+        halt();
+        return out;
+      };
+      const first = await launch(o.resume);
+      // D-160: a session that could not be continued (file gone, format changed) must not cost a build attempt: start a fresh one once.
+      if (o.resume !== undefined && (first.status === 'error' || first.status === 'crashed')) {
+        bus.publishActivity({ run_id: runId, node, text: `resume failed (${first.status}); starting a fresh session`, at: now() });
+        return launch();
+      }
+      return first;
     },
     /** Read-only session containment: if the tree is dirty or HEAD moved off `pre`, reset to it and clean. True if it reverted. */
     contain(w: string, pre: string): boolean {
@@ -161,14 +291,38 @@ export function runKit(ctx: ChangeContext) {
         setItem('active', 'blocked');
         store.openGate({
           run_id: runId, node: s.node, kind: 'failure',
-          question: `${costGatePrefix(i.id)}${spent(s.spent)} (cap $${spent(s.cap)}). Continue?`, ...attach(recommendation),
+          question: `${costGatePrefix(i.id)}${spent(s.spent)} (cap $${spent(s.cap)}).`, ...attach(recommendation, { markdown: true }),
         });
         setRun('running', 'paused');
       });
     },
-    failureReject() {
-      setItem('blocked', 'cancelled');
-      setRun('paused', 'failed');
+    /**
+     * D-119 stop rule (Cancel item) for every gate kind: close the PR if open (the note is the close comment); one transaction for
+     * the gate's still-running node → failed, run → cancelled, item → cancelled (a closed item is left alone), retro; then cleanup,
+     * each step only if not stopped: remote branch (if a `pr` node pushed it), staging dir, worktree and local branch.
+     */
+    async stop(gate: Gate, retro: () => void) {
+      const r = run();
+      const rows = store.listNodeRuns(runId);
+      const row = rows.findLast((n) => n.node === gate.node && n.status === 'running');
+      if (row) cur = row; // an unexpected error below fails this node too
+      if (r.pr_number !== null && (await forge.prState(r.pr_number)).state === 'OPEN') {
+        halt();
+        await forge.closePr(r.pr_number, gate.note ?? undefined);
+      }
+      halt();
+      atomic(() => {
+        if (row) end('failed');
+        setRun(run().status, 'cancelled');
+        const i = item();
+        if (i.status !== 'done' && i.status !== 'cancelled') store.transitionItem(i.id, i.status, 'cancelled');
+        retro(); // terminalization includes the retro: a stop during cleanup must not lose it
+      });
+      halt();
+      if (r.branch && rows.some((n) => n.node === 'pr')) await forge.deleteRemoteBranch(r.branch);
+      halt();
+      unstage();
+      if (r.worktree && existsSync(r.worktree)) wt.removeWorktree(paths.root, r.worktree, { deleteBranch: r.branch });
     },
   };
 }
@@ -189,18 +343,10 @@ export async function drive<S extends { kind: string }>(ctx: ChangeContext, k: R
     for (;;) {
       k.halt();
       const r = k.run();
-      const rows = store.listNodeRuns(runId);
-      const gates = store.listRunGates(runId);
-      const itemRuns = store.listRuns({ item_id: r.item_id });
-      step = o.next({
-        run: r, nodeRuns: rows, gates, retro: store.getRetro(runId) !== undefined, config,
-        // Node costs are the source of truth; run.cost_usd is a derived total that may lag.
-        itemCost: itemRuns.flatMap((x) => store.listNodeRuns(x.id)).reduce((sum, n) => sum + n.cost_usd, 0),
-        tier: store.getItem(r.item_id).tier,
-        approvedSpend: Math.max(0, ...itemRuns.flatMap((x) => store.listRunGates(x.id)).filter((g) => g.decision === 'approve' && isCostGate(g)).map(costGateSpend)),
-      });
+      const input = stepInput(store, config, r);
+      step = o.next(input);
       if (step.kind === 'done') return;
-      await o.exec(step, r, rows, gates);
+      await o.exec(step, r, input.nodeRuns, input.gates);
       if (step.kind === 'wait' || step.kind.startsWith('open_')) return;
     }
   } catch (e) {

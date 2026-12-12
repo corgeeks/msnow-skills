@@ -1,58 +1,60 @@
-# Review work item #{{item_id}}: {{title}}
+# A second opinion on work item #{{item_id}}: {{title}}
 
-You review another model's change. Do not modify, create, or delete any files, and do not commit. Changes you make will be reverted and reported.
+Another model built this change. A human will decide whether to merge it, and wants your independent read first. You have no veto and the builder is not bound by what you say: the builder sees your opinion once and answers it, then the human sees both.
 
-## Work item
+## The item
 
 {{body}}
 {{#spec_path}}
-## Specification
 
-Spec file: `{{spec_path}}`
+Specification: `{{spec_path}}`
 
 {{spec}}
 {{/spec_path}}
+{{#focus}}
+
+## Focus
+
+{{focus}}
+{{/focus}}
 {{#human_notes}}
-## Additional requirements from the human (these override the item body where they conflict)
+
+## From the human
 
 {{human_notes}}
 {{/human_notes}}
-## Diff (`origin/main...HEAD`)
+{{#sibling_outputs}}
+
+## Finished sibling outputs
+
+These siblings are merged and their outputs are in this worktree. Read the relevant ones before starting. Decisions recorded there bind this item unless the human's notes say otherwise.
+
+{{sibling_outputs}}
+{{/sibling_outputs}}
+
+## The diff (`origin/main...HEAD`)
 
 ```diff
 {{diff}}
 ```
 
-## Last passing test output (`{{test_cmd}}`)
+## Test output (`{{test_cmd}}`)
 
 ```
 {{test_output}}
 ```
 
-## Task
+## Where you are
 
-Review the diff against the spec's acceptance criteria and its Out of Scope section. Check correctness, missing criteria, and scope creep. Run the test command (`{{test_cmd}}`) if useful.
+You are in the builder's worktree and can read and run anything in it. Leave it as you found it: what you change is reverted.
+{{#architecture_doc}}
+The design and its decisions are recorded in `{{architecture_doc}}`.
+{{/architecture_doc}}
 
-{{#architecture_doc}}Flag changes that make {{architecture_doc}} inaccurate.
-
-{{/architecture_doc}}## Verdict
-
-End your reply with exactly one fenced `json` block, and nothing after it:
+Tell the human what they need to know to decide. End with one fenced `json` block and nothing after it:
 
 ```json
 { "verdict": "approve" | "changes", "findings": [{ "severity": "blocking" | "advisory", "text": "..." }] }
 ```
 
-`findings` lists concrete, actionable problems and notes. Each has a severity:
-
-- `blocking`: a correctness, security, data-loss, or spec-violation problem in code or docs that this diff adds or changes, fixable within this item's scope.
-- `advisory`: everything else: hardening, style, hypothetical threats outside the stated threat model, follow-ups. Advisory findings go to the human at the merge gate and never trigger rework.
-
-Rules:
-
-- Out of scope is `advisory`, with text starting `Follow-up: `. This covers defects in code the diff does not touch, problems the change exposes elsewhere, and fixes that need work outside the item (another subsystem, anything the item's Out of scope excludes). Example: an engine event-contract change requested of a UI styling item.
-{{#architecture_doc}}- A statement in {{architecture_doc}} that this diff makes false, about behavior, an interface, the data model, or a decision the diff changes, is `blocking`. Wording that is imprecise or incomplete but not false, docs about behavior the diff does not change, and backlog or module-map polish are `advisory`.
-{{/architecture_doc}}- Not findings at all: the branch being behind `origin/main`, decision numbers or other text taken on main since the branch was cut, and merge conflicts. The diff is `origin/main...HEAD`; mergeability is handled at merge.
-- Report every blocking problem you find in this round, one finding per root cause.
-
-Use `changes` only if at least one finding is blocking; otherwise `approve`, listing any advisory findings.
+`blocking` means you would not merge until it is dealt with. `advisory` is anything else worth the human's attention. No findings is a fine answer.

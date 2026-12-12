@@ -39,16 +39,18 @@ test('caps.itemCostUsd is a per-tier map: defaults, partial override, each tier 
   assert.throws(() => parseConfig({ caps: { itemCostUsd: 2 } }), /caps\.itemCostUsd/);
 });
 
-test('git.commitState defaults to true and accepts only a boolean', () => {
-  assert.equal(DEFAULT_CONFIG.git.commitState, true);
-  assert.equal(parseConfig({ git: { commitState: false } }).git.commitState, false);
+test('git.commitState defaults to false (personal mode) and accepts only a boolean', () => {
+  assert.equal(DEFAULT_CONFIG.git.commitState, false);
+  assert.equal(parseConfig({}).git.commitState, false);
+  assert.equal(parseConfig({ git: { stateCommitDebounceSec: 5 } }).git.commitState, false);
+  assert.equal(parseConfig({ git: { commitState: true } }).git.commitState, true);
   assert.equal(parseConfig({ git: { commitState: false } }).git.stateCommitPrefix, DEFAULT_CONFIG.git.stateCommitPrefix);
   for (const v of ['false', 0, null]) assert.throws(() => parseConfig({ git: { commitState: v } }), /git\.commitState/);
 });
 
 test('committed .factory/config.json parses (user settings may differ from defaults)', () => {
   const path = join(import.meta.dirname, '../../../.factory/config.json');
-  loadConfig(path);
+  assert.equal(loadConfig(path).git.commitState, true);
 });
 
 test('architectureDoc: default, non-empty string or null accepted; anything else rejected', () => {
@@ -56,6 +58,36 @@ test('architectureDoc: default, non-empty string or null accepted; anything else
   assert.equal(parseConfig({ architectureDoc: 'docs/arch.md' }).architectureDoc, 'docs/arch.md');
   assert.equal(parseConfig({ architectureDoc: null }).architectureDoc, null);
   for (const v of ['', 1, true, {}, []]) assert.throws(() => parseConfig({ architectureDoc: v }), /architectureDoc/);
+});
+
+test('config.local.json: other keys override, sessions concatenate (order: profiles.test.ts)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ port: 1, caps: { sessionMinutes: 5 }, sessions: [{ name: 'repo', match: {} }] }));
+  writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ caps: { sessionMinutes: 9 }, sessions: [{ name: 'me', match: {} }] }));
+  const base = join(dir, 'config.json'), local = join(dir, 'config.local.json');
+  const c = loadConfig(base, local);
+  assert.equal(c.caps.sessionMinutes, 9);
+  assert.equal(c.caps.sessionCostUsd, DEFAULT_CONFIG.caps.sessionCostUsd);
+  assert.equal(c.port, 1);
+  writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ sessions: [{ name: 'repo', match: {} }] }));
+  assert.throws(() => loadConfig(base, local), (e: Error) => e.message.startsWith(local) && /not unique/.test(e.message));
+  writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ sessions: [{ name: 'me', match: {} }] }));
+  assert.deepEqual(loadConfig(join(dir, 'nope.json'), local).sessions.map((p) => p.name), ['me']); // local alone
+});
+
+test('config.local.json cannot mask an invalid committed file; a JSON null is not a missing file', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-config-'));
+  const at = join(dir, 'config.json'), local = join(dir, 'config.local.json');
+  writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ sessions: [] }));
+  for (const bad of [{ sessions: {} }, null, { port: 'x' }]) {
+    writeFileSync(at, JSON.stringify(bad));
+    assert.throws(() => loadConfig(at, local), /config:/);
+  }
+  writeFileSync(at, '{}');
+  for (const bad of [{ sessions: {} }, null, { sessions: [{ name: 'a', match: {}, bogus: 1 }] }]) {
+    writeFileSync(join(dir, 'config.local.json'), JSON.stringify(bad));
+    assert.throws(() => loadConfig(at, local), /config:/);
+  }
 });
 
 test('local overlay: nested scalar overrides, open map merges, absent local file keeps committed values', () => {

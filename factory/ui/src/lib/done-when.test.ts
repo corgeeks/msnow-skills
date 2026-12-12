@@ -7,9 +7,9 @@ import remarkGfm from 'remark-gfm';
 import { remarkDoneWhen } from './done-when.ts';
 
 const html = (md: string) => renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm, remarkDoneWhen] }, md));
-/** [description html, criteria html] around the acceptance-criteria section; criteria is '' when absent or placeholder. */
+/** [description html, criteria html]: the two parts of the body; criteria is '' when absent or placeholder. */
 const split = (md: string): [string, string] => {
-  const m = /^([\s\S]*?)<section[^>]*>([\s\S]*)<\/section>/.exec(html(md))!;
+  const m = /^<section data-part="description">([\s\S]*)<\/section>\s*<section data-part="acceptance">([\s\S]*)<\/section>\s*$/.exec(html(md))!;
   return [m[1], m[2].includes('No acceptance criteria stated') ? '' : m[2]];
 };
 const hrefs = (h: string) => [...h.matchAll(/<a href="([^"]*)"[^>]*>([^<]*)<\/a>/g)].map((m) => [m[2], m[1]]);
@@ -35,9 +35,8 @@ test('no marker, wrong depth, extra text or a code example: no criteria', () => 
   const bodies = ['Just text', '# Done when\n\nx', '### Done when\n\nx', '## Done when ready\n\nx', '**Done when ready**',
     '```md\n## Done when\n```\n', 'Example:\n\n    **Done when:** x\n'];
   for (const b of bodies) {
-    const [d, c] = split(b);
+    const [, c] = split(b);
     assert.equal(c, '', b);
-    assert.ok(!d.includes('<section'), b);
     assert.match(html(b), /No acceptance criteria stated/);
   }
 });

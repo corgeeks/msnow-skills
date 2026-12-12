@@ -51,8 +51,8 @@ test('renderBrief: item, ancestors, children with deps, runs, gates, latest prop
   assert.match(md, /- #\d+ kid a \[draft\] \(deps: none\)/);
   assert.match(md, new RegExp(`- #${kid} kid b \\[ready\\] \\(deps: #${kid - 1}\\)`));
   assert.match(md, /- run #\d+: attempt 1, plan, pending, \$1\.50/);
-  assert.match(md, /- gate #\d+ plan \(run #\d+, node plan_gate\): reject; opened \S+, closed \S+\n\n````\n```\nnot closed here\n```\ntoo coarse\n\nsplit the UI\n````\n/);
-  assert.match(md, /## Latest plan proposal \(run #\d+, attempt 1\)\n\nGate decision: reject\n\n````\n```\nnot closed here\n```\ntoo coarse\n\nsplit the UI\n````\n\n```\nSPLIT SUMMARY\n\n1\. \*\*kid one\*\*/);
+  assert.match(md, /- gate #\d+ plan \(run #\d+, node plan_gate\): Cancel item; opened \S+, closed \S+\n\n````\n```\nnot closed here\n```\ntoo coarse\n\nsplit the UI\n````\n/);
+  assert.match(md, /## Latest plan proposal \(run #\d+, attempt 1\)\n\nGate decision: Cancel item\n\n````\n```\nnot closed here\n```\ntoo coarse\n\nsplit the UI\n````\n\n```\nSPLIT SUMMARY\n\n1\. \*\*kid one\*\*/);
   // the renderer sees exactly the item's sections: no free text opens or closes one
   assert.deepEqual(topLevelHeadings(md).map((h) => h.split(' (')[0]), ['Item', 'Ancestors', 'Children', 'Runs', 'Gates', 'Latest plan proposal', 'Last retro']);
   assert.match(md, /\n```\nBIG BODY\n```\n/);

@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { createBus } from '../src/daemon/bus.ts';
 import { openDb } from '../src/daemon/db.ts';
@@ -11,6 +11,8 @@ import { createEngine } from '../src/daemon/engine.ts';
 import { createForge } from '../src/daemon/forge.ts';
 import { createQueue } from '../src/daemon/git.ts';
 import { createApiServer } from '../src/daemon/http.ts';
+import { GATE_ACTIONS, gateClass } from '../src/shared/gate-actions.ts';
+import type { Direction } from '../src/shared/types.ts';
 import { killAllSessions, runSession } from '../src/daemon/omp.ts';
 import { resolvePaths } from '../src/daemon/paths.ts';
 import { createStateCommitter } from '../src/daemon/state-commit.ts';
@@ -22,8 +24,20 @@ import { makeRepos } from './fixtures/git-repos.ts';
 const FAKE_OMP = new URL('./fakes/fake-omp.ts', import.meta.url).pathname;
 const FAKE_GH = new URL('./fakes/fake-gh.ts', import.meta.url).pathname;
 
-export type Role = 'build' | 'review';
-export type Script = (call: { role: Role; n: number }) => Record<string, string>;
+export type Role = 'build' | 'review' | 'plan';
+export type Script = (call: { role: Role; n: number; prompt: string }) => Record<string, string>;
+
+/** A build session that writes `files` (repo-relative path → content) and commits them. */
+export const writes = (files: Record<string, string>): Record<string, string> => ({
+  FAKE_OMP_SCENARIO: 'edit',
+  FAKE_OMP_EDIT: Object.entries(files).map(([path, text]) =>
+    `mkdir -p '${dirname(path)}' && printf %s '${Buffer.from(text).toString('base64')}' | base64 -d > '${path}'`).join(' && ')
+    + ` && git add -A && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm feat`,
+});
+/** A planner session whose final message holds `plan`. */
+export const proposes = (plan: object): Record<string, string> => ({ FAKE_OMP_SCENARIO: 'complete', FAKE_OMP_TEXT: '```json\n' + JSON.stringify(plan) + '\n```' });
+/** The folder a build prompt names for its committed output. */
+export const outputDir = (prompt: string): string => /committed instead, in `([^`]+)\/`/.exec(prompt)![1];
 
 export const APPROVE = '```json\n{"verdict":"approve","findings":[]}\n```';
 export const defaultScript: Script = ({ role, n }): Record<string, string> => role === 'build'
@@ -85,22 +99,30 @@ export async function setupFactory(t: TestContext, opts: { script?: Script } = {
   };
 
   const prompts: { role: Role; n: number; prompt: string }[] = [];
-  const counts = { build: 0, review: 0, settled: 0 };
+  const counts = { build: 0, review: 0, plan: 0, settled: 0 };
   const recordingRunSession: typeof runSession = (prompt, o) => {
-    const role: Role = Object.values(config.roles.executor).includes(o.model) ? 'build' : 'review';
+    // The planner runs on an executor model, so its prompt tells it from a build.
+    const role: Role = prompt.startsWith('# Plan work item') ? 'plan' : Object.values(config.roles.executor).includes(o.model) ? 'build' : 'review';
     const n = ++counts[role];
     prompts.push({ role, n, prompt });
-    const vars = Object.entries(script({ role, n })).map(([k, v]) => `${k}=${v}`);
+    const vars = Object.entries(script({ role, n, prompt })).map(([k, v]) => `${k}=${v}`);
     return runSession(prompt, { ...o, command: ['env', ...vars, process.execPath, FAKE_OMP], graceMs: { ready: 2000, exit: 500, abort: 500 } })
       .finally(() => counts.settled++);
   };
   const newEngine = () => createEngine({ store, bus, config, paths, runSession: recordingRunSession, worktrees, forge, committer, tickMs: 50 });
 
-  const server = createApiServer({ store, bus, uiDir: paths.uiDir, root, artifactsDir: paths.artifactsDir });
+  const server = createApiServer({ store, bus, uiDir: paths.uiDir, root, maxParallel: config.loop.maxParallel, config, artifactsDir: paths.artifactsDir, mainDir: paths.mainWorktree });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = (server.address() as AddressInfo).port;
   const base = `http://127.0.0.1:${port}`;
+
+  /** The `{action}` body for a stored decision: the direction its gate class maps it from (an unmapped decision is sent as is and refused). */
+  const actionFor = (gateId: number, decision: string) => {
+    const cls = gateClass(store.getGate(gateId));
+    const row: Partial<Record<Direction, { decision: string }>> = cls ? GATE_ACTIONS[cls] : { forward: { decision: 'approve' }, stop: { decision: 'reject' } };
+    return Object.entries(row).find(([, a]) => a!.decision === decision)?.[0] ?? decision;
+  };
 
   const f = {
     T, root, origin, port, base, paths, db, store, bus, forge, committer, config, prompts, engine: newEngine(), newEngine,
@@ -108,7 +130,7 @@ export async function setupFactory(t: TestContext, opts: { script?: Script } = {
     waitFor,
     async decide(gateId: number, decision: 'approve' | 'reject' | 'override', note?: string) {
       const res = await fetch(`${base}/api/gates/${gateId}/decision`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ decision, note }),
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: actionFor(gateId, decision), note }),
       });
       if (res.status !== 200) throw new Error(`decision ${res.status}: ${await res.text()}`);
       return res.json();
@@ -116,7 +138,7 @@ export async function setupFactory(t: TestContext, opts: { script?: Script } = {
     /** Raw decision call; unlike `decide` it returns non-200 responses instead of throwing. */
     async rawDecide(gateId: number, decision: string, note?: string) {
       const res = await fetch(`${base}/api/gates/${gateId}/decision`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ decision, note }),
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: actionFor(gateId, decision), note }),
       });
       return { status: res.status, json: await res.json() as { error?: { code: string; message: string } } };
     },

@@ -1,6 +1,8 @@
+import type { ReactNode } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { api, ApiError } from '@/lib/api';
 import { useResource } from '@/lib/events';
+import { itemLabel } from '@/lib/item-tree';
 import { formatCost, formatTime } from '@/lib/format';
 import { StatusBadge } from '@/components/status-badge';
 import { Badge } from '@/components/ui/badge';
@@ -34,17 +36,22 @@ function Page() {
   if (!data) return <div className="space-y-2">{[0, 1, 2].map((n) => <Skeleton key={n} className="h-8 w-full" />)}</div>;
 
   const { item } = data;
-  const fields: [string, string | number | null][] = [
+  const label = itemLabel(item);
+  const fields: [string, ReactNode][] = [
+    ['Project', item.project_key && <Link to="/projects/$key" params={{ key: item.project_key }} className={linkCls}>{item.project_key}</Link>], ['Key', label],
     ['Tier', item.tier], ['Priority', item.priority], ['Opened', formatTime(item.created_at)], ['Closed', formatTime(item.closed_at)],
     ['Updated', formatTime(item.updated_at)], ['Spec', item.spec_path], ['Test command', item.test_cmd], ['Source', item.source_ref],
   ];
   const runs = [...data.runs].sort((a, b) => b.attempt - a.attempt);
+  const { outputs } = data;
+  const repo = runs.find((r) => r.pr_url)?.pr_url?.match(/^(https:\/\/github\.com\/[^/]+\/[^/]+)\/pull\/\d+/)?.[1]; // the item's latest PR names the repo
 
   return (
     <Stack space="200">
       <Surface>
         <Inline space="100">
           <span className="text-muted-foreground">#{item.id}</span>
+          {label && <span className="text-muted-foreground">{label}</span>}
           <h1 className="text-2xl font-semibold">{item.title}</h1>
           <StatusBadge status={item.status} />
           <Badge variant="outline">{item.template}</Badge>
@@ -66,9 +73,25 @@ function Page() {
         </dl>
       </Surface>
 
-      <Surface title="Description">
-        <Markdown text={item.body} acceptance />
-      </Surface>
+      <Markdown text={item.body} acceptance />
+
+      {outputs && (
+        <Surface title="Outputs">
+          <Stack space="100">
+            {outputs.readme !== null && <Markdown text={outputs.readme} inert />}
+            <ul className="text-sm">
+              {outputs.files.map((f) => {
+                const path = `${outputs.dir}/${f}`;
+                return (
+                  <li key={f}>
+                    {repo ? <a href={`${repo}/blob/main/${path.split('/').map(encodeURIComponent).join('/')}`} target="_blank" rel="noreferrer" className={linkCls}>{f}</a> : f}
+                  </li>
+                );
+              })}
+            </ul>
+          </Stack>
+        </Surface>
+      )}
 
       <Surface title="Depends On"><IssueTable items={data.deps} /></Surface>
       <Surface title="Dependents"><IssueTable items={data.dependents} /></Surface>

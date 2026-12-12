@@ -1,41 +1,33 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildExecutorPrompt, buildPlannerPrompt, buildReviewerPrompt, parseVerdict, render, NO_VERDICT_FINDING, type ExecutorVars } from './prompts.ts';
+import { humanNotes } from './run-kit.ts';
+import { TEMPLATES, type Gate } from '../shared/types.ts';
+import { buildExecutorPrompt, buildPlannerPrompt, buildReviewerPrompt, parseVerdict, render, NO_VERDICT_FINDING, type ExecutorVars, type ReviewerVars } from './prompts.ts';
 
 const exec: ExecutorVars = {
-  item_id: 7, title: 'Do thing', body: 'item body', spec: 'SPEC TEXT', spec_path: 'docs/prd/x/specs/a.md',
-  prd_path: 'docs/prd/x/PRD.md', test_cmd: 'npm test', iteration: 1, failure_output: '', review_findings: '',
-  human_notes: '', resume: false, architecture_doc: 'docs/factory/architecture.md', artifacts_dir: '/tmp/art',
+  item_id: 7, title: 'Do thing', body: 'item body', spec: 'SPEC TEXT', spec_path: 'docs/prd/x/specs/a.md', test_cmd: 'npm test',
+  interrupted: false, human_notes: '', failure_output: '', main_moved: '', opinion: '', review_findings: '', sibling_outputs: '', architecture_doc: 'docs/factory/architecture.md', artifacts_dir: '/tmp/art', output_dir: 'docs/factory/artifacts/7-do-thing', spent: '1.25', cap: '8', output: '',
 };
+const rev: ReviewerVars = { item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'DIFF', test_output: 'ok', human_notes: '', sibling_outputs: '', architecture_doc: 'docs/factory/architecture.md', focus: '' };
+const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
 
-test('executor: no conditional sections when empty', () => {
+test('executor (D-162): the item, the facts and the meter; no process and no rules', () => {
   const out = buildExecutorPrompt(exec);
   assert.ok(!out.includes('{{'));
-  assert.ok(!out.includes('## Resume') && !out.includes('## Rework'));
-  assert.ok(out.includes('SPEC TEXT') && out.includes('docs/prd/x/PRD.md') && out.includes('npm test'));
-  assert.ok(out.includes('do not update task status or write logs'));
-  for (const s of ['status_script', 'log.md', 'update-task-status', 'Output Format']) assert.ok(!out.includes(s), s);
+  for (const s of ['item body', 'SPEC TEXT', 'docs/prd/x/specs/a.md', '`npm test`', '/tmp/art', 'docs/factory/architecture.md', '`D-7`', 'cost $1.25 so far', 'passes $8']) assert.ok(out.includes(s), s);
+  // what the old prompt prescribed is gone
+  assert.doesNotMatch(out, /## Process|## Rules|\*\*Do:\*\*|\*\*Do not:\*\*|stopping condition|do not widen scope|Review your own diff|"answers"/);
+  for (const s of ['The last attempt', 'second opinion on your work', 'latest second opinion', 'From the human', 'cut off']) assert.ok(!out.includes(s), s);
+  // short: the fixed text, without the item and its spec
+  assert.ok(words(buildExecutorPrompt({ ...exec, body: '', spec: '', spec_path: '' })) < 200);
 });
 
-test('executor: architecture doc sync rule', () => {
-  const out = buildExecutorPrompt(exec);
-  assert.ok(out.includes('If your change alters behavior, interfaces, data model, or decisions described in docs/factory/architecture.md, update the relevant section in the same change.'));
-  assert.ok(out.includes('Add a new decision-log entry named `D-7` when you make a design decision; if you make several, use `D-7a`, `D-7b`, and so on.'));
-});
-
-test('executor: decision-log id is the item id', () => {
-  const out = buildExecutorPrompt({ ...exec, item_id: 101 });
-  assert.ok(out.includes('named `D-101`'));
-  assert.ok(!out.includes('D-NN'));
-});
-
-test('executor: resume and failure sections', () => {
-  const out = buildExecutorPrompt({ ...exec, resume: true, failure_output: 'BOOM 42', review_findings: '- fix x', human_notes: '- (failure gate, approve) try y' });
-  assert.ok(out.includes('A previous session was interrupted'));
-  assert.ok(out.includes('BOOM 42') && out.includes('- fix x') && out.includes('try y'));
-  assert.ok(out.includes('one line per finding or instruction'));
-  assert.ok(!buildExecutorPrompt(exec).includes('one line per finding or instruction'));
-  assert.ok(!out.includes('{{'));
+test('executor: failure output, human notes, an interrupted session and the second opinion appear only when there are any', () => {
+  const out = buildExecutorPrompt({ ...exec, failure_output: 'TypeError: x', human_notes: 'use tabs', interrupted: true, opinion: '- x is wrong' });
+  assert.match(out, /## The last attempt did not pass\n\n```\nTypeError: x\n```/);
+  assert.match(out, /## From the human\n\nuse tabs/);
+  assert.ok(out.includes('An earlier session on it was cut off'));
+  assert.match(out, /## A second opinion on your work[\s\S]*It has no veto: change what you judge should change, and leave the rest\.\n\n- x is wrong\n/);
 });
 
 test('values inserted literally', () => {
@@ -47,30 +39,21 @@ test('unknown var throws', () => {
   assert.throws(() => render('{{#nope}}x{{/nope}}', {}), /nope/);
 });
 
-test('reviewer render', () => {
-  const out = buildReviewerPrompt({ item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: '+added line', test_output: 'ok', human_notes: '', architecture_doc: 'docs/factory/architecture.md' });
-  assert.ok(out.includes('+added line'));
-  assert.ok(out.includes('Do not modify, create, or delete any files, and do not commit. Changes you make will be reverted and reported.'));
-  assert.ok(out.includes('{ "verdict": "approve" | "changes", "findings": [{ "severity": "blocking" | "advisory", "text": "..." }] }'));
-  assert.ok(out.includes('a correctness, security, data-loss, or spec-violation problem in code or docs that this diff adds or changes, fixable within this item\'s scope'));
-  assert.ok(out.includes('with text starting `Follow-up: `'));
-  assert.ok(out.includes('A statement in docs/factory/architecture.md that this diff makes false'));
-  assert.ok(out.includes('the branch being behind `origin/main`'));
-  assert.ok(out.includes('one finding per root cause'));
-  assert.ok(!buildReviewerPrompt({ item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'd', test_output: 'ok', human_notes: '', architecture_doc: null }).includes('that this diff makes false'));
-  assert.ok(out.includes('Flag changes that make docs/factory/architecture.md inaccurate.'));
-  assert.ok(!/\{\{\w/.test(out));
+test('reviewer (D-162): one opinion for the human, without a veto and without severity rules', () => {
+  const out = buildReviewerPrompt(rev);
+  assert.ok(!out.includes('{{'));
+  for (const s of ['```diff\nDIFF\n```', '`npm test`', 'You have no veto', 'what you change is reverted', '"verdict": "approve" | "changes"']) assert.ok(out.includes(s), s);
+  assert.doesNotMatch(out, /Rules for this round|Previous review round|Out of scope|Done when|\(a\)|\(f\)/);
+  assert.ok(words(buildReviewerPrompt({ ...rev, body: '', spec: '', spec_path: '', diff: '', test_output: '' })) < 200);
 });
 
 test('architecture doc: configured path appears in all three prompts; null omits every reference', () => {
-  const rev = { item_id: 1, title: 't', body: 'b', spec: 's', spec_path: 'p', test_cmd: 'npm test', diff: 'd', test_output: 'ok', human_notes: '' };
-  const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/tmp/art' };
+  const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', sibling_outputs: '', previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/tmp/art' };
   const withDoc = [buildExecutorPrompt({ ...exec, architecture_doc: 'notes/arch.md' }), buildReviewerPrompt({ ...rev, architecture_doc: 'notes/arch.md' }), buildPlannerPrompt({ ...plan, architecture_doc: 'notes/arch.md' })];
   for (const out of withDoc) assert.ok(out.includes('notes/arch.md') && !out.includes('docs/factory/architecture.md') && !/\{\{/.test(out));
   const without = [buildExecutorPrompt({ ...exec, architecture_doc: null }), buildReviewerPrompt({ ...rev, architecture_doc: null }), buildPlannerPrompt({ ...plan, architecture_doc: null })];
-  for (const out of without) assert.ok(!/architecture|decision-log|D-NN/i.test(out) && !/\{\{/.test(out));
+  for (const out of without) assert.ok(!/architecture|decision log|D-NN|D-7/i.test(out) && !/\{\{/.test(out));
   assert.ok(without[2].includes('1. Read the code this item touches. Ground the plan in what exists.'));
-  assert.ok(!without[0].includes('**Docs:**') && without[0].includes('**Do not:**'));
 });
 
 const bad = { verdict: 'changes', findings: [NO_VERDICT_FINDING] };
@@ -105,4 +88,27 @@ test('parseVerdict severities', () => {
   // unknown severity or missing text is unparseable
   assert.deepEqual(changes([{ severity: 'nit', text: 'a' }]), bad);
   assert.deepEqual(changes([{ severity: 'blocking' }]), bad);
+});
+
+test('executor: a note from a closed learn gate is tagged with its action label', () => {
+  const g = { id: 1, run_id: 1, kind: 'learn', node: 'learn_gate', question: 'q', decision: 'reject', note: 'too vague', closed_at: 'x' } as Gate;
+  assert.match(buildExecutorPrompt({ ...exec, human_notes: humanNotes([g]) }), /## From the human\n\n- \(learn gate, Cancel item\) too vague/);
+});
+
+test('## Finished sibling outputs renders in the executor, reviewer and planner prompts only when non-empty', () => {
+  const sib = '- #3 Survey (template change) — PR none';
+  const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', architecture_doc: null, previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/a' };
+  for (const build of [(v: string) => buildExecutorPrompt({ ...exec, sibling_outputs: v }), (v: string) => buildReviewerPrompt({ ...rev, sibling_outputs: v }), (v: string) => buildPlannerPrompt({ ...plan, sibling_outputs: v })]) {
+    assert.match(build(sib), /\n## Finished sibling outputs\n\nThese siblings are merged[^\n]*\n\n- #3 Survey \(template change\) — PR none\n/);
+    assert.doesNotMatch(build(''), /\n## Finished sibling outputs\n/);
+  }
+  assert.match(buildPlannerPrompt({ ...plan, sibling_outputs: sib }), /existing siblings' outputs gets its path/);
+  assert.match(buildPlannerPrompt({ ...plan, sibling_outputs: '' }), /must list it/); // the depends_on rule is not conditional
+  assert.match(buildExecutorPrompt(exec), /committed instead, in `docs\/factory\/artifacts\/7-do-thing\/`/);
+});
+
+test('planner prompt lists every template, so a new one cannot be left out of the guidance', () => {
+  const plan = buildPlannerPrompt({ item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', sibling_outputs: '', architecture_doc: null, previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/a' });
+  for (const t of TEMPLATES) assert.ok(plan.includes(`\n- \`${t}\`:`), t);
+  assert.match(plan, /\n## Composing\n/);
 });

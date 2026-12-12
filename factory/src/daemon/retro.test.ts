@@ -14,7 +14,7 @@ let nextId = 1;
 function nr(p: Partial<NodeRun>): NodeRun {
   return {
     id: nextId++, run_id: 1, node: 'build', iteration: 1, status: 'completed', model: null,
-    session_file: null, cost_usd: 0, output: null, started_at: null, ended_at: null, ...p,
+    session_file: null, cost_usd: 0, output: null, profiles: null, started_at: null, ended_at: null, ...p,
   };
 }
 
