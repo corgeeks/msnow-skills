@@ -568,7 +568,9 @@ async function faultyProxy() {
       res.write('{"item', () => req.socket.destroy());
       return;
     }
-    const up = http.request({ host: '127.0.0.1', port: Number(port), path: req.url, method: req.method, headers: req.headers }, (r) => {
+    // `agent: false`: a new upstream connection per request. A test that blocks the event loop for longer than the daemon's keep-alive
+    // timeout (5 s; a slow CI runner creating thousands of items) would otherwise reuse a socket the daemon has closed and see a reset.
+    const up = http.request({ host: '127.0.0.1', port: Number(port), path: req.url, method: req.method, headers: req.headers, agent: false }, (r) => {
       if (fault.cut > 0 && req.method === 'PATCH') { // the daemon applied it; the client gets a 200 and half a body
         fault.cut--; r.resume();
         res.writeHead(200, { 'content-type': 'application/json', 'content-length': '1000' });
