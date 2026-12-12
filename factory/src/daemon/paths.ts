@@ -24,6 +24,12 @@ export function resolvePaths(root?: string) {
   };
 }
 
+/** The main worktree of the repository at `cwd`: the checkout a daemon runs in, also when `cwd` is a linked worktree such as an item's. */
+export function mainWorktreeRoot(cwd?: string, env?: NodeJS.ProcessEnv): string {
+  const out = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  return resolve(out.slice('worktree '.length, out.indexOf('\n')));
+}
+
 /** Problem message when `file` exists but git does not ignore it (a per-user file must never be committed by accident); null when absent or ignored. */
 export function unignoredLocalConfig(root: string, file: string): string | null {
   try {
