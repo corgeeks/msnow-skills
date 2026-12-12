@@ -28,3 +28,5 @@ jobs:
       - name: Factory install, test, typecheck; UI install, build, typecheck
         run: |
           npm ci --prefix factory --prefer-offline --no-audit --no-fund && npm test --prefix factory && npm run typecheck --prefix factory && npm ci --prefix factory/ui --prefer-offline --no-audit --no-fund && npm run build:ui --prefix factory && npm --prefix factory/ui run typecheck
+      - name: Release smoke test (install, daemon, upgrade from packed releases)
+        run: bash factory/scripts/release-smoke.sh

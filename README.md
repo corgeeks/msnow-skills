@@ -148,7 +148,7 @@ roll up on their own, so this hook only covers manual edits.
 
 A local daemon that runs **build → test → review → PR → merge gate → merge → retro** over omp sessions, each task in its own git worktree. This section is a step-by-step guide to running it against an existing repository. Design and decision log: [docs/factory/architecture.md](docs/factory/architecture.md).
 
-The factory lives in this checkout (`factory/` is the daemon and CLI, `factory/ui` the React UI). It is not installed into the repository it works on: that repository only gains a `.factory/` directory.
+The factory is installed per user from a GitHub Release, or run from a msnow-skills checkout (`factory/` is the daemon and CLI, `factory/ui` the React UI). It is not installed into the repository it works on: that repository only gains a `.factory/` directory.
 
 ### 1. Prerequisites
 
@@ -161,7 +161,16 @@ The target repository needs a GitHub `origin` and a `main` branch pushed to it: 
 
 ### 2. Install
 
-From a msnow-skills checkout:
+With the software-factory skill installed (`npx skills add corgeeks/msnow-skills`), run its installer. It needs `curl`, `tar` and Node ≥ 24.15, and downloads only from GitHub:
+
+```bash
+bash <skill-dir>/scripts/install-factory.sh                    # newest release; --version X.Y.Z pins one
+factory --version
+```
+
+`<skill-dir>` is where `npx skills` put the skill, e.g. `.claude/skills/software-factory` (or `~/.claude/skills/software-factory` with `-g`). The installer unpacks the release to `${XDG_DATA_HOME:-~/.local/share}/msnow-factory/<version>/`, points `current` at it and writes the shim `${XDG_BIN_HOME:-~/.local/bin}/factory`, which it prints; add that directory to `PATH` if it says so. Each release is checked against its `SHA256SUMS`.
+
+**From a checkout** (contributors):
 
 ```bash
 npm ci --prefix factory
@@ -169,7 +178,7 @@ npm run build:ui --prefix factory
 (cd factory && npm link)           # puts `factory` on PATH; `npm link --prefix factory` would not
 ```
 
-Without the link, use `node <checkout>/factory/src/cli/main.ts <command>` in place of `factory <command>`.
+Without the link, use `node <checkout>/factory/src/cli/main.ts <command>` in place of `factory <command>`. A checkout's `factory --version` prints `dev`.
 
 ### 3. Set up the target repository
 
@@ -254,13 +263,15 @@ Description=Software factory daemon
 [Service]
 Type=simple
 WorkingDirectory=/path/to/target-repo
-ExecStart=/usr/bin/env node /path/to/msnow-skills/factory/src/daemon/main.ts
+ExecStart=%h/.local/bin/factory daemon
 KillMode=control-group
 TimeoutStopSec=15s
 
 [Install]
 WantedBy=default.target
 ```
+
+`ExecStart` is the shim path the installer printed; from a checkout, use `/usr/bin/env node /path/to/msnow-skills/factory/src/daemon/main.ts`. Either way `node` must be on the unit's `PATH` (add `Environment=PATH=...` for a version manager's Node).
 
 **First small loop.** Add a small, well-specified task as `ready`, queue it, and follow it:
 
@@ -321,15 +332,15 @@ Factory-made commits are unsigned (`commit.gpgsign=false`), because an interacti
 
 ### 5. Upgrade
 
-The daemon does not restart itself after you update the factory (D-35). In the msnow-skills checkout:
+The daemon does not restart itself after an update (D-35). With a release install:
 
 ```bash
-git pull
-npm ci --prefix factory
-npm run build:ui --prefix factory
+factory upgrade                    # newest published release; --version X.Y.Z installs that one (also a rollback)
 ```
 
-Then stop the running daemon (Ctrl-C, or `systemctl --user restart factory`) and start it again in each target repository. The `npm link` keeps pointing at the checkout. Database migrations run when the daemon opens its DB and are forward-only: there is no downgrade, so after upgrading do not run an older checkout against the same DB.
+`factory upgrade` downloads the new release's own installer and runs it: it unpacks the new version next to the old one and moves `current` and the shim to it, keeping the previous version. A running daemon keeps its old files until you restart it. To repair a damaged install, run the skill's `install-factory.sh --version <the installed version>`: it unpacks that release again over the broken copy. In a msnow-skills checkout, update with `git pull`, `npm ci --prefix factory` and `npm run build:ui --prefix factory` instead (`factory upgrade` refuses there).
+
+Then stop the running daemon (Ctrl-C, or `systemctl --user restart factory`) and start it again in each target repository. Database migrations run when the daemon opens its DB and are forward-only: there is no downgrade, so after upgrading do not run an older version against the same DB, including with `factory upgrade --version`.
 
 ### 6. CI/CD for the target repository
 
@@ -337,16 +348,11 @@ The factory needs none. If the repository already has CI, its check results are 
 
 ### 7. Release management
 
-Consumers run the factory from a msnow-skills checkout, so a release is a marker on `main`, not a package. Cut one from `main` with an annotated tag `factory-vMAJOR.MINOR.PATCH`:
+release-please cuts releases (D-171, D-172); nobody tags by hand. It keeps a release PR open that bumps `factory/package.json` and `factory/CHANGELOG.md` from the Conventional Commit subjects on `main` that touch `factory/`: `fix(factory): …` is PATCH, `feat(factory): …` MINOR, `feat(factory)!: …` or a `BREAKING CHANGE:` footer MAJOR (a removed or renamed config key, or a DB migration older versions cannot read). Other subjects are not released; a `Release-As: X.Y.Z` footer forces a version. When you squash-merge a factory PR, type such a subject in the commit title field of the merge dialog: with the repository's current `squash_merge_commit_title` setting, a single-commit PR otherwise lands under its commit's subject, not the PR title (D-171).
 
-```bash
-git switch main && git pull
-git tag -a factory-v1.2.3 -m "factory v1.2.3"
-git push origin factory-v1.2.3
-gh release create factory-v1.2.3 --generate-notes
-```
+Merging the release PR creates the tag `factory-vX.Y.Z` and a draft release. The `Release` workflow then runs the checks and `factory/scripts/release-smoke.sh`, uploads `msnow-factory.tar.gz`, `install-factory.sh` and `SHA256SUMS`, downloads them again to verify, and publishes the release; installers see only published releases. If that run fails, the release stays a draft: fix the cause and run the `Release` workflow by hand ("Run workflow") with the tag. A published release is never changed; fix it with a new patch release.
 
-Bump MAJOR for a breaking config or schema change (a removed or renamed config key, or a DB migration that older checkouts cannot read); MINOR for new commands, config keys or behaviour; PATCH for fixes. To pin a consumer, `git fetch --tags && git checkout factory-v1.2.3` in its checkout, then skip Upgrade's `git pull` (a tag checkout is a detached HEAD, so it would fail) and run its `npm ci --prefix factory` and `npm run build:ui --prefix factory`, then restart the daemon; to track the latest, stay on `main`.
+The repository needs "Allow GitHub Actions to create and approve pull requests" on (Settings → Actions → General) for release-please to open its PR.
 
 ## Layout
 
@@ -365,8 +371,10 @@ msnow-skills/
 │   │   ├── SKILL.md
 │   │   └── reference/      # heuristics
 │   └── software-factory/
-│       └── SKILL.md        # how an agent drives the factory CLI
+│       ├── SKILL.md        # how an agent drives the factory CLI
+│       └── scripts/        # install-factory.sh: installs or upgrades the factory from a release
 ├── factory/                # software factory: daemon, CLI, shared types, tests
+│   ├── scripts/            # pack-release.sh, release-smoke.sh
 │   └── ui/                 # React UI (devDependency-only package)
 ├── .factory/               # config.json, factory.db (committed); main/, live/, worktrees/ (gitignored)
 └── docs/factory/
