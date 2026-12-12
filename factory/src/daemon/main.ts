@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { parseArgs } from 'node:util';
 import { loadConfig } from '../shared/config.ts';
@@ -10,13 +10,19 @@ import { createQueue, git } from './git.ts';
 import { createApiServer } from './http.ts';
 import { acquireInstanceLock, installSignalHandlers, onShutdown } from './lifecycle.ts';
 import { killAllSessions, runSession } from './omp.ts';
-import { resolvePaths, unignoredLocalConfig } from './paths.ts';
+import { mainWorktreeRoot, resolvePaths, unignoredLocalConfig } from './paths.ts';
 import { createStateCommitter } from './state-commit.ts';
 import { createStore } from './store.ts';
 import * as worktrees from './worktrees.ts';
 
 const { values } = parseArgs({ options: { root: { type: 'string' }, port: { type: 'string' } } });
 const paths = resolvePaths(values.root);
+// Clients and `factory init` use the repo's main worktree (D-173); a daemon in a linked worktree would read another config than they write and check.
+const mainRoot = mainWorktreeRoot(paths.root);
+if (realpathSync(mainRoot) !== realpathSync(paths.root)) {
+  console.error(`factory: ${paths.root} is a linked worktree of ${mainRoot}. Start the daemon from the main worktree: cd ${mainRoot}`);
+  process.exit(1);
+}
 const unignored = unignoredLocalConfig(paths.root, paths.localConfig);
 if (unignored) {
   console.error(unignored);

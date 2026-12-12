@@ -4,16 +4,18 @@ Foundations for the factory UI (`factory/ui`). Tokens live in `src/index.css`, p
 
 ## Elevation
 
-Four surface levels after [Atlassian elevation](https://atlassian.design/foundations/elevation). Higher means closer to the user: lighter in dark mode, with a ring (and shadow where a component adds one) in light mode. Each is a Tailwind color (`bg-surface-sunken`, `bg-surface`, `bg-surface-raised`, `bg-surface-overlay`).
+Four surface levels after [Atlassian elevation](https://atlassian.design/foundations/elevation). Higher means closer to the user: lighter in dark mode, and in light mode a ring, with `surface-raised` also getting a subtle shadow. Each is a Tailwind color (`bg-surface-sunken`, `bg-surface`, `bg-surface-raised`, `bg-surface-overlay`).
 
 | Level | Use | Light | Dark |
 |-------|-----|-------|------|
 | `surface-sunken` | App canvas behind everything | grey | darkest |
 | `surface` | Default container (`Surface`) | white | dark grey |
-| `surface-raised` | Cards on a surface or canvas (`--card`) | white | lighter |
+| `surface-raised` | Cards on a surface or canvas (`--card`, the `Card` primitive) | white, subtle shadow (`shadow-raised`) | lighter, no shadow |
 | `surface-overlay` | Popovers, menus, dialogs (`--popover`) | white | lightest |
 
 Rule: a container sits one level above what it is placed on.
+
+The raised shadow is the `--elevation-raised` token in `src/index.css` (exposed as `shadow-raised`). Dark mode sets it to a transparent shadow: the lighter fill carries the level there.
 
 ## Spacing and layout primitives
 

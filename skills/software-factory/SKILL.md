@@ -28,6 +28,7 @@ Run commands from the target repository root (the CLI reads `.factory/config.jso
 | `brief <id>` | Markdown of an item's context (children, runs, gates and notes, latest plan proposal, last retro). Read it to resume work on an item. |
 | `add --title T [--body B] [--parent id] [--tier heavy\|standard\|light] [--template change\|plan\|learn\|research\|decision\|design] [--test-cmd c] [--depends-on 1,2] [--spec path] [--type task] [--project KEY] [--ready]` | Create an item; prints its id. |
 | `project add KEY --name N [--description D]`, `projects` | Create / list projects (labels like `KEY-3`). Only when the human asks. |
+| `move <id> --project KEY` or `move <id> --none` | Put an item in a project, move it to another, or out of any. Prints the label change (`#5: FAC-3 -> WEB-1`); the old label is retired. Moves only that item, not its children. Unknown project: exit 1. |
 | `undep <id> <depends-on-id>` | Remove a dependency edge that wrongly blocks an item. |
 | `import <prd-dir> [--dry-run]` | Import a `docs/prd/<name>/` PRD as an item tree. Always `--dry-run` first and show the tree. Needs `yq` and `jq`. |
 | `start <id...> \| --all` | Queue `ready` leaves (`ready` → `queued`). **This spends money**: the daemon begins build sessions. On a parent it queues its ready leaves. |
