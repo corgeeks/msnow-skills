@@ -104,6 +104,19 @@ test('personal mode refuses to start when origin/main tracks a snapshot this sta
   assert.equal(existsSync(join(root, '.factory/live/factory.db')), false);
 });
 
+test('a daemon started in a linked worktree refuses, naming the main worktree (D-173)', async () => {
+  const { root } = makeRepos();
+  const linked = `${root}-linked`;
+  git(root, ['worktree', 'add', '-q', '--detach', linked]);
+  const child = spawn(process.execPath, [MAIN, '--root', linked, '--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  let err = '';
+  child.stderr!.on('data', (d) => { err += d; });
+  const [code] = await once(child, 'exit');
+  assert.equal(code, 1);
+  assert.match(err, /is a linked worktree of .*Start the daemon from the main worktree/);
+  assert.equal(existsSync(join(linked, '.factory/live')), false);
+});
+
 test('personal mode: milestone and shutdown flushes publish nothing and write no snapshot in .factory/main', async () => {
   const { root, origin } = makeRepos();
   mkdirSync(join(root, '.factory/live'), { recursive: true });

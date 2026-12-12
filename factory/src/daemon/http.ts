@@ -178,7 +178,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
   };
 
   const routes: Route[] = [
-    { method: 'GET', pattern: /^\/api\/health$/, handler: () => ({ ok: true, pid: process.pid, schemaVersion: MIGRATIONS.length, maxParallel: opts.maxParallel, main: opts.mainHealth?.() ?? null }) },
+    { method: 'GET', pattern: /^\/api\/health$/, handler: () => ({ ok: true, pid: process.pid, root, schemaVersion: MIGRATIONS.length, maxParallel: opts.maxParallel, main: opts.mainHealth?.() ?? null }) },
     { method: 'GET', pattern: /^\/api\/projects$/, handler: () => store.listProjects() },
     {
       method: 'POST', pattern: /^\/api\/projects$/, handler: async ({ body }) => {
