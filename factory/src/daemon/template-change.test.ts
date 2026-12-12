@@ -313,7 +313,7 @@ test('merge gate carries changes.diff and the build\'s staged files; skipped fil
   assert.ok(f.prompts[0].prompt.includes(staging()));
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.deepEqual(g.artifacts.map((a) => [a.name, a.mime]), [['changes.diff', 'text/x-diff'], ['mock.html', 'text/html']]);
-  assert.match(g.recommendation!, /^Merge — tests pass[\s\S]*\n\nArtifacts skipped: \*b\*\.exe \(invalid name\)\n\nArtifacts skipped: tool\.exe \(unsupported type\)$/);
+  assert.match(g.recommendation!, /^Merge — tests pass[\s\S]*\n\nArtifacts skipped: ` \*b\*\.exe ` \(invalid name\)\n\nArtifacts skipped: ` tool\.exe ` \(unsupported type\)$/);
   const diff = readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[0].sha256), 'utf8');
   assert.match(diff, /^diff --git a\/factory\/f1\.txt/m);
   assert.equal(readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[1].sha256), 'utf8'), '<p>hi</p>\n');
@@ -377,7 +377,7 @@ test('merge gate keeps changes.diff when the agent leaves the staging dir unwrit
     const [g] = f.store.listGates({ run_id: f.runId, open: true });
     assert.deepEqual(g.artifacts.map((a) => a.name), listed ? ['changes.diff', 'a.txt'] : ['changes.diff']);
     assert.match(readFileSync(join(f.dir, 'artifacts', 'blobs', g.artifacts[0].sha256), 'utf8'), /^diff --git a\/factory\/f1\.txt/m);
-    assert.equal(g.recommendation!.includes('Artifacts skipped: (staging dir) (unreadable: EACCES)'), !listed);
+    assert.equal(g.recommendation!.includes('Artifacts skipped: ` (staging dir) ` (unreadable: EACCES)'), !listed);
     assert.equal(f.store.getRun(f.runId).status, 'paused');
   }
 });
@@ -393,7 +393,7 @@ test('merge gate still opens, with a skip notice, when the artifact store root c
   await runChange(f.ctx);
   const [g] = f.store.listGates({ run_id: f.runId, open: true });
   assert.deepEqual(g.artifacts, []);
-  assert.ok(g.recommendation!.includes('Artifacts skipped: (artifact store) (unreadable: EACCES)'));
+  assert.ok(g.recommendation!.includes('Artifacts skipped: ` (artifact store) ` (unreadable: EACCES)'));
   assert.equal(f.store.getRun(f.runId).status, 'paused');
 });
 
