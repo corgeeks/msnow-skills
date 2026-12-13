@@ -18,15 +18,25 @@ const CHANGE: TemplateGraph = {
   ],
 };
 
+// D-179: a research round ends at its research gate; Accept commits the folder (`accept`) with no PR, Revise starts the next round.
+const RESEARCH: TemplateGraph = {
+  nodes: ids('build', 'test', 'review', 'research_gate', 'accept', 'retro'),
+  edges: [
+    { from: 'build', to: 'test' }, { from: 'test', to: 'review' }, { from: 'review', to: 'research_gate' },
+    { from: 'research_gate', to: 'accept' }, { from: 'accept', to: 'retro' },
+    { from: 'test', to: 'build', back: true }, { from: 'review', to: 'build', back: true }, { from: 'research_gate', to: 'build', back: true },
+  ],
+};
+
 const OPTIONS_FIRST: TemplateGraph = {
   nodes: [...ids('options', 'decision_gate'), ...CHANGE.nodes],
   edges: [{ from: 'options', to: 'decision_gate' }, { from: 'decision_gate', to: 'build' }, ...CHANGE.edges],
 };
 
-// Mirrors docs/factory/architecture.md sections 5 (change), 5a (plan), 5b (learn), 5c (research: the change loop, D-121), 5d (decision: options, decision gate, then the change loop, D-122) 5e (design: the same prefix, D-123) and 5f (external, D-124); update together. Unknown templates have no graph.
+// Mirrors docs/factory/architecture.md sections 5 (change), 5a (plan), 5b (learn), 5c (research: the change loop ending at a research gate, D-121, D-179), 5d (decision: options, decision gate, then the change loop, D-122) 5e (design: the same prefix, D-123) and 5f (external, D-124); update together. Unknown templates have no graph.
 export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
   change: CHANGE,
-  research: CHANGE,
+  research: RESEARCH,
   decision: OPTIONS_FIRST,
   design: OPTIONS_FIRST,
   plan: {

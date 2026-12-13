@@ -2,6 +2,7 @@ import { useEffect, useId, useState, useSyncExternalStore, type ComponentProps }
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { remarkDoneWhen } from '@/lib/done-when';
+import { codeHref, linkHref } from '@/lib/gate-document';
 import { Surface } from '@/components/layout';
 
 // Raw HTML is escaped by react-markdown by default; never add rehype-raw here.
@@ -91,7 +92,7 @@ function DocSection({ node, children, ...props }: ComponentProps<'section'> & { 
 /**
  * `acceptance` (item page only): the body's two parts, Description and Acceptance Criteria from the first `Done when` marker on, as sibling Surfaces (D-85).
  * `inert` (learn gates): show an image as its source text and a mermaid fence as code, so opening the page loads nothing from a URL in the text.
- * `links` (gates with artifacts): file name → URL. An inline code span that is such a name, or a path ending in `/<name>`, links to it.
+ * `links` (gates with artifacts, a research gate's document): file name or path → URL. An inline code span that is such a name or path, or a path ending in `/<name>`, links to it; so does a relative link to one.
  */
 const INLINE = ['p', 'code', 'em', 'strong', 'del', 'a', 'br'];
 
@@ -125,12 +126,12 @@ export function Markdown({ text, acceptance = false, inert = false, links }: { t
         ...(acceptance && { section: DocSection }),
         ...(inert && { img: ({ alt, src }: { alt?: string; src?: string }) => <span>{`![${alt ?? ''}](${src ?? ''})`}</span> }),
         // Same-document links (footnote references and backlinks) stay in this tab; external links open in a new one.
-        a: ({ node: _node, ...props }) => (props.href?.startsWith('#') ? <a {...props} /> : <a {...props} target="_blank" rel="noreferrer" />),
+        a: ({ node: _node, ...props }) => (props.href?.startsWith('#') ? <a {...props} /> : <a {...props} href={linkHref(props.href, links)} target="_blank" rel="noreferrer" />),
         ...(links && {
           code: ({ node: _node, children, ...props }: ComponentProps<'code'> & { node?: unknown }) => {
-            const name = typeof children === 'string' ? children.slice(children.lastIndexOf('/') + 1) : '';
+            const href = typeof children === 'string' ? codeHref(children, links) : undefined;
             const code = <code {...props}>{children}</code>;
-            return Object.hasOwn(links, name) ? <a href={links[name]} target="_blank" rel="noreferrer">{code}</a> : code;
+            return href ? <a href={href} target="_blank" rel="noreferrer">{code}</a> : code;
           },
         }),
         pre: ({ node, ...props }) => {

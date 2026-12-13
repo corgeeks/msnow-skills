@@ -36,7 +36,7 @@ export const cutDiff = (data: Buffer) =>
 export type Step =
   | { kind: 'build'; iteration: number; row?: NodeRun; resume?: boolean }
   | { kind: 'pr'; iteration: number; row?: NodeRun; override?: { sha: string; gate: Gate } } // override: failure gate overridden at this tested SHA
-  | { kind: 'test' | 'review' | 'merge' | 'open_merge_gate'; iteration: number; row?: NodeRun }
+  | { kind: 'test' | 'review' | 'merge' | 'open_merge_gate' | 'open_research_gate' | 'accept'; iteration: number; row?: NodeRun } // D-179: research_gate and accept end a research round
   | { kind: 'open_failure_gate'; node: 'build' | 'test' | 'review'; count: number; limit: number } // `review`: only gates opened before D-162
   | { kind: 'open_cost_gate'; node: 'build' | 'review' | 'options'; spent: number; cap: number }
   | { kind: 'options' | 'open_decision_gate'; row?: NodeRun } // D-122 options phase
@@ -46,6 +46,7 @@ export type Step =
 
 type Out = { main_sha?: string; pre_sha?: string; rules?: string; head_sha?: string; dir?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string; tail?: string };
 const MERGE = GATE_ACTIONS.merge.forward!.label;
+const ACCEPT = GATE_ACTIONS.research.forward!.label;
 /** Waits between attempts of a merge that failed for a reason other than a conflict (a forge error); tests shorten it. */
 export const MERGE_RETRY = { delaysMs: [5_000, 20_000] };
 /** A merge row that ended because the base branch (`origin/main` by default) moved and the PR conflicts with it: the SHA of that main. */
@@ -60,6 +61,11 @@ export function testedSha(rows: NodeRun[]): string | undefined {
 }
 const lastRow = (rows: NodeRun[], node: string, iteration?: number) =>
   rows.findLast((n) => n.node === node && (iteration === undefined || n.iteration === iteration));
+/** D-179: the commit and folder a research gate at `iteration` shows and its Accept commits: those the round's passing test checked (a test row from before D-179 names no folder: the item's). */
+export function checkedFolder(rows: NodeRun[], iteration: number, item: WorkItem): { head_sha?: string; dir: string } {
+  const t = parse(lastRow(rows, 'test', iteration)?.output);
+  return { head_sha: t.head_sha, dir: t.dir ?? artifactDir(item) };
+}
 const buildIteration = (rows: NodeRun[]) => Math.max(0, ...rows.filter((n) => n.node === 'build' || n.node === 'human_gate').map((n) => n.iteration)); // a round: a build, or an `external` run's human gate
 
 /** Override context while the latest gate is an overridden failure gate; the tested SHA must still be recorded. */
@@ -73,7 +79,7 @@ function overrideOf(rows: NodeRun[], gates: Gate[]): { sha: string; gate: Gate }
 
 /** Pure: the next step for a run, derived only from persisted rows. A profile with `options` runs its options phase first (D-122). A build, review or options session is replaced by a cost gate once the item's spend reaches its cap. */
 export function nextStep(i: StepInput, profile?: ArtifactProfile): Step {
-  const s = (profile?.options && optionsStep(i)) || derive(i);
+  const s = (profile?.options && optionsStep(i)) || derive(i, profile);
   return s.kind === 'build' || s.kind === 'review' || s.kind === 'options' ? costGate(i, s.kind) ?? s : s;
 }
 
@@ -109,7 +115,7 @@ export function buildBudget({ nodeRuns, gates, config }: Pick<StepInput, 'nodeRu
   return { failed, limit: config.loop.maxBuildAttempts * (1 + approved + extra) };
 }
 
-function derive(i: StepInput): Step {
+function derive(i: StepInput, profile?: ArtifactProfile): Step {
   const { run, nodeRuns, gates, retro } = i;
   const terminal = run.status === 'completed' || run.status === 'cancelled' || run.status === 'failed';
   // A rejected cost gate ends the run even if recovery left an interrupted node behind: retrying it would only reopen the gate.
@@ -118,7 +124,7 @@ function derive(i: StepInput): Step {
   const interrupted = nodeRuns.find((n) => n.status === 'failed' && n.output === INTERRUPTED);
   if (interrupted) {
     const { node, iteration } = interrupted;
-    if (node === 'merge_gate') return { kind: 'revive', row: interrupted };
+    if (node === 'merge_gate' || node === 'research_gate') return { kind: 'revive', row: interrupted };
     if (node === 'build') return { kind: 'build', iteration, row: interrupted, resume: true };
     if (node === 'pr') return { kind: 'pr', iteration, row: interrupted, override: overrideOf(nodeRuns, gates) };
     return { kind: node as 'test', iteration, row: interrupted };
@@ -126,17 +132,26 @@ function derive(i: StepInput): Step {
   if (terminal) return { kind: retro ? 'done' : 'retro' };
   const gate = latest(gates);
   if (gate && gate.closed_at === null) return { kind: 'wait' };
-  if (nodeRuns.some((n) => n.node === 'merge' && n.status === 'completed')) return { kind: 'finalize' };
+  if (nodeRuns.some((n) => (n.node === 'merge' || n.node === 'accept') && n.status === 'completed')) return { kind: 'finalize' };
   const it = buildIteration(nodeRuns);
   // D-119 Request changes starts a new round at the next build iteration: `pr` and `merge_gate` rows of earlier rounds are history.
   const mg = lastRow(nodeRuns, 'merge_gate', it);
   if (mg) return afterMergeGate(nodeRuns, gates, mg, { kind: 'build', iteration: it + 1 });
+  // D-179: a research round ends at its research gate; Revise starts the next round as Request changes does.
+  const rg = lastRow(nodeRuns, 'research_gate', it);
+  if (rg) {
+    const g = rowGate(nodeRuns, gates, 'research_gate');
+    if (!g) return { kind: 'open_research_gate', iteration: it, row: rg.status === 'running' ? rg : undefined };
+    return g.decision === 'approve' ? { kind: 'accept', iteration: it } : g.decision === 'changes' ? { kind: 'build', iteration: it + 1 } : { kind: 'stop' };
+  }
   if (lastRow(nodeRuns, 'pr', it)?.status === 'completed') return { kind: 'open_merge_gate', iteration: it };
   const override = overrideOf(nodeRuns, gates);
   if (override) return { kind: 'pr', iteration: it, override };
   const review = lastRow(nodeRuns, 'review', it);
   const verdict = review?.status === 'completed' ? parse(review.output).verdict : undefined;
-  if (verdict === 'approve') return { kind: 'pr', iteration: it };
+  // D-179: where the change loop opens its PR, a research run opens its research gate; a run that opened a PR before D-179 keeps the PR flow.
+  const end: Step = profile?.commitOnAccept && !nodeRuns.some((n) => n.node === 'pr') ? { kind: 'open_research_gate', iteration: it } : { kind: 'pr', iteration: it };
+  if (verdict === 'approve') return end;
   if (gate?.kind === 'failure' && gate.decision === 'reject') return { kind: 'stop' };
 
   if (it === 0) return { kind: 'build', iteration: 1 };
@@ -147,10 +162,10 @@ function derive(i: StepInput): Step {
     // D-162: one second opinion per round. Once it is given, the builder's answer goes to the human, not back to the reviewer.
     // D-119: a round ends at a merge gate (Request changes), or at a review-budget failure gate sent back (Rework): reviews started before it opened are history.
     const reworked = gates.filter((g) => g.kind === 'failure' && g.node === 'review' && g.decision === 'approve' && !isCostGate(g));
-    const round = Math.max(lastRow(nodeRuns, 'merge_gate')?.iteration ?? 0, ...nodeRuns
+    const round = Math.max(lastRow(nodeRuns, 'merge_gate')?.iteration ?? 0, lastRow(nodeRuns, 'research_gate')?.iteration ?? 0, ...nodeRuns
       .filter((n) => n.node === 'review' && n.started_at !== null && reworked.some((g) => n.started_at! <= g.opened_at)).map((n) => n.iteration));
     const opined = nodeRuns.some((n) => n.node === 'review' && n.status === 'completed' && n.iteration > round && n.iteration < it);
-    return opined ? { kind: 'pr', iteration: it } : { kind: 'review', iteration: it };
+    return opined ? end : { kind: 'review', iteration: it };
   }
 
   if (build.status === 'failed' || test?.status === 'failed') {
@@ -207,11 +222,15 @@ const overrideMarkdown = (g: Gate, review: NodeRun | undefined, earlier: Finding
     ...(findings.length ? findings : ['- no findings'])].join('\n');
 };
 
+/** The gate of the latest `node` row: one gate per row, opened after it, so the row's gate exists once the counts match. */
+function rowGate(rows: NodeRun[], gates: Gate[], node: string): Gate | undefined {
+  const own = gates.filter((x) => x.node === node);
+  return own.length === rows.filter((n) => n.node === node).length ? latest(own) : undefined;
+}
+
 /** What follows the latest merge_gate row `mg`: its gate is opened once, after the row. `changes` is the step Request changes starts. */
 function afterMergeGate(rows: NodeRun[], gates: Gate[], mg: NodeRun, changes: Step): Step {
-  // One merge gate per merge_gate row, opened after it: the row's gate exists once the counts match.
-  const mgGates = gates.filter((x) => x.node === 'merge_gate');
-  const g = mgGates.length === rows.filter((n) => n.node === 'merge_gate').length ? latest(mgGates) : undefined;
+  const g = rowGate(rows, gates, 'merge_gate');
   if (!g) return { kind: 'open_merge_gate', iteration: mg.iteration, row: mg.status === 'running' ? mg : undefined };
   // An approved merge that conflicted with a moved main is not a failed run: it starts the round Request changes would, to bring main in.
   if (g.decision === 'approve') return movedMain(lastRow(rows, 'merge', mg.iteration)) ? changes : { kind: 'merge', iteration: mg.iteration };
@@ -238,8 +257,7 @@ export function nextExternalStep({ run, nodeRuns, gates, retro }: StepInput): St
   const collect = lastRow(nodeRuns, 'collect', it);
   if (collect) return collect.status === 'completed' ? { kind: 'pr', iteration: it } : { kind: 'open_human_gate', iteration: it + 1 };
   const hg = lastRow(nodeRuns, 'human_gate', it)!;
-  const hgGates = gates.filter((g) => g.node === 'human_gate');
-  const g = hgGates.length === nodeRuns.filter((n) => n.node === 'human_gate').length ? latest(hgGates) : undefined;
+  const g = rowGate(nodeRuns, gates, 'human_gate');
   if (!g) return { kind: 'open_human_gate', iteration: it, row: hg.status === 'running' ? hg : undefined };
   return g.decision === 'approve' ? { kind: 'collect', iteration: it } : { kind: 'reject' };
 }
@@ -347,8 +365,8 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
     const w = r.worktree!;
     const it = buildIteration(rows);
     // A decided merge or decision gate's row completes before the next step: the merge, or the build of a Request changes round or after a decision (or the cost gate before it).
-    const decided = rows.findLast((n) => (n.node === 'merge_gate' || n.node === 'decision_gate' || (s.kind === 'collect' && n.node === 'human_gate')) && n.status === 'running');
-    if ((s.kind === 'merge' || s.kind === 'build' || s.kind === 'open_cost_gate' || s.kind === 'collect' || s.kind === 'open_human_gate') && decided) close(decided, 'completed');
+    const decided = rows.findLast((n) => (n.node === 'merge_gate' || n.node === 'decision_gate' || n.node === 'research_gate' || (s.kind === 'collect' && n.node === 'human_gate')) && n.status === 'running');
+    if ((s.kind === 'merge' || s.kind === 'accept' || s.kind === 'build' || s.kind === 'open_cost_gate' || s.kind === 'collect' || s.kind === 'open_human_gate') && decided) close(decided, 'completed');
     switch (s.kind) {
       case 'options': { // D-122: the options draft; anything but a completed session whose committed draft passes the check fails the run (D-41)
         resume(); // a cost gate may have left the item blocked and the run paused
@@ -428,7 +446,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         // D-119: after a Request changes the builder gets the human's note and every finding of the latest completed review instead; nothing is answered.
         // A round that only brings a moved main in answers nothing: no request was made and the opinion was already answered.
         const moved = movedMain(prev('merge'));
-        const requested = !moved && prev('merge_gate') !== undefined;
+        const requested = !moved && (prev('merge_gate') ?? prev('research_gate')) !== undefined;
         const opinion = requested || moved ? [] : findingsOf(prev('review')?.output);
         const latestReview = requested ? rows.findLast((n) => n.node === 'review' && n.status === 'completed') : undefined;
         // D-160: the answer continues the session that wrote the code. Not after an interruption (the row's own session is the one to inspect), a model change, or a lost file.
@@ -458,7 +476,8 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         const head_sha = wt.headSha(w); // sampled before the command: the SHA the result is about
         const t = profile ? await checkArtifact(profile, i, w, head_sha) : await runTest(i.test_cmd ?? config.defaultTestCmd, w);
         halt();
-        end(t.code === 0 ? 'completed' : 'failed', { output: JSON.stringify({ exit: t.code, head_sha, tail: t.tail }) });
+        // An artifact run also records the folder it checked (D-179: what a research gate shows and Accept commits).
+        end(t.code === 0 ? 'completed' : 'failed', { output: JSON.stringify({ exit: t.code, head_sha, ...(profile && { dir: art(i).artifact_dir }), tail: t.tail }) });
         return;
       }
       case 'review': {
@@ -559,6 +578,35 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         k.cur = undefined; // stays running until the gate is decided
         return;
       }
+      case 'open_research_gate': { // D-179: the document is read from the tested head the row records; nothing is pushed
+        const i = item();
+        k.cur = s.row ?? begin('research_gate', s.iteration);
+        // The test row pins the commit and folder: a rename while the gate is open must not move them.
+        const { head_sha, dir } = checkedFolder(rows, s.iteration, i);
+        if (!head_sha) throw new Error(`test ${s.iteration} recorded no head`);
+        const gate = k.attach(`${ACCEPT} — the document passes its check, the second opinion has no veto; it and the builder's reply follow.\n\n${opinionMarkdown(lastRow(rows, 'review')!, rows)}`, { markdown: true });
+        atomic(() => {
+          store.updateRun(runId, { head_sha });
+          store.openGate({
+            run_id: runId, node: 'research_gate', kind: 'research',
+            question: `Accept the research for #${i.id} ${i.title}? Accept commits \`${dir}/\` to ${baseBranch}; there is no PR.`,
+            ...gate,
+          });
+          setRun('running', 'paused');
+        });
+        k.cur = undefined; // stays running until the gate is decided
+        return;
+      }
+      case 'accept': { // D-179: the folder the research gate showed, as it is at that head, onto the base branch through `.factory/main`
+        resume();
+        const i = item();
+        begin('accept', s.iteration, s.row);
+        const { head_sha, dir } = checkedFolder(rows, s.iteration, i);
+        await forge.commitDir(head_sha!, dir, `${i.title} (#${i.id})`, baseBranch);
+        halt();
+        end('completed', { output: JSON.stringify({ head_sha, dir }) });
+        return; // finalize is derived next, as after a merge
+      }
       case 'open_cost_gate': {
         // An interrupted/failed review row has no verdict; the last completed one holds the findings.
         const latestReview = rows.findLast((n) => n.node === 'review' && n.status === 'completed');
@@ -588,7 +636,8 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         return;
       }
       case 'wait': {
-        if (latest(gates)!.kind !== 'merge') setItem('active', 'blocked'); // failure, cost and decision gates block the item
+        const { kind } = latest(gates)!;
+        if (kind !== 'merge' && kind !== 'research') setItem('active', 'blocked'); // failure, cost and decision gates block the item
         setRun('running', 'paused');
         return;
       }
@@ -680,10 +729,10 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
           setRun('running', 'completed');
           writeRetro();
         });
-        await ctx.committer.flush(`merged #${i.id}`);
+        await ctx.committer.flush(`${rows.some((n) => n.node === 'accept') ? 'accepted' : 'merged'} #${i.id}`);
         // Destructive cleanup last, each step only if not stopped: the run is already terminal.
         halt();
-        await forge.deleteRemoteBranch(r.branch!);
+        if (rows.some((n) => n.node === 'pr')) await forge.deleteRemoteBranch(r.branch!); // a research run never pushed its branch (D-179)
         halt();
         k.unstage();
         if (existsSync(w)) wt.removeWorktree(paths.root, w, { deleteBranch: r.branch });

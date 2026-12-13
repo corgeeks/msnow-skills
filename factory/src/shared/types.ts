@@ -62,8 +62,13 @@ export interface GateActionView {
   direction: Direction; label: string; decision: GateDecision; eligible: boolean; reason?: string;
   consequence: string; note: string; noteRequired: boolean;
 }
-/** A gate as the API returns it: `actions` while open (empty for a learn gate), `taken` once closed. */
-export interface GateView extends GateWithPr { actions?: GateActionView[]; taken?: { direction: Direction; label: string } }
+/**
+ * D-179: a research gate's document, read from the commit its round checked: the folder, that commit, `README.md` (null when missing or over 256 KiB)
+ * and the folder's other regular files (paths relative to `dir`), each served by GET /api/gates/:id/files/<path>.
+ */
+export interface GateDocument { dir: string; head_sha: string; readme: string | null; files: { path: string; size: number }[] }
+/** A gate as the API returns it: `actions` while open (empty for a learn gate), `taken` once closed; a research gate's `document` while its commit is on this clone. */
+export interface GateView extends GateWithPr { actions?: GateActionView[]; taken?: { direction: Direction; label: string }; document?: GateDocument }
 export interface FactoryEvent {
   seq: number; item_id: number | null; run_id: number | null; node: string | null;
   type: EventType; data: Record<string, unknown>; at: string;

@@ -2,14 +2,14 @@
 import { isCostGate, type Direction, type Gate, type GateDecision } from './types.ts';
 
 export type { Direction };
-export type GateClass = 'merge' | 'merge_external' | 'review_budget' | 'build_budget' | 'cost' | 'plan' | 'learn' | 'decision' | 'design' | 'human';
+export type GateClass = 'merge' | 'merge_external' | 'research' | 'review_budget' | 'build_budget' | 'cost' | 'plan' | 'learn' | 'decision' | 'design' | 'human';
 /** `consequence` and `note` are the table cell's effect on the normal path and where the note goes; live values come from `consequenceOf`. */
 export interface GateAction { decision: GateDecision; noteRequired: boolean; label: string; consequence: string; note: string }
 
 /** The row of the Gate actions table a gate takes; undefined for a gate outside it (an unknown kind, or a failure gate on another node). */
 export function gateClass(g: Gate, template?: string): GateClass | undefined {
   if (g.kind === 'merge') return template === 'external' ? 'merge_external' : 'merge'; // D-124: Request changes there asks for another human step, not a build
-  if (g.kind === 'plan' || g.kind === 'learn' || g.kind === 'decision' || g.kind === 'design' || g.kind === 'human') return g.kind;
+  if (g.kind === 'plan' || g.kind === 'learn' || g.kind === 'decision' || g.kind === 'design' || g.kind === 'human' || g.kind === 'research') return g.kind;
   if (g.kind !== 'failure') return undefined;
   if (isCostGate(g)) return 'cost';
   if (g.node === 'review') return 'review_budget';
@@ -35,6 +35,11 @@ export const GATE_ACTIONS: Record<GateClass, Partial<Record<Direction, GateActio
     forward: act('Merge', 'approve', 'Squash merge pinned to the run head, then retro. Item done; remote branch, worktree and local branch are removed.', 'A PR comment, posted before the merge.'),
     back: act('Request changes', 'changes', 'A new round on the same branch and PR: a new human gate asks for the corrected files (no build, test or model opinion), collect commits them, then the PR updates and a new merge gate opens. PR, branch and worktree are kept; item blocked while the human gate is open.', 'The new human gate\'s question, and a PR comment recording the request.', true),
     stop: act(CANCEL, 'reject', 'Closes the PR and ends the item: run and item cancelled, retro. Remote branch, staged artifacts, worktree and local branch are removed.', 'The PR close comment; kept on the gate record and in the brief.'),
+  },
+  research: { // D-179
+    forward: act('Accept', 'approve', 'Commits the run\'s artifact folder, unchanged and with all its files, to the base branch in one commit titled `<item title> (#<id>)`; no PR is opened and the branch is never pushed. Then retro. Item done; worktree and local branch are removed.', 'Kept on the gate record and in the brief.'),
+    back: act('Revise', 'changes', 'A new round on the same branch and worktree: build, the document check, a new second opinion (the builder answers a concern, then the check again), then a new research gate. Branch and worktree are kept; item stays active, run resumes.', 'Builder and reviewer prompts.', true),
+    stop: act('Discard', 'reject', 'Ends the item: run and item cancelled, retro. Staged artifacts, worktree and local branch are removed; nothing was pushed.', 'Kept on the gate record and in the brief.'),
   },
   review_budget: {
     forward: act('Open PR as-is', 'override', 'Pushes the tested commit, opens the PR and a merge gate. Branch and worktree are kept; item active, run resumes.', 'The PR body and comment, the merge-gate recommendation, and later builder and reviewer prompts.'),
@@ -89,7 +94,7 @@ const usd = (n: number) => `$${Math.round(n * 1e6) / 1e6}`;
 export function consequenceOf(cls: GateClass, direction: Direction, live: GateLive = {}): string {
   const a = GATE_ACTIONS[cls][direction]!;
   let s = a.consequence;
-  if (a.label === 'Rework' || a.label === 'Request changes') {
+  if (a.label === 'Rework' || a.label === 'Request changes' || a.label === 'Revise') {
     if (live.attempts !== undefined) s += ` ${live.attempts} build/test attempt${live.attempts === 1 ? '' : 's'} allowed after this.`;
   } else if (a.label === 'Keep spending' && live.spend !== undefined && live.cap !== undefined) {
     s += ` Spent ${usd(live.spend)} so far; the cap after approval is ${usd(live.cap)}.`;

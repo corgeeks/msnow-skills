@@ -4,11 +4,9 @@ import { DatabaseSync } from 'node:sqlite';
 import type { FactoryEvent } from '../shared/types.ts';
 import type { Bus } from './bus.ts';
 import { snapshot } from './db.ts';
-import { DAEMON_COMMIT_FLAGS, git, GitError, type Queue } from './git.ts';
+import { DAEMON_COMMIT_FLAGS, git, GitError, NON_FAST_FORWARD, type Queue } from './git.ts';
 
 const DONE = ['completed', 'failed', 'cancelled'];
-// `incorrect old value`: the remote moved after ref advertisement (mid-push race) — same remedy as fetch first.
-const NON_FAST_FORWARD = /non-fast-forward|\[rejected\]|fetch first|incorrect old value/;
 
 function milestones(e: FactoryEvent): string[] {
   const item = `#${e.item_id ?? '?'}`;
