@@ -230,6 +230,23 @@ test('status --json and show --json keys; show 999', async () => {
   assert.match(stderr, /^not_found:/);
 });
 
+test('a research run shows build as research and test as document; a change run and the stored names in --json are unchanged', async () => {
+  const item = await add('--title', 'RS');
+  const r = store.createRun({ item_id: item, template: 'research' });
+  store.createNodeRun({ run_id: r.id, node: 'build' });
+  store.createNodeRun({ run_id: r.id, node: 'test' });
+  assert.equal(await run('show', String(item)), 0, stderr);
+  assert.match(stdout, /^  research#1 \w+/m);
+  assert.match(stdout, /^  document#1 \w+/m);
+  assert.doesNotMatch(stdout, /^  (build|test)#/m);
+  assert.equal(await run('show', String(item), '--json'), 0, stderr);
+  assert.match(stdout, /"node":"build"/);
+  const change = await add('--title', 'CH');
+  store.createNodeRun({ run_id: store.createRun({ item_id: change, template: 'change' }).id, node: 'build' });
+  assert.equal(await run('show', String(change)), 0, stderr);
+  assert.match(stdout, /^  build#1 \w+/m);
+});
+
 test('brief prints the item brief; bad id exits 1 or 64', async () => {
   const id = await add('--title', 'briefable', '--body', 'BRIEF BODY');
   assert.equal(await run('brief', String(id)), 0, stderr);
@@ -358,6 +375,52 @@ test('wait returns 0 when the item is done, 5 when cancelled, 4 on timeout', asy
   assert.match(stderr, /timed out/);
   assert.equal(await run('wait'), 64);
   assert.equal(await run('wait', '1', '--timeout', 'x'), 64);
+});
+
+test('status labels a research node as research; --json keeps the stored node and its keys', async () => {
+  const item = await add('--title', 'RST');
+  const r = store.createRun({ item_id: item, template: 'research' });
+  store.transitionNodeRun(store.createNodeRun({ run_id: r.id, node: 'build' }).id, 'pending', 'running');
+  store.transitionItem(item, 'draft', 'active');
+  assert.equal(await run('status'), 0, stderr);
+  assert.match(stdout.split('\n').find((l) => l.includes(`run ${r.id} `)) ?? '', / node research$/);
+  assert.equal(await run('status', '--json'), 0, stderr);
+  const a = JSON.parse(stdout).active.find((x: { run_id: number }) => x.run_id === r.id);
+  assert.deepEqual(Object.keys(a).sort(), ['id', 'node', 'pr_url', 'project_key', 'project_seq', 'run_id', 'title']);
+  assert.equal(a.node, 'build');
+});
+
+test('watch labels research nodes, also for a run created before the watch started', async () => {
+  const item = await add('--title', 'WR');
+  const r = store.createRun({ item_id: item, template: 'research' });
+  const base = connects;
+  const p = run('watch', String(item));
+  await connected(base);
+  store.createNodeRun({ run_id: r.id, node: 'build' });
+  store.createNodeRun({ run_id: r.id, node: 'test' });
+  await until(() => stdout.includes(`run ${r.id} document node.updated`));
+  sigint();
+  assert.equal(await p, 0, stderr);
+  assert.match(stdout, new RegExp(`run ${r.id} research node\\.updated`));
+});
+
+test('watch shows the stored node name while a run lookup fails, and keeps streaming', async () => {
+  const px = await faultyProxy();
+  try {
+    const item = await add('--title', 'WF');
+    const r = store.createRun({ item_id: item, template: 'research' });
+    px.fault.before = (url) => (url.startsWith('/api/runs/') ? 503 : undefined);
+    const base = connects;
+    const w = cli(['watch', '--port', px.port]);
+    await connected(base);
+    store.createNodeRun({ run_id: r.id, node: 'build' });
+    await until(() => stdout.includes(`run ${r.id} build node.updated`));
+    px.fault.before = () => undefined;
+    store.createNodeRun({ run_id: r.id, node: 'test' });
+    await until(() => stdout.includes(`run ${r.id} document node.updated`));
+    sigint();
+    assert.equal(await w, 0, stderr);
+  } finally { px.close(); }
 });
 
 test('watch <id> ignores unrelated items and follows a child created after start', async () => {

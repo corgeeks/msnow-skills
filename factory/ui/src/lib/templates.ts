@@ -1,5 +1,8 @@
 import type { Gate, NodeRun, Template } from '../../../src/shared/types.ts';
+import { hasNodeLabels, nodeLabel } from '../../../src/shared/node-labels.ts';
 import type { FlowNode } from '@/components/flow/flow-graph';
+
+export { hasNodeLabels };
 
 export interface TemplateGraph {
   nodes: { id: string; label: string }[];
@@ -7,6 +10,7 @@ export interface TemplateGraph {
 }
 
 const ids = (...n: string[]) => n.map((id) => ({ id, label: id }));
+const withLabels = (t: Template, g: TemplateGraph): TemplateGraph => ({ nodes: g.nodes.map((n) => ({ ...n, label: nodeLabel(t, n.id) })), edges: g.edges });
 
 // D-162: `review` is one second opinion that the builder answers once; it does not loop.
 const CHANGE: TemplateGraph = {
@@ -19,14 +23,18 @@ const CHANGE: TemplateGraph = {
 };
 
 // D-179: a research round ends at its research gate; Accept commits the folder (`accept`) with no PR, Revise starts the next round.
-const RESEARCH: TemplateGraph = {
+// D-178: build and test carry the research labels (`shared/node-labels.ts`); the node names stay the stored ones.
+const RESEARCH: TemplateGraph = withLabels('research', {
   nodes: ids('build', 'test', 'review', 'research_gate', 'accept', 'retro'),
   edges: [
     { from: 'build', to: 'test' }, { from: 'test', to: 'review' }, { from: 'review', to: 'research_gate' },
     { from: 'research_gate', to: 'accept' }, { from: 'accept', to: 'retro' },
     { from: 'test', to: 'build', back: true }, { from: 'review', to: 'build', back: true }, { from: 'research_gate', to: 'build', back: true },
   ],
-};
+});
+
+// A research run that opened a PR before D-179: the change loop, with the research labels.
+const RESEARCH_PR: TemplateGraph = withLabels('research', CHANGE);
 
 const OPTIONS_FIRST: TemplateGraph = {
   nodes: [...ids('options', 'decision_gate'), ...CHANGE.nodes],
@@ -56,9 +64,13 @@ export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
   },
 };
 
-/** `run.template` is a plain string from the API; an unknown one has no graph. A research run that opened a PR before D-179 (a `pr` row) keeps the change graph. */
+/** `run.template` is a plain string from the API; an unknown one has no graph. A research run that opened a PR before D-179 (a `pr` row) keeps the change graph, relabelled. */
 export const templateGraph = (t: string, nodeRuns: { node: string }[] = []): TemplateGraph | undefined =>
-  t === 'research' && nodeRuns.some((n) => n.node === 'pr') ? CHANGE : Object.hasOwn(TEMPLATE_GRAPHS, t) ? TEMPLATE_GRAPHS[t as keyof typeof TEMPLATE_GRAPHS] : undefined;
+  t === 'research' && nodeRuns.some((n) => n.node === 'pr') ? RESEARCH_PR : Object.hasOwn(TEMPLATE_GRAPHS, t) ? TEMPLATE_GRAPHS[t as keyof typeof TEMPLATE_GRAPHS] : undefined;
+
+/** A run's node as the pages show it: the label its template's graph gives it; a missing or unknown template, or node, shows the stored name. */
+export const nodeLabelOf = (template: string | undefined, node: string): string =>
+  (template === undefined ? undefined : templateGraph(template)?.nodes.find((n) => n.id === node)?.label) ?? node;
 
 /** Nodes with an open gate on them: the graph shows them as awaiting, and the trace marks their latest row. */
 export const awaitingNodes = (gates: Gate[]): Set<string> =>
