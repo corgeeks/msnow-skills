@@ -28,11 +28,15 @@ export interface WorkItem {
   template: Template; status: ItemStatus; source_ref: string | null; created_at: string; updated_at: string; closed_at: string | null;
   /** Label `KEY-n` = `${project_key}-${project_seq}`; both null without a project. The id stays the identity. */
   project_key: string | null; project_seq: number | null;
+  /** The branch of `origin` this item and its descendants are built from and merged into; null = the nearest ancestor's, else `config.git.baseBranch`. */
+  base_branch: string | null;
 }
 export interface Run {
   id: number; item_id: number; template: string; attempt: number; status: RunStatus;
   branch: string | null; worktree: string | null; pr_number: number | null; pr_url: string | null; head_sha: string | null;
   cost_usd: number; started_at: string | null; ended_at: string | null;
+  /** The base branch the run was cut from, fixed at dispatch; null = `config.git.baseBranch`. */
+  base_branch: string | null;
 }
 export interface NodeRun {
   id: number; run_id: number; node: string; iteration: number; status: NodeStatus;
@@ -72,12 +76,14 @@ export interface BatchItem {          // POST /api/items/batch input (import + C
   type?: string; title: string; body?: string; spec_path?: string | null; tier?: Tier | null;
   test_cmd?: string | null; priority?: number; template?: Template; status?: ItemStatus; source_ref?: string | null;
   project_key?: string | null;   // absent/null: inherit the parent's project
+  base_branch?: string | null;   // absent/null: the nearest ancestor's, else the repository's
 }
 export interface BatchResult { ids: Record<string, number>; created: string[]; skipped: string[] }
 export interface ItemSummary extends WorkItem { open_deps: number }   // GET /api/items
 /** `outputs`: a folder of committed artifacts on main (D-120) with its files and README.md text (capped at 256 KiB), or null when the item has none. */
 export interface ItemOutputs { dir: string; files: string[]; readme: string | null }
-export interface ItemDetail { item: WorkItem; deps: WorkItem[]; dependents: WorkItem[]; children: WorkItem[]; runs: Run[]; outputs: ItemOutputs | null }
+/** `base`: the branch of `origin` a run of this item would be cut from and merged into, and whether it is the item's `own`, `inherited` from an ancestor, or the `repository` default. */
+export interface ItemDetail { item: WorkItem; deps: WorkItem[]; dependents: WorkItem[]; children: WorkItem[]; runs: Run[]; outputs: ItemOutputs | null; base?: { branch: string; from: 'own' | 'inherited' | 'repository' } }
 export interface RunDetail { run: Run; node_runs: NodeRun[]; gates: GateView[] }
 export type ActiveRun = RunDetail & { item: WorkItem }   // GET /api/runs/active: runs in pending|running|paused, by id
 export interface Retro {
@@ -101,7 +107,8 @@ export interface Config {
   };
   caps: { sessionMinutes: number; sessionCostUsd: number; itemCostUsd: Record<Tier, number> };
   loop: { maxBuildAttempts: number; maxParallel: number };
-  git: { stateCommitPrefix: string; stateCommitDebounceSec: number; commitState: boolean };
+  /** `baseBranch`: the branch of `origin` that runs are cut from, PRs are opened against and merged into, and (with `commitState`) state commits are pushed to. */
+  git: { stateCommitPrefix: string; stateCommitDebounceSec: number; commitState: boolean; baseBranch: string };
   defaultTestCmd: string;
   /** Repo-relative path of the architecture doc the prompts point agents at; null omits those references. */
   architectureDoc: string | null;

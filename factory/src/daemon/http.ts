@@ -5,6 +5,7 @@ import { itemOutputs, symlinked } from './artifacts.ts';
 import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
 import { git } from './git.ts';
+import { isBranchName } from '../shared/config.ts';
 import { buildBudget, testedSha } from './template-change.ts';
 import { costGateSpend, itemCap, stepInput } from './run-kit.ts';
 import { RouteError, challengeOf, checkProjects, learnOf, resolveRoutes } from './template-learn.ts';
@@ -54,6 +55,7 @@ function itemFields(b: Body): void {
   opt(b, 'status', isIn(ITEM_STATUSES), ITEM_STATUSES.join('|'));
   opt(b, 'source_ref', isStr, 'a string', true);
   opt(b, 'project_key', isStr, 'a string', true);
+  opt(b, 'base_branch', isBranchName, 'a branch name', true);
 }
 function intParam(q: URLSearchParams, k: string): number | undefined {
   const v = q.get(k);
@@ -196,7 +198,12 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         return store.listItems({ status: status as never, parent_id: intParam(q, 'parent'), type: q.get('type') || undefined });
       },
     },
-    { method: 'GET', pattern: /^\/api\/items\/(\d+)$/, handler: ({ m }) => ({ ...store.getItemDetail(Number(m[1])), outputs: itemOutputs(mainDir, Number(m[1])) }) },
+    { method: 'GET', pattern: /^\/api\/items\/(\d+)$/, handler: ({ m }) => {
+        const d = store.getItemDetail(Number(m[1]));
+        const set = store.baseBranchOf(d.item.id);
+        const base = { branch: set ?? config.git.baseBranch, from: d.item.base_branch ? 'own' : set ? 'inherited' : 'repository' };
+        return { ...d, outputs: itemOutputs(mainDir, d.item.id), base };
+      } },
     { method: 'GET', pattern: /^\/api\/items\/(\d+)\/brief$/, handler: ({ m }) => renderBrief(store, Number(m[1])) },
     {
       method: 'POST', pattern: /^\/api\/items$/, handler: async ({ body }) => {
@@ -233,7 +240,8 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         opt(rest, 'priority', isInt, 'an integer');
         opt(rest, 'template', isIn(TEMPLATES), TEMPLATES.join('|'));
         opt(rest, 'project_key', isStr, 'a string', true);
-        const unknown = Object.keys(rest).filter((k) => !['title', 'body', 'tier', 'test_cmd', 'priority', 'template', 'project_key'].includes(k));
+        opt(rest, 'base_branch', isBranchName, 'a branch name', true);
+        const unknown = Object.keys(rest).filter((k) => !['title', 'body', 'tier', 'test_cmd', 'priority', 'template', 'project_key', 'base_branch'].includes(k));
         if (unknown.length) bad(`unknown fields: ${unknown.join(', ')}`);
         if (status !== undefined) {
           if (!isIn(ITEM_STATUSES)(status)) bad(`unknown status ${String(status)}`);

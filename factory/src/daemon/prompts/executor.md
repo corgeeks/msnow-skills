@@ -31,7 +31,7 @@ Specification: `{{spec_path}}`
 
 ## Main has moved
 
-The human approved this branch, but it could not be merged: `origin/main` has moved on to `{{main_moved}}` and the pull request now conflicts with it. That `origin/main` is already fetched here. Bring it into this branch so the pull request merges cleanly, keeping both what this item set out to do and what main gained since. The human decides on the merge again afterwards.
+The human approved this branch, but it could not be merged: `{{base_ref}}` has moved on to `{{main_moved}}` and the pull request now conflicts with it. That `{{base_ref}}` is already fetched here. Bring it into this branch so the pull request merges cleanly, keeping both what this item set out to do and what main gained since. The human decides on the merge again afterwards.
 {{/main_moved}}
 {{#opinion}}
 

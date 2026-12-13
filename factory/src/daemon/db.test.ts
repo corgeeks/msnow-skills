@@ -135,7 +135,7 @@ test('v8 migration allows decision changes, rewrites plan rejects, and keeps gat
     INSERT INTO gate_artifacts (id, gate_id, name, mime, size, sha256) VALUES (9, 3, 'changes.diff', 'text/x-diff', 1, 'abc')`);
   old.close();
   const db = openDb(path);
-  assert.equal(schemaVersion(db), 8);
+  assert.equal(schemaVersion(db), MIGRATIONS.length);
   assert.deepEqual(db.prepare('SELECT id, decision FROM gates ORDER BY id').all().map((r) => ({ ...r })),
     [{ id: 1, decision: 'changes' }, { id: 2, decision: 'approve' }, { id: 3, decision: 'reject' }, { id: 4, decision: 'reject' }, { id: 5, decision: null }]);
   db.prepare(`UPDATE gates SET decision = 'changes' WHERE id = 5`).run();

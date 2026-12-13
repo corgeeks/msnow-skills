@@ -4,7 +4,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
-import { loadConfig } from '../shared/config.ts';
+import { isBranchName, loadConfig } from '../shared/config.ts';
 import { mainWorktreeRoot, resolvePaths } from '../daemon/paths.ts';
 import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type Gate, type GateView, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type RunDetail, type WorkItem } from '../shared/types.ts';
 import { takenAction } from '../shared/gate-actions.ts';
@@ -19,14 +19,19 @@ const USAGE = `usage: factory <command> [--port n]
 commands:
   daemon [--port n]                       run the daemon in the foreground
   upgrade [--version X.Y.Z]               install the newest published release (or that one); then restart each daemon
-  init --check [--json] [--port n]        check this repository's prerequisites (writes nothing; exit 1 if any is missing)
-  init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) --state personal|shared [--port n] [--dry-run] [--force]
-                                          write .factory/config.json, .factory/.gitignore and, for a non-default port, .factory/config.local.json
+  init --check [--json] [--port n] [--base-branch B]
+                                          check this repository's prerequisites (writes nothing; exit 1 if any is missing)
+  init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) --state personal|shared [--base-branch B] [--port n] [--dry-run] [--force]
+                                          write .factory/config.json, .factory/.gitignore and, for a non-default port, .factory/config.local.json;
+                                          personal: git ignores all of .factory/ and nothing is committed; shared: commit the two files to the base branch
+                                          --base-branch: the branch of origin that items are built from and merged into (default main)
   status [--json]                         counts, active items, open gates, waiting items
   show <id> [--json]                      item detail with runs and gates
   brief <id>                              markdown brief: item, children, runs, gates, latest plan proposal, last retro
   add --title T [--type task] [--parent id] [--project KEY] [--body B] [--spec path]
       [--tier heavy|standard|light] [--template change|plan|learn|research|decision|design] [--test-cmd c] [--depends-on 1,2] [--ready]
+      [--base-branch B]                   build the item and its descendants from origin/B and merge them into B, not the repository's base branch
+  base <id> --branch B | --none           set or clear an existing item's base branch (its descendants follow; you create the branch and merge it yourself)
   project add KEY --name N [--description D]
                                           create a project (KEY: A-Z then 1-9 of A-Z0-9)
   projects                                projects with item counts by status
@@ -50,6 +55,11 @@ If \`factory\` is not on PATH: bash <software-factory skill>/scripts/install-fac
 class UsageError extends Error {}
 
 const out = (s: string) => void process.stdout.write(s + '\n');
+const branchArg = (b: unknown, flag: string): string | undefined => {
+  if (b === undefined) return undefined;
+  if (!isBranchName(b)) throw new UsageError(`${flag} must be a branch name such as feat/big-thing`);
+  return b;
+};
 const err = (s: string) => void process.stderr.write(s + '\n');
 
 type Opts = NonNullable<ParseArgsConfig['options']>;
@@ -57,7 +67,7 @@ const COMMANDS: Record<string, Opts> = {
   daemon: {},
   init: {
     check: { type: 'boolean' }, json: { type: 'boolean' }, 'test-cmd': { type: 'string' }, 'architecture-doc': { type: 'string' },
-    'no-architecture-doc': { type: 'boolean' }, state: { type: 'string' }, 'dry-run': { type: 'boolean' }, force: { type: 'boolean' },
+    'no-architecture-doc': { type: 'boolean' }, state: { type: 'string' }, 'base-branch': { type: 'string' }, 'dry-run': { type: 'boolean' }, force: { type: 'boolean' },
   },
   status: { json: { type: 'boolean' } },
   show: { json: { type: 'boolean' } },
@@ -65,11 +75,12 @@ const COMMANDS: Record<string, Opts> = {
   add: {
     title: { type: 'string' }, type: { type: 'string' }, parent: { type: 'string' }, body: { type: 'string' },
     spec: { type: 'string' }, tier: { type: 'string' }, template: { type: 'string' }, 'test-cmd': { type: 'string' },
-    'depends-on': { type: 'string' }, ready: { type: 'boolean' }, project: { type: 'string' },
+    'depends-on': { type: 'string' }, ready: { type: 'boolean' }, project: { type: 'string' }, 'base-branch': { type: 'string' },
   },
   project: { name: { type: 'string' }, description: { type: 'string' } },
   projects: {},
   move: { project: { type: 'string' }, none: { type: 'boolean' } },
+  base: { branch: { type: 'string' }, none: { type: 'boolean' } },
   undep: {},
   import: { 'dry-run': { type: 'boolean' } },
   upgrade: { version: { type: 'string' } },
@@ -125,6 +136,7 @@ export async function main(argv: string[]): Promise<number> {
         out(`${ref(it)} ${it.type} ${it.title} [${it.status}]`);
         out(`  parent: ${it.parent_id ?? '-'}  tier: ${it.tier ?? '-'}  template: ${it.template}  priority: ${it.priority}  source: ${it.source_ref ?? '-'}`);
         out(`  closed: ${it.closed_at ?? '-'}`);
+        if (d.base && d.base.from !== 'repository') out(`  base branch: ${d.base.branch} (${d.base.from === 'own' ? 'set on this item' : 'from an ancestor'}); built from and merged into it, not the repository's base`);
         out(`  spent: $${runs.flatMap((r) => r.node_runs).reduce((sum, n) => sum + n.cost_usd, 0).toFixed(2)}`);
         if (it.spec_path) out(`  spec: ${it.spec_path}`);
         if (it.test_cmd) out(`  test: ${it.test_cmd}`);
@@ -157,7 +169,7 @@ export async function main(argv: string[]): Promise<number> {
         const item = await api.post('/api/items', {
           title: v.title, type: v.type, body: v.body, spec_path: v.spec, tier: v.tier, template: v.template, test_cmd: v['test-cmd'],
           parent_id: v.parent === undefined ? undefined : int(v.parent as string, '--parent'),
-          depends_on: deps, status: v.ready ? 'ready' : 'draft', project_key: v.project,
+          depends_on: deps, status: v.ready ? 'ready' : 'draft', project_key: v.project, base_branch: branchArg(v['base-branch'], '--base-branch'),
         });
         out(String(item.id));
         return 0;
@@ -193,6 +205,16 @@ export async function main(argv: string[]): Promise<number> {
         // a label is never reused: moving back later gives a new number, so say the old one is gone
         out(`#${id}: ${label(from)} -> ${moved ? label(moved) : `${to ?? 'no project'} (moved; the new label could not be read, see factory show ${id})`}${from.project_key ? ` (${label(from)} is retired, not reused)` : ''}`);
         if (d.children.length) out(`${d.children.length} children stay in their projects`);
+        return 0;
+      }
+      case 'base': {
+        if ((v.branch === undefined) === (v.none !== true)) throw new UsageError('base takes exactly one of --branch B or --none');
+        const id = int(one('id'), 'id');
+        const to = branchArg(v.branch, '--branch') ?? null;
+        await api.patch(`/api/items/${id}`, { base_branch: to });
+        out(to === null
+          ? `#${id}: no base branch of its own; it and its descendants use an ancestor's, else the repository's`
+          : `#${id}: it and its descendants are built from origin/${to} and merged into ${to} (runs already started keep their base)`);
         return 0;
       }
       case 'undep': {
@@ -700,10 +722,12 @@ function rootChecked(root: string): Client {
 
 async function init(v: Record<string, string | boolean | undefined>, port: number | undefined, pos: string[]): Promise<number> {
   if (pos.length) throw new UsageError('init takes no positional arguments');
+  const base = v['base-branch'] as string | undefined;
+  if (base !== undefined && !isBranchName(base)) throw new UsageError('--base-branch must be a branch name such as main or feat/big-thing');
   const writes = ['test-cmd', 'architecture-doc', 'no-architecture-doc', 'state', 'dry-run', 'force'].filter((k) => v[k] !== undefined);
   if (v.check) {
     if (writes.length) throw new UsageError(`init --check takes no --${writes.join(', --')}`);
-    const report = await checkInit(process.cwd(), process.env, port);
+    const report = await checkInit(process.cwd(), process.env, port, base);
     out(v.json ? JSON.stringify(report) : formatReport(report));
     return failed(report) ? 1 : 0;
   }
@@ -718,7 +742,7 @@ async function init(v: Record<string, string | boolean | undefined>, port: numbe
   const written = (cs: FileChange[]) => { for (const c of cs) out(`${c.created ? 'created' : 'changed'} ${rel(c.path)}`); };
   let changes: FileChange[] = [];
   try {
-    changes = planInit(root, { testCmd: v['test-cmd'], architectureDoc: (v['architecture-doc'] as string | undefined) ?? null, state: v.state, port, force: v.force === true });
+    changes = planInit(root, { testCmd: v['test-cmd'], architectureDoc: (v['architecture-doc'] as string | undefined) ?? null, state: v.state, port, force: v.force === true, baseBranch: base });
     if (v['dry-run']) {
       for (const c of changes) out(`would ${c.created ? 'create' : 'change'} ${rel(c.path)}:\n${c.content}`);
     } else {

@@ -14,7 +14,11 @@ export interface Check { name: string; ok: boolean; detail: string; fix?: string
 export interface Facts {
   /** Entries already under `.factory/` (dirs end in `/`). */
   existing: string[];
-  /** Protection and rulesets on `main`, as `gh api` reports them, or why they were not read. */
+  /** The branch the factory builds from and merges into: `--base-branch`, else `git.baseBranch` of an existing config, else `main`. */
+  baseBranch: string;
+  /** The branch checked out now, '' when HEAD is detached. A suggestion for the base branch when it is not `main`. */
+  currentBranch: string;
+  /** Protection and rulesets on the base branch, as `gh api` reports them, or why they were not read. */
   mainProtection: string;
   port: { port: number; source: 'flag' | 'config' | 'default'; free: boolean; health: { root: string | null } | null; error?: string };
   firstFreePort: number;
@@ -100,23 +104,25 @@ async function health(port: number): Promise<{ root: string | null } | null> {
   } catch { return null; }
 }
 
-function mainProtection(repo: string | null, ghReady: boolean, root: string, env: Env): string {
+function mainProtection(repo: string | null, ghReady: boolean, root: string, env: Env, base: string): string {
   if (!repo) return 'not checked: origin is not a GitHub repository';
   if (!ghReady) return 'not checked: gh is missing or not logged in';
-  const p = run('gh', ['api', `repos/${repo}/branches/main/protection`], root, env);
+  const p = run('gh', ['api', `repos/${repo}/branches/${base}/protection`], root, env);
   // 404 also means "no access" to a token that can read the repo but not its settings: only GitHub's own wording proves the branch is unprotected.
   const prot = p.ok ? 'branch protection on' : /Branch not protected/.test(p.err + p.out) ? 'no branch protection' : `branch protection unknown (${firstLine(p.err)})`;
-  const r = run('gh', ['api', `repos/${repo}/rules/branches/main`], root, env);
+  const r = run('gh', ['api', `repos/${repo}/rules/branches/${base}`], root, env);
   let rules: string;
   try { rules = r.ok ? `${(JSON.parse(r.out) as unknown[]).length} ruleset rules` : `rulesets unknown (${firstLine(r.err)})`; } catch { rules = 'rulesets unknown (unreadable reply)'; }
   return `${prot}; ${rules.replace(/^0 ruleset rules$/, 'no rulesets')}`;
 }
 
 /** `factory init --check`: reads only. Missing required checks mean the repo is not ready; nothing is worked around. */
-export async function checkInit(cwd: string, env: Env = process.env, portFlag?: number): Promise<InitReport> {
+export async function checkInit(cwd: string, env: Env = process.env, portFlag?: number, baseFlag?: string): Promise<InitReport> {
   const checks: Check[] = [nodeCheck()];
   let root: string | null = null;
   try { root = mainWorktreeRoot(cwd, env); } catch { /* not a repo */ }
+  let base = baseFlag ?? DEFAULT_CONFIG.git.baseBranch;
+  if (root && baseFlag === undefined) { try { const p = resolvePaths(root); base = loadConfig(p.configFile, p.localConfig).git.baseBranch; } catch { /* a broken config is reported with the port */ } }
   checks.push(root
     ? { name: 'git repo', ok: true, detail: root }
     : { name: 'git repo', ok: false, detail: `${cwd} is not inside a git repository`, fix: 'cd into the target repository (or git init, then add a GitHub origin)' });
@@ -133,10 +139,10 @@ export async function checkInit(cwd: string, env: Env = process.env, portFlag?: 
         : url.out.startsWith('ssh://')
           ? { name: 'origin', ok: false, detail: `${url.out}: an ssh:// origin is not rewritten to HTTPS (D-45), so unattended fetch/push would need the SSH agent`, fix: https }
           : { name: 'origin', ok: false, detail: `${url.out} is not GitHub (the forge uses gh, D-11)`, fix: https });
-    const main = run('git', ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main'], root, env);
+    const main = run('git', ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${base}`], root, env);
     checks.push(main.ok
-      ? { name: 'origin/main', ok: true, detail: main.out.slice(0, 7) }
-      : { name: 'origin/main', ok: false, detail: 'no origin/main ref', fix: 'git fetch origin main (or, for a new repository, git push -u origin main)' });
+      ? { name: `origin/${base}`, ok: true, detail: main.out.slice(0, 7) }
+      : { name: `origin/${base}`, ok: false, detail: `no origin/${base} ref`, fix: `git fetch origin ${base} (or, for a branch that is not on GitHub yet, git push -u origin ${base})` });
   }
   checks.push(tool('omp', 'every build, review and plan session runs omp', 'install omp and put it on PATH', env));
   const gh = tool('gh', 'the forge opens and merges PRs with gh', 'install the GitHub CLI (https://cli.github.com)', env);
@@ -169,7 +175,9 @@ export async function checkInit(cwd: string, env: Env = process.env, portFlag?: 
     checks,
     facts: {
       existing,
-      mainProtection: mainProtection(repo, gh.ok, root, env),
+      baseBranch: base,
+      currentBranch: run('git', ['branch', '--show-current'], root, env).out.trim(),
+      mainProtection: mainProtection(repo, gh.ok, root, env, base),
       port,
       firstFreePort,
       testCommands: testCommands(root),
@@ -188,7 +196,8 @@ export function formatReport(r: InitReport): string {
     const who = pt.health ? `a factory daemon answers /api/health${pt.health.root ? ` for ${pt.health.root}${pt.health.root === r.root ? ' (this repo)' : ' (another repo)'}` : ' (without a root: it predates D-173)'}` : pt.free ? 'free' : 'in use, and not by a factory daemon';
     lines.push('', 'decide:',
       `  .factory/: ${f.existing.length ? `${f.existing.join(', ')} already exist` : 'nothing yet'}`,
-      `  main on GitHub: ${f.mainProtection}`,
+      `  base branch: ${f.baseBranch}${f.currentBranch && f.currentBranch !== f.baseBranch ? ` (checked out now: ${f.currentBranch}; pass --base-branch ${f.currentBranch} to build from and merge into it)` : ''}`,
+      `  ${f.baseBranch} on GitHub: ${f.mainProtection}`,
       `  port ${pt.port} (${pt.source}): ${who}${pt.error ? `; config error: ${pt.error}` : ''}`,
       `  first free port from ${DEFAULT_CONFIG.port}: ${f.firstFreePort}`,
       `  test commands found: ${f.testCommands.join(' | ') || 'none'}`,
@@ -199,7 +208,7 @@ export function formatReport(r: InitReport): string {
 
 export const IGNORES = ['main/', 'live/', 'worktrees/', 'sessions/', 'artifacts/', '*.local.*'];
 
-export interface InitOptions { testCmd: string; architectureDoc: string | null; state: 'personal' | 'shared'; port?: number; force: boolean }
+export interface InitOptions { testCmd: string; architectureDoc: string | null; state: 'personal' | 'shared'; port?: number; force: boolean; baseBranch?: string }
 export interface FileChange { path: string; content: string; created: boolean }
 export class InitRefused extends Error {}
 
@@ -221,12 +230,15 @@ export function planInit(root: string, o: InitOptions): FileChange[] {
 
   const config = readOrNull(p.configFile);
   if (config !== null && !o.force) throw new InitRefused(`${p.configFile} already exists; pass --force to overwrite it`);
-  put(p.configFile, json({ defaultTestCmd: o.testCmd, architectureDoc: o.architectureDoc, git: { commitState: o.state === 'shared' } }), config);
+  put(p.configFile, json({ defaultTestCmd: o.testCmd, architectureDoc: o.architectureDoc, git: { commitState: o.state === 'shared', ...(o.baseBranch !== undefined && o.baseBranch !== DEFAULT_CONFIG.git.baseBranch && { baseBranch: o.baseBranch }) } }), config);
 
-  // An existing .gitignore keeps its other lines; shared mode commits factory.db, so it must not be ignored there.
+  // Personal mode commits nothing: a new .gitignore is `*`, which ignores everything under .factory/, itself included, so setup
+  // leaves the working tree clean on any branch. Shared mode commits config.json, .gitignore and factory.db, so it lists what to ignore.
+  // An existing .gitignore keeps its other lines (it may be committed); one that already ignores everything is left alone.
   const ignore = readOrNull(ignorePath);
-  const want = [...IGNORES, ...(o.state === 'personal' ? ['factory.db'] : [])];
-  const kept = (ignore ?? '').split('\n').filter((l, i, a) => !(o.state === 'shared' && l.trim() === 'factory.db') && !(i === a.length - 1 && l === ''));
+  const all = o.state === 'personal' && (ignore === null || ignore.split('\n').some((l) => l.trim() === '*'));
+  const want = all ? ['*'] : [...IGNORES, ...(o.state === 'personal' ? ['factory.db'] : [])];
+  const kept = (ignore ?? '').split('\n').filter((l, i, a) => !(o.state === 'shared' && ['factory.db', '*'].includes(l.trim())) && !(i === a.length - 1 && l === ''));
   put(ignorePath, [...kept, ...want.filter((l) => !kept.some((k) => k.trim() === l))].join('\n') + '\n', ignore);
 
   const local = readOrNull(p.localConfig);

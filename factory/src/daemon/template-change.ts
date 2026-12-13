@@ -48,7 +48,7 @@ type Out = { main_sha?: string; pre_sha?: string; rules?: string; head_sha?: str
 const MERGE = GATE_ACTIONS.merge.forward!.label;
 /** Waits between attempts of a merge that failed for a reason other than a conflict (a forge error); tests shorten it. */
 export const MERGE_RETRY = { delaysMs: [5_000, 20_000] };
-/** A merge row that ended because `origin/main` moved and the PR conflicts with it: the SHA of that main. */
+/** A merge row that ended because the base branch (`origin/main` by default) moved and the PR conflicts with it: the SHA of that main. */
 const movedMain = (merge: NodeRun | undefined): string | undefined => (merge?.status === 'failed' ? parse(merge.output).main_sha : undefined);
 const parse = (s: string | null | undefined): Out => { try { return JSON.parse(s ?? '') ?? {}; } catch { return {}; } };
 const findingsOf = (s: string | null | undefined): Finding[] => (parse(s).findings ?? []).map(asFinding);
@@ -260,9 +260,9 @@ const MAX_LISTED = 50;
  * at least one regular file in `dir/` (a symlink, a nested repository or a deletion is not a delivered file) and no change outside it.
  * Paths come from NUL-separated output, never trimmed.
  */
-function collectCheck(w: string, tree: string, dir: string): { reasons: string[]; files: string[] } {
+function collectCheck(w: string, tree: string, dir: string, baseRef: string): { reasons: string[]; files: string[] } {
   const raw = { raw: true, maxBuffer: 64 << 20 };
-  const base = git(w, ['merge-base', 'origin/main', 'HEAD']);
+  const base = git(w, ['merge-base', baseRef, 'HEAD']);
   const outside = git(w, ['diff-tree', '-r', '-z', '--no-renames', '--name-only', base, tree], raw).split('\0').filter((f) => f && !f.startsWith(`${dir}/`));
   const entries = git(w, ['ls-tree', '-r', '-z', tree, '--', `${dir}/`], raw).split('\0').filter(Boolean)
     .map((e) => /^(\d+) \w+ [0-9a-f]+\t([\s\S]*)$/.exec(e)!);
@@ -288,6 +288,9 @@ export const runExternal = (ctx: ChangeContext) => runLoop(ctx, undefined, nextE
 
 async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined, next: (i: StepInput) => Step, external = false): Promise<void> {
   const { store, config, paths, forge, worktrees: wt, runId } = ctx;
+  // What the run's branch is compared with and merged into: the base it was cut from (an item's own, D-174b), else the repository's.
+  const baseBranch = store.getRun(runId).base_branch ?? config.git.baseBranch;
+  const baseRef = `origin/${baseBranch}`;
   const k = runKit(ctx);
   const { halt, run, item, setItem, setRun, resume, close, begin, end, atomic, session } = k;
   const reviewFindings = (rows: NodeRun[]) => rows.filter((n) => n.node === 'review').flatMap((n) => findingsOf(n.output).map((f) => `[${f.severity}] ${f.text}`));
@@ -304,7 +307,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
   const touchesPackage = (cwd: string): boolean => {
     if (pkgDir === null) return false;
     try {
-      git(cwd, ['diff', '--quiet', 'origin/main...HEAD', ...(pkgDir === '' ? [] : ['--', `:(literal)${pkgDir}`])]);
+      git(cwd, ['diff', '--quiet', `${baseRef}...HEAD`, ...(pkgDir === '' ? [] : ['--', `:(literal)${pkgDir}`])]);
       return false;
     } catch (e) {
       if (e instanceof GitError && e.status === 1) return true;
@@ -326,7 +329,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
     return m ? git(w, ['cat-file', 'blob', m[1]], raw) : undefined;
   };
   const reasonsAt = (check: ArtifactProfile['checkArtifact'], i: WorkItem, w: string, head: string): string[] => {
-    const changed = git(w, ['diff', '--name-only', '--no-renames', '-z', `origin/main...${head}`], raw).split('\0').filter(Boolean);
+    const changed = git(w, ['diff', '--name-only', '--no-renames', '-z', `${baseRef}...${head}`], raw).split('\0').filter(Boolean);
     return check(changed, readAt(w, head), art(i).artifact_dir);
   };
   // The test node of an artifact template: the check, then the item's own test_cmd if set; same result shape as runTest.
@@ -338,7 +341,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
   const common = (i: WorkItem, cwd: string) => ({
     item_id: i.id, title: i.title, body: i.body,
     spec: i.spec_path ? readFileSync(join(cwd, i.spec_path), 'utf8') : '',
-    spec_path: i.spec_path ?? '', test_cmd: testCmd(i), architecture_doc: config.architectureDoc,
+    spec_path: i.spec_path ?? '', test_cmd: testCmd(i), architecture_doc: config.architectureDoc, base_ref: baseRef,
   });
   async function exec(s: Step, r: Run, rows: NodeRun[], gates: Gate[]): Promise<void> {
     const w = r.worktree!;
@@ -441,10 +444,10 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         });
         const o = await session(i, 'build', prompt, model, w, { resume: continued });
         wt.commitAll(w, `factory: #${i.id} ${i.title}`);
-        const ok = o.status === 'completed' && wt.commitsAhead(w, 'origin/main') > 0;
+        const ok = o.status === 'completed' && wt.commitsAhead(w, baseRef) > 0;
         // On success the head is recorded so an interrupted review can recover its pre-review SHA.
         const output = ok ? JSON.stringify({ head_sha: wt.headSha(w), session_cost_usd: o.sessionCostUsd, ...(continued && { resumed: true }), ...(opinion.length && { reply: o.finalText.trim().slice(0, 8000) }) })
-          : o.status === 'completed' ? 'no commits ahead of origin/main'
+          : o.status === 'completed' ? `no commits ahead of ${baseRef}`
           : o.status === 'error' || o.status === 'crashed' ? `${o.status}: ${o.error}` : o.status;
         end(ok ? 'completed' : 'failed', { output });
         return;
@@ -471,7 +474,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         store.updateNodeRun(k.cur!.id, { output: JSON.stringify({ pre_sha: pre }) });
         let reverted = s.row ? k.contain(w, pre) : false;
         const prompt = buildReviewerPrompt({
-          ...common(i, w), diff: git(w, ['diff', 'origin/main...HEAD'], { maxBuffer: 256 << 20 }) /* node's 1 MiB default fails a large diff */,
+          ...common(i, w), diff: git(w, ['diff', `${baseRef}...HEAD`], { maxBuffer: 256 << 20 }) /* node's 1 MiB default fails a large diff */,
           test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId),
           sibling_outputs: siblingOutputs(store, w, i), focus: profile ? render(profile.reviewFocus, art(i)) : '',
         });
@@ -508,7 +511,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         let n = r.pr_number;
         if (n === null) {
           const body = [i.body, ...(i.spec_path ? [`Spec: ${i.spec_path}`] : []), ...(collect ? [] : [`## Tests\n\n\`${cmd}\`: exit 0\n\n\`\`\`\n${tail}\n\`\`\``]), md].join('\n\n');
-          const pr = await forge.openPr({ branch: r.branch!, title: prTitle(i.id, i.title), body });
+          const pr = await forge.openPr({ branch: r.branch!, title: prTitle(i.id, i.title), body, base: baseBranch });
           n = pr.number;
           // Written before the stop check: losing the number would open a duplicate PR on re-run.
           store.updateRun(runId, { pr_number: pr.number, pr_url: pr.url, head_sha: head });
@@ -523,7 +526,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
           halt();
           if (oid !== ov.sha) throw new Error(`PR #${n} head ${oid} is not the tested SHA ${ov.sha}`);
         }
-        await forge.commentPr(n, moved ? `## Updated onto main\n\nThe approved head no longer merged cleanly: \`origin/main\` had moved to ${moved}. This round brings it in.\n\n${md}`
+        await forge.commentPr(n, moved ? `## Updated onto ${baseBranch}\n\nThe approved head no longer merged cleanly: \`${baseRef}\` had moved to ${moved}. This round brings it in.\n\n${md}`
           : asked ? `## Changes requested by the human\n\n${asked.note}\n\n${md}` : md);
         halt();
         end('completed', { output: run().pr_url });
@@ -535,7 +538,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         // The reviewable diff is itself an artifact: written to the staging dir as `changes.diff` (replacing anything the agent left there), and also handed to ingest from memory, which stores it first so it always fits the gate caps and survives an unwritable or unlistable staging dir.
         // The marker counts toward the 2 MiB cap; the cut falls on a line boundary.
         // Against the PR head SHA the merge gate approves (r.head_sha, the SHA mergePr is pinned to), not the checkout's HEAD.
-        const { data, truncated } = await gitBytes(w, ['diff', '--no-color', '--no-ext-diff', `origin/main...${r.head_sha ?? 'HEAD'}`], MAX_DIFF);
+        const { data, truncated } = await gitBytes(w, ['diff', '--no-color', '--no-ext-diff', `${baseRef}...${r.head_sha ?? 'HEAD'}`], MAX_DIFF);
         halt();
         const diff = truncated ? cutDiff(data) : data;
         try { k.writeStaged('changes.diff', diff); } catch (e) { console.error(`factory: run ${runId}: staging changes.diff failed: ${errorMessage(e)}`); }
@@ -594,7 +597,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         const i = item();
         const prev = lastRow(rows, 'collect', s.iteration - 1);
         const moved = movedMain(lastRow(rows, 'merge', s.iteration - 1));
-        const why = s.iteration === 1 ? '' : moved ? `\n\nThe approved files no longer merge: origin/main moved to ${moved} and the pull request conflicts with it. Bring origin/main into the branch in that worktree and resolve the conflicts first.`
+        const why = s.iteration === 1 ? '' : moved ? `\n\nThe approved files no longer merge: ${baseRef} moved to ${moved} and the pull request conflicts with it. Bring origin/main into the branch in that worktree and resolve the conflicts first.`
           : prev?.status === 'failed' ? `\n\nThe previous attempt was refused: ${parse(prev.output).tail}`
           : `\n\nChanges requested at the merge gate: ${latest(gates)?.note ?? '(no note)'}`;
         k.cur = s.row ?? begin('human_gate', s.iteration);
@@ -616,7 +619,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         const dir = humanDir(gates, w, i);
         git(w, ['add', '-A']);
         const tree = git(w, ['write-tree']);
-        const { reasons, files } = collectCheck(w, tree, dir);
+        const { reasons, files } = collectCheck(w, tree, dir, baseRef);
         if (reasons.length) git(w, ['reset', '-q']); // unstage; the files stay for the human to correct
         else {
           wt.commitAll(w, `factory: #${i.id} ${i.title}`);
@@ -653,9 +656,9 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
               halt();
               if (now?.state === 'MERGED' && now.headRefOid === r.head_sha) break;
               if (now?.state === 'OPEN' && now.mergeable === 'CONFLICTING') {
-                await forge.syncMain(); // the worktree's `origin/main` is now the main the branch must take in
+                await forge.syncMain(); // the worktree's base ref is now the one the branch must take in
                 halt();
-                end('failed', { output: JSON.stringify({ error: errorMessage(e), main_sha: git(w, ['rev-parse', 'origin/main']) }) });
+                end('failed', { output: JSON.stringify({ error: errorMessage(e), main_sha: git(w, ['rev-parse', baseRef]) }) });
                 return;
               }
               if (attempt >= MERGE_RETRY.delaysMs.length) throw e;

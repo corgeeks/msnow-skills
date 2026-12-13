@@ -114,6 +114,12 @@ const quote = (note: string) => note.split('\n').map((l) => (l ? `> ${l}` : '>')
 /** Drives one `plan` run: planner session → plan gate → children on approve. Re-entrant: state lives in the store. */
 export async function runPlan(ctx: ChangeContext): Promise<void> {
   const { store, config, paths, worktrees: wt, runId } = ctx;
+  /** The plan gate's last paragraph: where the children merge, and how to change that before approving. */
+  const landing = (itemId: number, children: number): string => {
+    const set = store.baseBranchOf(itemId);
+    if (set && set !== config.git.baseBranch) return `**Where this lands:** the children are built from \`origin/${set}\` and merged into \`${set}\`. Merging \`${set}\` into \`${config.git.baseBranch}\` is yours to do when the feature is ready. \`factory base ${itemId} --none\` before you approve sends them to \`${config.git.baseBranch}\` instead.`;
+    return `**Where this lands:** each child merges into \`${config.git.baseBranch}\` on its own${children > 1 ? `, so \`${config.git.baseBranch}\` holds a part-built feature until the last of the ${children} is in` : ''}. To keep them together on a feature branch, create and push the branch, then run \`factory base ${itemId} --branch <name>\` before you approve; you merge that branch yourself when the feature is ready.`;
+  };
   const k = runKit(ctx);
   // Runs AFTER the terminal transaction, best-effort: the human's decision is already recorded, so a failing
   // removal is logged and the worktree/branch leak (cosmetic) rather than failing the run and losing the decision.
@@ -158,6 +164,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
         k.end('completed', { output: JSON.stringify(reverted ? { ...plan, reverted } : plan) });
         return;
       }
+      // Where the children will land, for the human to decide (D-174b): a suggestion and the command, never a step the factory takes.
       case 'open_plan_gate': {
         const i = k.item();
         const plan = planOf(rows);
@@ -167,7 +174,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
           store.openGate({
             run_id: runId, node: 'plan_gate', kind: 'plan',
             question: `Plan for #${i.id} ${i.title}: ${plan.children.length} children.`,
-            ...k.attach(planMarkdown(plan) + (plan.reverted ? '\n\nNote: the planner modified the worktree; its changes were reverted.' : ''), { markdown: true }),
+            ...k.attach(planMarkdown(plan) + (plan.reverted ? '\n\nNote: the planner modified the worktree; its changes were reverted.' : '') + `\n\n${landing(i.id, plan.children.length)}`, { markdown: true }),
           });
           k.setRun('running', 'paused');
         });

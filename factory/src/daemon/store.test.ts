@@ -292,3 +292,21 @@ test('batch: refs like __proto__ and toString are ordinary refs', () => {
   assert.throws(() => store.createItemsBatch([{ ref: 'x', title: 'x', parent_ref: 'constructor' }]), NotFoundError);
   assert.throws(() => store.createItemsBatch([{ ref: '__proto__', title: 'a' }, { ref: '__proto__', title: 'b' }]), ConflictError);
 });
+
+test('baseBranchOf: the nearest ancestor that has one wins; an item of its own overrides; null when none', () => {
+  const { store } = setup();
+  const root = store.createItem({ title: 'root' });
+  const feature = store.createItem({ title: 'feature', parent_id: root.id, base_branch: 'feat/big' });
+  const child = store.createItem({ title: 'child', parent_id: feature.id });
+  const grandchild = store.createItem({ title: 'grandchild', parent_id: child.id });
+  const own = store.createItem({ title: 'own', parent_id: feature.id, base_branch: 'feat/other' });
+  assert.equal(store.baseBranchOf(root.id), null);
+  assert.equal(store.baseBranchOf(feature.id), 'feat/big');
+  assert.equal(store.baseBranchOf(grandchild.id), 'feat/big');
+  assert.equal(store.baseBranchOf(own.id), 'feat/other');
+  assert.equal(store.updateItem(feature.id, { base_branch: null }).base_branch, null);
+  assert.equal(store.baseBranchOf(grandchild.id), null);
+  assert.equal(store.baseBranchOf(own.id), 'feat/other');
+  store.updateItem(root.id, { base_branch: 'feat/root' });
+  assert.equal(store.baseBranchOf(grandchild.id), 'feat/root'); // set later on an ancestor: existing descendants follow
+});

@@ -52,6 +52,49 @@ test('e2e', { concurrency: 1 }, async (t) => {
     assert.equal(f.gh().prs['1'].state, 'MERGED');
   });
 
+  await t.test('a base branch other than main: built from it, reviewed against it, merged into it; main untouched', async (t) => {
+    const f = await setupFactory(t, { baseBranch: 'feat/big' });
+    const main = f.git(['rev-parse', 'origin/main']);
+    const { item, gate, run } = await toMergeGate(f);
+    assert.equal(f.git(['merge-base', '--is-ancestor', 'origin/feat/big', run.head_sha!]), ''); // cut from the base branch, so the builder had big.txt
+    assert.match(f.prompts.find((p) => p.role === 'review')!.prompt, /## The diff \(`origin\/feat\/big\.\.\.HEAD`\)/);
+    assert.equal(f.gh().prs['1'].base, 'feat/big');
+    await f.decide(gate.id, 'approve');
+    await waitFor(() => f.store.getItem(item.id).status === 'done' && f.store.getRetro(run.id));
+    f.git(['fetch', '-q', 'origin']);
+    assert.match(f.git(['ls-tree', '-r', '--name-only', 'origin/feat/big']), /^big\.txt$[\s\S]*^factory\/feature-1\.txt$/m);
+    await waitFor(() => /^factory: state/m.test(f.git(['log', '--format=%s', 'origin/feat/big'])) || (f.git(['fetch', '-q', 'origin']), false)); // state commits follow the base
+    assert.equal(f.git(['rev-parse', 'origin/main']), main);
+  });
+
+  await t.test("an item under a parent's base branch is cut from it and merged into it; none of it reaches main", async (t) => {
+    const f = await setupFactory(t);
+    // The person's feature branch: one file main does not have.
+    const other = join(f.T, 'other');
+    f.git(['clone', '-q', f.origin, other]);
+    const g = (...a: string[]) => f.git(['-C', other, ...a]);
+    g('checkout', '-q', '-b', 'feat/piece');
+    writeFileSync(join(other, 'piece.txt'), 'only on the feature branch\n');
+    g('add', '-A'); g('-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'piece');
+    g('push', '-q', 'origin', 'feat/piece');
+
+    const parent = f.store.createItem({ title: 'big feature', base_branch: 'feat/piece' } as never);
+    assert.equal(f.store.baseBranchOf(parent.id), 'feat/piece');
+    const item = f.queueItem('add feature', { parent_id: parent.id });
+    assert.equal(f.store.baseBranchOf(item.id), 'feat/piece'); // inherited, not copied
+    assert.equal(f.store.getItem(item.id).base_branch, null);
+    const gate = await openGate(f);
+    const run = f.store.getRun((await runOf(f, item.id)).id);
+    assert.equal(run.base_branch, 'feat/piece');
+    assert.equal(f.gh().prs['1'].base, 'feat/piece');
+    assert.match(f.prompts.find((p) => p.role === 'review')!.prompt, /## The diff \(`origin\/feat\/piece\.\.\.HEAD`\)/);
+    await f.decide(gate.id, 'approve');
+    await waitFor(() => f.store.getItem(item.id).status === 'done' && f.store.getRetro(run.id));
+    f.git(['fetch', '-q', 'origin']);
+    assert.match(f.git(['ls-tree', '-r', '--name-only', 'origin/feat/piece']), /^factory\/feature-1\.txt$[\s\S]*^piece\.txt$/m);
+    assert.doesNotMatch(f.git(['ls-tree', '-r', '--name-only', 'origin/main']), /feature-1\.txt|piece\.txt/);
+  });
+
   await t.test('test failure then retry', async (t) => {
     const f = await setupFactory(t);
     writeFileSync(join(f.T, 'fail-once'), '');

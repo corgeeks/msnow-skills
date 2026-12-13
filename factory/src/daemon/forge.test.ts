@@ -8,12 +8,12 @@ import { makeRepos } from '../../test/fixtures/git-repos.ts';
 
 const fakeGh = join(import.meta.dirname, '../../test/fakes/fake-gh.ts');
 
-function setup() {
+function setup(baseBranch?: string) {
   const r = makeRepos();
   const statePath = join(r.dir, 'gh-state.json');
   process.env.FAKE_GH_REMOTE = r.origin;
   process.env.FAKE_GH_STATE = statePath;
-  const forge = createForge({ root: r.root, mainWorktree: r.mainWorktree, queue: createQueue(), ghCommand: [process.execPath, fakeGh] });
+  const forge = createForge({ root: r.root, mainWorktree: r.mainWorktree, queue: createQueue(), ghCommand: [process.execPath, fakeGh], baseBranch });
   const ghState = () => JSON.parse(readFileSync(statePath, 'utf8'));
   return { ...r, statePath, forge, ghState, [Symbol.dispose]: () => rmSync(r.dir, { recursive: true, force: true }) };
 }
@@ -123,4 +123,32 @@ test('syncMain waits for a job already holding the queue', async () => {
   } finally {
     rmSync(r.dir, { recursive: true, force: true });
   }
+});
+
+test('a base branch other than main: the main worktree tracks it, the PR targets it and the merge lands on it', async () => {
+  using s = setup('feat/big');
+  git(s.root, ['push', 'origin', 'main:refs/heads/feat/big']);
+  const other = join(s.dir, 'other');
+  git(s.dir, ['clone', '-b', 'feat/big', s.origin, other]);
+  writeFileSync(join(other, 'big.txt'), 'only on the feature branch\n');
+  git(other, ['add', '.']);
+  git(other, [...DAEMON_COMMIT_FLAGS, 'commit', '-m', 'big']);
+  git(other, ['push', 'origin', 'feat/big']);
+  const main = git(s.root, ['rev-parse', 'origin/main']);
+
+  await s.forge.ensureMainWorktree();
+  assert.equal(readFileSync(join(s.mainWorktree, 'big.txt'), 'utf8'), 'only on the feature branch\n');
+  const wt = join(s.dir, 'wt');
+  git(s.root, ['worktree', 'add', '-b', 'factory/1-1', wt, 'origin/feat/big']);
+  writeFileSync(join(wt, 'feature.txt'), 'hello\n');
+  git(wt, ['add', 'feature.txt']);
+  git(wt, [...DAEMON_COMMIT_FLAGS, 'commit', '-m', 'feature']);
+  await s.forge.pushBranch(wt, 'factory/1-1');
+  await s.forge.openPr({ branch: 'factory/1-1', title: 'feat: x', body: 'b' });
+  assert.equal(s.ghState().prs['1'].base, 'feat/big');
+  await s.forge.mergePr(1, git(wt, ['rev-parse', 'HEAD']));
+  await s.forge.syncMain();
+  assert.equal(readFileSync(join(s.mainWorktree, 'feature.txt'), 'utf8'), 'hello\n');
+  assert.equal(git(s.mainWorktree, ['log', '-1', '--format=%s']), 'feat: x (#1)');
+  assert.equal(git(s.root, ['rev-parse', 'origin/main']), main); // main is untouched
 });
