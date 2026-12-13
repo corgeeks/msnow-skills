@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.0](https://github.com/corgeeks/msnow-skills/compare/factory-v0.0.1...factory-v0.1.0) (2026-12-13)
+
+
+### Features
+
+* **factory:** base branch per item or repository, and personal setup that commits nothing ([#126](https://github.com/corgeeks/msnow-skills/issues/126)) ([691bfee](https://github.com/corgeeks/msnow-skills/commit/691bfeece2e94852c937f1347cae9cd65802cb78))
+
 ## 0.0.1 (2026-12-12)
 
 
