@@ -1,0 +1,43 @@
+## lexical-markdown
+byte-identical=1; +final-newline-only=22; => exact modulo final newline=23/41; same rendered HTML=29/41; errors=0
+headings_atx | identical-except-final-newline | renders-same | 
+headings_setext | identical-except-final-newline | renders-same | 
+bullets_dash | DIFF | renders-same | "- one\n- two\n    - nested\n    - nested2\n- three"
+bullets_star | identical-except-final-newline | renders-same | 
+ordered | identical-except-final-newline | renders-same | 
+ordered_all_ones | DIFF | renders-same | "1. one\n2. two\n3. three"
+loose_list | DIFF | RENDERS-DIFFERENT | "- one\n- two\n- three"
+task_list | DIFF | RENDERS-DIFFERENT | "- [ &#93; open\n- [x&#93; done\n- [ &#93; more"
+gfm_table | identical-except-final-newline | renders-same | 
+gfm_table_aligned | identical-except-final-newline | renders-same | 
+gfm_table_padded | identical-except-final-newline | renders-same | 
+fenced_backticks | identical-except-final-newline | renders-same | 
+fenced_tilde | DIFF | RENDERS-DIFFERENT | "\\~\\~\\~\nplain\n\\~\\~\\~"
+fenced_no_lang | identical-except-final-newline | renders-same | 
+mermaid | identical-except-final-newline | renders-same | 
+indented_code | identical-except-final-newline | renders-same | 
+links | DIFF | RENDERS-DIFFERENT | "See [the docs](https://example.com/a?b=1&c=2) and &#60;https://example.com> and [ref][r].\n\n[r&#93;: https://example.com/ref \"Title\""
+link_title | identical-except-final-newline | renders-same | 
+image | identical-except-final-newline | renders-same | 
+emphasis_star | identical-except-final-newline | renders-same | 
+emphasis_underscore | DIFF | renders-same | "This is *em* and **strong**."
+strike | identical-except-final-newline | renders-same | 
+blockquote | DIFF | RENDERS-DIFFERENT | "> quote\n> more\n> >\n> - list in quote"
+hr_dashes | identical-except-final-newline | renders-same | 
+hr_stars | DIFF | RENDERS-DIFFERENT | "a\n\n\\*\\*\\*\n\nb"
+hard_break_spaces | identical-except-final-newline | renders-same | 
+hard_break_backslash | identical-except-final-newline | renders-same | 
+soft_wrap | identical-except-final-newline | renders-same | 
+escapes | DIFF | renders-same | "Literal \\*stars\\* and 1. not a list and a\\_b\\_c and # not heading."
+html_inline | DIFF | RENDERS-DIFFERENT | "Text with &#60;kbd>Ctrl&#60;/kbd> inline."
+html_block | DIFF | RENDERS-DIFFERENT | "&#60;details>\n&#60;summary>More&#60;/summary>\n\nhidden\n\n&#60;/details>"
+footnote | DIFF | RENDERS-DIFFERENT | "Text[^1].\n\n[^1&#93;: The note."
+done_when_heading | DIFF | RENDERS-DIFFERENT | "## Summary\n\nDo the thing.\n\n## Done when\n\n- [ &#93; it works\n- [ &#93; tests pass"
+done_when_bold | identical-except-final-newline | renders-same | 
+blank_lines_many | DIFF | renders-same | "a\n\nb"
+trailing_spaces_no_newline | identical | renders-same | 
+crlf | DIFF | renders-same | "a\r\n\nb\r"
+unicode | identical-except-final-newline | renders-same | 
+angle_text | identical-except-final-newline | renders-same | 
+numbered_code_in_list | DIFF | RENDERS-DIFFERENT | "1. step\n\n```sh\nrun it\n```\n\n2. next"
+realistic_item | DIFF | RENDERS-DIFFERENT | "## Do\n\nFind a full Markdown editor to replace the plain textareas.\n\nWhere text is edited today:\n\n- Item body: `factory/ui/src/routes/items.$id.tsx`\n- Gate notes: `gate-card.tsx` (a `Textarea`). Notes render as Markdown.\n\n1. **React, for the current UI.** Compare options:\n    - plain-Markdown round trip\n    - a source/raw mode\n2. **Rust.** gpui.\n\n| option | licence |\n| --- | --- |\n| MDXEditor | MIT |\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\n## Out of scope\n\nChanging any UI code.\n\n## Done when\n\n- The doc compares the options, with sources.\n- [ &#93; It recommends one."

@@ -1,0 +1,43 @@
+## plate (@platejs/markdown MarkdownPlugin + remark-gfm, no node plugins beyond defaults)
+byte-identical=14; +final-newline-only=1; => exact modulo final newline=15/41; same rendered HTML=26/41; errors=0
+headings_atx | identical | renders-same | 
+headings_setext | DIFF | renders-same | "# Title\n\n## Sub\n\nText.\n"
+bullets_dash | DIFF | RENDERS-DIFFERENT | ""
+bullets_star | DIFF | RENDERS-DIFFERENT | ""
+ordered | DIFF | RENDERS-DIFFERENT | ""
+ordered_all_ones | DIFF | RENDERS-DIFFERENT | ""
+loose_list | DIFF | RENDERS-DIFFERENT | ""
+task_list | DIFF | RENDERS-DIFFERENT | ""
+gfm_table | DIFF | renders-same | "| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n"
+gfm_table_aligned | DIFF | RENDERS-DIFFERENT | "| a | b | c |\n| - | - | - |\n| 1 | 2 | 3 |\n"
+gfm_table_padded | identical | renders-same | 
+fenced_backticks | identical | renders-same | 
+fenced_tilde | DIFF | renders-same | "```\nplain\n```\n"
+fenced_no_lang | identical | renders-same | 
+mermaid | identical | renders-same | 
+indented_code | DIFF | renders-same | "Para.\n\n```\nindented code\nmore\n```\n"
+links | DIFF | RENDERS-DIFFERENT | "See [the docs](https://example.com/a?b=1\\&c=2) and https://example.com and [ref](https://example.com/ref).\n"
+link_title | DIFF | RENDERS-DIFFERENT | "[x](https://example.com)\n"
+image | identical | renders-same | 
+emphasis_star | DIFF | renders-same | "This is _em_ and **strong** and _**both**_ and `code`.\n"
+emphasis_underscore | DIFF | renders-same | "This is _em_ and **strong**.\n"
+strike | identical | renders-same | 
+blockquote | DIFF | RENDERS-DIFFERENT | "> quote\\\n> more\n>\n>\n"
+hr_dashes | DIFF | renders-same | "a\n\n***\n\nb\n"
+hr_stars | identical | renders-same | 
+hard_break_spaces | DIFF | renders-same | "line one\\\nline two\n"
+hard_break_backslash | identical | renders-same | 
+soft_wrap | DIFF | RENDERS-DIFFERENT | "a long paragraph that\\\nwraps in the source\\\nacross three lines.\n"
+escapes | DIFF | renders-same | "Literal \\*stars\\* and 1. not a list and a_b_c and # not heading.\n"
+html_inline | identical | renders-same | 
+html_block | identical | renders-same | 
+footnote | identical | renders-same | 
+done_when_heading | DIFF | RENDERS-DIFFERENT | "## Summary\n\nDo the thing.\n\n## Done when\n\n"
+done_when_bold | DIFF | RENDERS-DIFFERENT | "Do the thing.\n\n**Done when:**\n\n"
+blank_lines_many | DIFF | renders-same | "a\n\nb\n"
+trailing_spaces_no_newline | identical-except-final-newline | renders-same | 
+crlf | DIFF | renders-same | "a\n\nb\n"
+unicode | identical | renders-same | 
+angle_text | identical | renders-same | 
+numbered_code_in_list | DIFF | RENDERS-DIFFERENT | ""
+realistic_item | DIFF | RENDERS-DIFFERENT | "## Do\n\nFind a full Markdown editor to replace the plain textareas.\n\nWhere text is edited today:\n\n\n\n\n\n| option    | licence |\n| --------- | ------- |\n| MDXEditor | MIT     |\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\n## Out of scope\n\nChanging any UI code.\n\n## Done when\n\n"

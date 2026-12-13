@@ -1,0 +1,43 @@
+## mdxeditor (headings, lists, quote, thematicBreak, link, table, codeBlock+codeMirror, markdownShortcut; jsdom)
+byte-identical=1; +final-newline-only=19; => exact modulo final newline=20/41; same rendered HTML=33/41; errors=1
+headings_atx | identical-except-final-newline | renders-same | 
+headings_setext | DIFF | renders-same | "# Title\n\n## Sub\n\nText."
+bullets_dash | identical-except-final-newline | renders-same | 
+bullets_star | DIFF | renders-same | "- one\n- two\n- three"
+ordered | identical-except-final-newline | renders-same | 
+ordered_all_ones | DIFF | renders-same | "1. one\n2. two\n3. three"
+loose_list | DIFF | RENDERS-DIFFERENT | "- one\n- two\n- three"
+task_list | identical-except-final-newline | renders-same | 
+gfm_table | DIFF | renders-same | "| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |"
+gfm_table_aligned | DIFF | renders-same | "| a  |  b  |  c |\n| :- | :-: | -: |\n| 1  |  2  |  3 |"
+gfm_table_padded | identical-except-final-newline | renders-same | 
+fenced_backticks | identical-except-final-newline | renders-same | 
+fenced_tilde | DIFF | renders-same | "```\nplain\n```"
+fenced_no_lang | identical-except-final-newline | renders-same | 
+mermaid | identical-except-final-newline | renders-same | 
+indented_code | DIFF | RENDERS-DIFFERENT | "Para.\n\nindented code\nmore"
+links | ERROR | parse error: Error parsing markdown: Unexpected character `/` (U+002F) before local name, expected a character that can start a name, such as a letter, `$`, or `_` (note: to create a link in MDX, use `[text](url)`)
+link_title | identical-except-final-newline | renders-same | 
+image | identical-except-final-newline | renders-same | 
+emphasis_star | identical-except-final-newline | renders-same | 
+emphasis_underscore | DIFF | renders-same | "This is *em* and **strong**."
+strike | identical-except-final-newline | renders-same | 
+blockquote | identical-except-final-newline | renders-same | 
+hr_dashes | identical-except-final-newline | renders-same | 
+hr_stars | DIFF | renders-same | "a\n\n---\n\nb"
+hard_break_spaces | DIFF | RENDERS-DIFFERENT | "line one\nline two"
+hard_break_backslash | DIFF | RENDERS-DIFFERENT | "line one\nline two"
+soft_wrap | identical-except-final-newline | renders-same | 
+escapes | DIFF | renders-same | "Literal \\*stars\\* and 1. not a list and a_b_c and # not heading."
+html_inline | identical-except-final-newline | renders-same | 
+html_block | DIFF | renders-same | "<details>\n  <summary>More</summary>\n\n  hidden\n</details>"
+footnote | DIFF | RENDERS-DIFFERENT | "Text\\[^1].\n\n\\[^1]: The note."
+done_when_heading | identical-except-final-newline | renders-same | 
+done_when_bold | identical-except-final-newline | renders-same | 
+blank_lines_many | DIFF | renders-same | "a\n\nb"
+trailing_spaces_no_newline | identical | renders-same | 
+crlf | DIFF | renders-same | "a\n\nb"
+unicode | identical-except-final-newline | renders-same | 
+angle_text | DIFF | renders-same | "a \\< b and 1 > 0 & done"
+numbered_code_in_list | DIFF | RENDERS-DIFFERENT | "1. step\n   ```sh\n   run it\n   ```\n2. next"
+realistic_item | DIFF | RENDERS-DIFFERENT | "## Do\n\nFind a full Markdown editor to replace the plain textareas.\n\nWhere text is edited today:\n\n- Item body: `factory/ui/src/routes/items.$id.tsx`\n- Gate notes: `gate-card.tsx` (a `Textarea`). Notes render as Markdown.\n\n1. **React, for the current UI.** Compare options:\n   - plain-Markdown round trip\n   - a source/raw mode\n2. **Rust.** gpui.\n\n| option    | licence |\n| --------- | ------- |\n| MDXEditor | MIT     |\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\n## Out of scope\n\nChanging any UI code.\n\n## Done when\n\n- [ ] The doc compares the options, with sources.\n- [ ] It recommends one."

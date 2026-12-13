@@ -1,0 +1,16 @@
+import { LexicalComposer } from '@lexical/react/LexicalComposer';
+import { RichTextPlugin } from '@lexical/react/LexicalRichTextPlugin';
+import { ContentEditable } from '@lexical/react/LexicalContentEditable';
+import { HistoryPlugin } from '@lexical/react/LexicalHistoryPlugin';
+import { MarkdownShortcutPlugin } from '@lexical/react/LexicalMarkdownShortcutPlugin';
+import { LexicalErrorBoundary } from '@lexical/react/LexicalErrorBoundary';
+import { ListPlugin } from '@lexical/react/LexicalListPlugin';
+import { TablePlugin } from '@lexical/react/LexicalTablePlugin';
+import { HeadingNode, QuoteNode } from '@lexical/rich-text';
+import { ListNode, ListItemNode } from '@lexical/list';
+import { CodeNode } from '@lexical/code';
+import { LinkNode } from '@lexical/link';
+import { TableNode, TableRowNode, TableCellNode } from '@lexical/table';
+import { TRANSFORMERS } from '@lexical/markdown';
+import { createRoot } from 'react-dom/client';
+createRoot(document.body).render(<LexicalComposer initialConfig={{ namespace:'x', nodes:[HeadingNode,QuoteNode,ListNode,ListItemNode,CodeNode,LinkNode,TableNode,TableRowNode,TableCellNode], onError(e){throw e} }}><RichTextPlugin contentEditable={<ContentEditable/>} ErrorBoundary={LexicalErrorBoundary}/><HistoryPlugin/><ListPlugin/><TablePlugin/><MarkdownShortcutPlugin transformers={TRANSFORMERS}/></LexicalComposer>);
