@@ -18,7 +18,137 @@ Out of scope, as the item says: changing UI code, adding a dependency, deciding 
 
 ## Findings
 
-Method. *Measured* means run in scratch directories under `/tmp`; nothing was added to this repository. Everything is reproducible from this folder: `roundtrip/` (corpus, one adapter per editor, `package.json` with pinned versions, `results/*.txt`) and `bundle-size/` (entry files, `vbuild.mjs`, `package.json`, `bundle-raw.txt`). MDXEditor has its own `roundtrip/mdxeditor/` because it needs its own `lexical`. Steps: `npm i` in the folder, then `node run.mjs ./rt-<editor>.mjs` (MDXEditor: `TUNED=1 node run.mjs ./rt-mdxeditor.mjs` for the tuned row; no `TUNED` for the default row; `rt-mdxeditor-nohtml.mjs` with `TUNED=1` for the suppress-HTML row), and `node vbuild.mjs` (needs `vite` and `@vitejs/plugin-react`, which I installed beside the entries; they are not in the pinned `package.json`, so add them at Vite 8).
+### The options, as lists
+
+Each entry answers the item's criteria in the same order, so entries can be compared line by line. The evidence behind every number (corpus, method, sources) is in F1–F7 below; "N/45" is the 45-case round-trip corpus (F2), sizes are gzipped JS from F4 (estimates for specific entries, not Factory's build), "load" means the chunk can be fetched by `import()` as `mermaid` is (`factory/ui/src/components/markdown.tsx:35`).
+
+#### React track
+
+**1. MDXEditor 4.6.3 (the starting point)**
+- Round trip: no edit, default config **1/45 bytes**, 17/45 ignoring final newline, **34/45 render the same**, **4 fail to load** (`<https://…>` autolinks; reference links, including D-85's cross-section case). Footnotes get escaped, hard breaks and indented code are lost, loose lists tighten. Tuning `toMarkdownOptions` fixes only bullet/emphasis style. `suppressHtmlProcessing` fixes autolinks but breaks inline/block HTML and still fails on reference links. (F2)
+- Source mode: **yes**, built in (`diffSourcePlugin`, source and diff views).
+- Bundle: ~500 KB gz initial + 394 KB gz lazy chunks; loadable with `import()`.
+- Theming: Radix colour variables on `.mdxeditor`, `dark-theme` class; mapping from shadcn tokens is by hand.
+- Keyboard/a11y: open issue #544 "Improve accessibility"; untested here.
+- Licence/maintenance/React 19: MIT; pushed 2026-12-11; 3,733★; peer `react >=18 || >=19`.
+- Verdict: **fails the round-trip bar** (semantic rewrites and load failures on ordinary Markdown); only option with a built-in source toggle.
+
+**2. Milkdown Crepe 7.25.0**
+- Round trip: with `preserveSource: true`, **45/45 bytes** on no edit, and untouched blocks kept their spelling after one edit (one case, `results/crepe-edit.txt`). Default serializer: 29/45 bytes, 45/45 render the same, but it drops unused `[r]:` definitions. `preserveSource` is off by default.
+- Source mode: **none** in Crepe; ours to add.
+- Bundle: ~470 KB gz initial + 475 KB lazy; loadable; pulls `vue`, `katex`, `dompurify`, `codemirror`.
+- Theming: ships its own CSS; the kit underneath is headless. Needs mapping to shadcn tokens.
+- Keyboard/a11y: documented toolbar/block-item `label` options (`docs/api/crepe.md` at v7.25.0); whether they are accessible names, and screen-reader behaviour: untested.
+- Licence/maintenance/React 19: MIT; pushed 2026-12-13; 12,134★; `@milkdown/react` peer `react *`.
+- Verdict: **the only rich editor that returns bytes**; heavy, no source tab, image/latex features load URLs and must be disabled for stored text.
+
+**3. Tiptap 3.35.2 + `@tiptap/markdown` (Beta)**
+- Round trip: 1/45 bytes, 20/45 ignoring final newline, 38/45 render the same; footnotes escaped, loose lists tightened, tables re-padded, inline HTML flattened. Image/HTML extensions not loaded in the harness.
+- Source mode: none.
+- Bundle: ~226 KB gz, one chunk; loadable.
+- Theming: headless; shadcn tokens apply directly.
+- Keyboard/a11y: documented: Tab into the editor, Alt+F10 to the toolbar, arrows in it, a VoiceOver caveat, and "up to you" to build an accessible interface (https://tiptap.dev/docs/guides/accessibility). Untested.
+- Licence/maintenance/React 19: MIT; pushed 2026-12-13; 39,292★; `@tiptap/react` peer includes `^19`.
+- Verdict: good toolkit, Markdown is Beta and rewrites formatting.
+
+**4. Lexical 0.54.0 (`@lexical/markdown`)**
+- Round trip: 1/45 bytes, 24/45 ignoring final newline, 30/45 render the same; task brackets, `<`, reference definitions and footnotes are broken. This is not MDXEditor's pipeline.
+- Source mode: none.
+- Bundle: ~183 KB gz; loadable.
+- Theming: headless.
+- Keyboard/a11y: documented: Tab follows normal focus order unless the opt-in `TabIndentationExtension` is used; Escape then Tab leaves; toolbar focus is opt-in (https://lexical.dev/docs/concepts/keyboard-accessibility). Untested.
+- Licence/maintenance/React 19: MIT; `meta/lexical` pushed 2026-12-12; 24,094★; `@lexical/react` peer `react >=18.x`.
+- Verdict: a toolkit, we would build the editor and the Markdown pipeline.
+
+**5. BlockNote 0.57.1**
+- Round trip: 13/45 bytes, 14/45 ignoring final newline, 33/45 render the same; soft line breaks become `\` hard breaks (the learn-gate `route` lines gain backslashes), table cells padded, link titles dropped, `~~~` → `` ```text ``. Its docs call Markdown export lossy (https://www.blocknotejs.org/docs/foundations/supported-formats).
+- Source mode: none.
+- Bundle: ~369 KB gz initial + 1,013 KB lazy, **with Mantine UI** (its shadcn package, peer `tailwindcss ^4.1.12`, was not measured).
+- Theming: shadcn package exists; not tried.
+- Keyboard/a11y: open issues #2854 (side-menu "Add block" not keyboard-usable, opened 2026-06-15) and #3208 (accessibility test suite, 2026-10-16), read from the GitHub API.
+- Licence/maintenance/React 19: `@blocknote/core` MPL-2.0 (`xl-multi-column` GPL-3.0 OR proprietary); pushed 2026-12-11; 10,446★; peer `^18 || ^19`.
+- Verdict: wrong shape for a Markdown-as-source-of-truth body.
+
+**6. Plate 53.5.8**
+- Round trip: 15/45 bytes, 28/45 render the same, **inconclusive**: list, table and code plugins were not registered in the harness. Also made `route` lines `\`-terminated.
+- Source mode: none.
+- Bundle: ~375 KB gz; loadable.
+- Theming: shadcn registry components; the closest fit to our stack.
+- Keyboard/a11y: documents per-plugin keyboard shortcuts (https://platejs.org/docs/plugin-shortcuts); no dedicated accessibility page (`/docs/accessibility` returned 404 on 2026-12-13). Untested.
+- Licence/maintenance/React 19: MIT; pushed 2026-12-13; 16,750★; peer `react >=18`.
+- Verdict: not measured fairly; no evidence it beats Crepe on bytes.
+
+**7. CodeMirror 6 source editor + the existing preview**
+- Round trip: **44/45 bytes** (only CRLF→LF, as a `<textarea>` does), 45/45 render the same. A source editor does not parse, so every construct stays as typed.
+- Source mode: it is the source editor; `@codemirror/lang-markdown` 6.5.3 highlights. No WYSIWYG.
+- Bundle: ~171 KB gz minimal (no React), ~205 KB with `basicSetup`; loadable.
+- Theming: CSS-in-JS themes that accept CSS variables; default look is light, so `.dark` needs an explicit theme [INFERENCE: not built].
+- Keyboard/a11y: its site claims screen-reader and keyboard support; Tab is unbound by default (Escape then Tab works with `indentWithTab`; https://codemirror.net/examples/tab/); `EditorView.announce` gives `aria-live` text. Untested.
+- Licence/maintenance/React 19: MIT; `@codemirror/view` 6.44.3, npm modified 2026-12-10; development moved to https://code.haverbeke.berlin and the GitHub mirror is archived; no React dependency (`@uiw/react-codemirror` 4.25.14 peer `react >=17`, or a small wrapper).
+- Verdict: **exact text and smaller than any rich option**, at the cost of WYSIWYG.
+
+**8. Existing `Textarea` + the existing `Markdown` preview (baseline)**
+- Round trip: same as a source editor, 44/45 (CRLF) by the jsdom result for `<textarea>`.
+- Source mode: it is source. Bundle: 0 KB added. Theming: already shadcn. Keyboard/a11y: native control.
+- Licence: no new dependency. Lacks highlighting, list continuation, Tab/Enter commands.
+- Verdict: **enough for short gate notes**; CodeMirror has to earn its 171 KB on long bodies.
+
+**9. Not run:** React Markdown Kit editor 0.2.0 (MIT, rich/source/preview; vendor-only claim of 22/22 byte-identical no-op saves, unverified; https://reactmarkdownkit.com/compare/mdxeditor). `@uiw/react-md-editor` 4.2.7 (MIT, textarea + preview, 1.19M/wk): same shape as option 8.
+
+**React summary**
+
+| Option | Bytes no-edit (of 45) | Renders same | Source mode | Initial gz | Licence | Verdict |
+|---|---|---|---|---|---|---|
+| MDXEditor | 1 (default) | 34, 4 load errors | yes | ~500 KB | MIT | no |
+| Milkdown Crepe, `preserveSource` | **45** | 45 | no | ~470 KB | MIT | rich fallback |
+| Tiptap | 1 | 38 | no | ~226 KB | MIT | no |
+| Lexical | 1 | 30 | no | ~183 KB | MIT | no |
+| BlockNote | 13 | 33 | no | ~369 KB (Mantine) | MPL-2.0 | no |
+| Plate | 15 (inconclusive) | 28 (inconclusive) | no | ~375 KB | MIT | unmeasured |
+| **CodeMirror 6 + preview** | **44** | 45 | is source | ~171 KB | MIT | **recommended for bodies** |
+| Textarea + preview | 44 | 45 | is source | 0 | n/a | **recommended for notes** |
+
+#### Rust track (gpui, a possible future UI)
+
+**1. gpui (Zed's framework; `gpui` 0.3.0 on crates.io, updated 2026-12-09)**
+- What it offers: windowing, text layout, rendering, AccessKit accessibility on macOS, Windows, Linux. **No Markdown editor or renderer**; those live in other crates.
+- Maturity: pre-1.0, "releases can include breaking API changes" (https://github.com/zed-industries/gpui). Runs in a browser as WebAssembly drawing to a canvas (no DOM semantics); gpui-kit labels its web build "Showcase only", 29.8 MB wasm (9.0 MB gz) (https://gpui-kit.com/docs/webassembly). A gpui UI is not today's static SPA.
+
+**2. gpui-kit (= longbridge/gpui-component, renamed), 0.13.0, Apache-2.0**
+- Meaning of the name: same repository id as `gpui-component` (F7). Active: released 2026-12-07, 22,383★.
+- Rendering: `TextView` renders Markdown and simple HTML (markdown-rs parser; tables, task lists, footnotes, code blocks, images, selection); opt-in `.mdx()`. Raw HTML and HTTP(S) images are on by default, so the **inert-preview policy is ours to build** (`raw_html(false)` does not stop Markdown images).
+- Source editing: `Textarea` (multi-line, soft wrap), `Editor` (line numbers, folding, tree-sitter highlighting, undo, IME, multi-cursor), `tree-sitter-markdown` as a feature. This is the same shape as React option 7/8.
+- WYSIWYG: **none**. Mermaid: none built in; plugin existence unknown.
+- Theming: JSON themes, light and dark. Accessibility: `Input` exposes role/name/value; `Editor`'s tree unknown; open upstream a11y bugs.
+- Round trip: a source `Editor`/`Textarea` keeps bytes by construction [INFERENCE: not run].
+- Released `gpui-kit` 0.13.0 depends on `gpui-pre =0.3.16`, not official `gpui`; `main` pins `gpui =0.3.0`.
+
+**3. Third-party WYSIWYG on gpui-kit**
+- `gpui-kit-markdown-editor` 0.6.0 (Apache-2.0, 29★, ~1,000 downloads, first published 2026-10-21): headings, lists, task lists, quotes, code, tables, links, IME. Its README says empty paragraphs disappear on save and list tightness can change on first save, so it fails the byte bar; accessibility is one multi-line text input, unverified.
+- Velotype (Apache-2.0, 678★): WYSIWYG + source on `gpui-pre` 0.3.9, self-described early, IME pending.
+- Maturity: young single-maintainer crates. Others (aster, crabmd, markforge, vellum, moeka, zorite-editor) unread.
+
+**4. Zed's own crates (`markdown`, `markdown_preview`, `editor`, …)**
+- `markdown`: rendering only (pulldown-cmark 0.13; Mermaid via `mermaid_render`). `markdown_preview`: preview of an editor buffer with scroll sync. `editor`: Zed's real editor, tied to `project`, `workspace`, `lsp`, `db` and more.
+- Licence **GPL-3.0-or-later**; they inherit the workspace `publish` setting, which I took as unpublished. A distributed binary linking them would be a combined work under GPL terms (MIT source stays MIT). Whether they build outside Zed: unknown.
+- Maturity: production, but not a library offered to third parties.
+
+**5. Round-trip tooling in Rust**
+- `markdown-rs`: parses to mdast with positions; no mdast→Markdown writer found. `pulldown-cmark-to-cmark`: re-emits an event stream and is not byte-lossless. `comrak` has `format_commonmark` (https://docs.rs/comrak/1.4.0/comrak/fn.format_commonmark.html); source preservation not stated. A Crepe-style "keep untouched source ranges" layer would be ours.
+
+**Rust summary**
+
+| Option | Edit surface | Render | Mermaid | Licence | Maturity | We build |
+|---|---|---|---|---|---|---|
+| gpui-kit `Textarea`/`Editor` + `TextView` | source only | yes | no | Apache-2.0 | active, released | inert policy, D-85 split/refs, Mermaid, a11y checks |
+| gpui-kit-markdown-editor | WYSIWYG | yes | no | Apache-2.0 | young, lossy | byte-preserving save |
+| Zed `editor` + `markdown` | full editor | yes | yes | GPL-3.0+ | production, not a library | licence decision, extraction |
+| Own WYSIWYG on gpui | none | n/a | n/a | n/a | n/a | everything |
+
+
+### Evidence behind the lists
+
+Method. *Measured* means run in scratch directories under `/tmp`; nothing was added to this repository. Everything is reproducible from this folder: `roundtrip/` (corpus, one adapter per editor, `package.json` with pinned versions, `results/*.txt`) and `bundle-size/` (entry files, `vbuild.mjs`, `package.json`, `bundle-raw.txt`). MDXEditor has its own `roundtrip/mdxeditor/` because it needs its own `lexical`. Steps: `npm i` in the folder, then `node run.mjs ./rt-<editor>.mjs` (MDXEditor: `TUNED=1 node run.mjs ./rt-mdxeditor.mjs` for the tuned row; no `TUNED` for the default row; `rt-mdxeditor-nohtml.mjs` with `TUNED=1` for the suppress-HTML row), and `node vbuild.mjs` (needs `vite` and `@vitejs/plugin-react`, both pinned in `bundle-size/package.json`).
 
 ### F1. What the UI does today (the constraints an editor must meet)
 
@@ -100,8 +230,8 @@ Documented behaviour, separated from untested behaviour. I ran no screen reader 
 - **Lexical.** Tab follows normal focus order by default; the optional `TabIndentationExtension` takes Tab, and Escape then blurs the editor so Tab leaves; toolbar focus is opt-in (https://lexical.dev/docs/concepts/keyboard-accessibility).
 - **Tiptap.** "We don't provide an interface, so it's up to you to make sure that the editor is accessible"; the guide lists Tab into the editor, Alt+F10 to the toolbar, arrows within it, and a VoiceOver caveat (https://tiptap.dev/docs/guides/accessibility).
 - **MDXEditor.** Open issue #544 "Improve accessibility" (https://github.com/mdx-editor/editor/issues/544); dialog naming fixed in PR #981 (https://github.com/mdx-editor/editor/pull/981).
-- **BlockNote.** Keyboard gaps tracked in issues #2854 and #3208 (cited by the reviewer; I did not open them).
-- **Milkdown (Crepe), Plate.** Reported by the reviewer as documenting toolbar accessible names, shortcuts and focus management; I did not read those pages. Treat as unverified here.
+- **BlockNote.** Open issues #2854 ("Add block" side menu not usable with keyboard; opened 2026-06-15) and #3208 (accessibility test suite; 2026-10-16), read from the GitHub API on 2026-12-13.
+- **Milkdown (Crepe).** `docs/api/crepe.md` at v7.25.0 lists configurable `label` strings for toolbar and block-edit items (https://raw.githubusercontent.com/Milkdown/milkdown/v7.25.0/docs/api/crepe.md); I did not check that they become accessible names. Untested. **Plate.** Documents per-plugin shortcuts (https://platejs.org/docs/plugin-shortcuts); `/docs/accessibility` returned 404 on 2026-12-13, so no dedicated page was found. Untested.
 - **Factory dark mode.** None of these follows `.dark` by default; each needs an explicit mapping from shadcn tokens (MDXEditor: `dark-theme` class; CodeMirror: a dark theme extension).
 
 ### F6. Security surface
@@ -172,7 +302,7 @@ The deciding factor for a later move is the persisted dialect, not the editor: k
 | F2 "textarea normalises CRLF" | Medium | Shown in jsdom, not a browser. |
 | F3 licences, versions, peers | High | `npm view`, same day. Stars, pushes and issue counts: read once from the GitHub API, not re-verified; issue counts include PRs. |
 | F4 sizes | Medium-low | Estimates for unequal entries; order of magnitude only. |
-| F5 accessibility | Low | Documentation read for CodeMirror, Lexical, Tiptap, MDXEditor; none tested; Crepe, Plate, BlockNote items rest on the reviewer's pointers. |
+| F5 accessibility | Low | Documentation read for CodeMirror, Lexical, Tiptap, MDXEditor; none tested; Crepe, Plate and BlockNote rest on docs and issue titles only. |
 | F6 security | Medium | One release note and API docs; no exploit run. |
 | F7 gpui | Medium | Vendor docs, crates.io, one source file read; not built. The `TextView` inert/image behaviour and MDX non-execution come from docs and a reviewer's reading, not from running it. |
 
