@@ -5,6 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { isBranchName, loadConfig } from '../shared/config.ts';
+import { installDirs, link, LinkRefused, unlink } from './link.ts';
 import { mainWorktreeRoot, resolvePaths } from '../daemon/paths.ts';
 import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type Gate, type GateView, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type RunDetail, type WorkItem } from '../shared/types.ts';
 import { takenAction } from '../shared/gate-actions.ts';
@@ -19,6 +20,8 @@ const USAGE = `usage: factory <command> [--port n]
 commands:
   daemon [--port n]                       run the daemon in the foreground
   upgrade [--version X.Y.Z]               install the newest published release (or that one); then restart each daemon
+  link [checkout]                         run the factory on PATH from a msnow-skills checkout (default: the one this command runs from): no release, no upgrade
+  unlink                                  go back to the newest installed release
   init --check [--json] [--port n] [--base-branch B]
                                           check this repository's prerequisites (writes nothing; exit 1 if any is missing)
   init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) --state personal|shared [--base-branch B] [--port n] [--dry-run] [--force]
@@ -90,6 +93,8 @@ const COMMANDS: Record<string, Opts> = {
   start: { all: { type: 'boolean' } },
   forward: { note: { type: 'string' } },
   back: { note: { type: 'string' } },
+  link: {},
+  unlink: {},
   stop: { note: { type: 'string' } },
   watch: { activity: { type: 'boolean' }, json: { type: 'boolean' }, 'report-status': { type: 'boolean' } },
   wait: { timeout: { type: 'string' } },
@@ -122,6 +127,19 @@ export async function main(argv: string[]): Promise<number> {
     if (cmd === 'init') return await init(v, port, pos);
     // Without --port, the port comes from this repo's config, which may be the default another repo's daemon holds: the first request checks whose daemon answers.
     const api = port !== undefined ? createClient(port) : rootChecked(mainWorktreeRoot());
+    if (cmd === 'link' || cmd === 'unlink') {
+      if (pos.length > (cmd === 'link' ? 1 : 0)) throw new UsageError(cmd === 'link' ? 'link takes at most one checkout path' : 'unlink takes no arguments');
+      if (cmd === 'link' && !pos.length && version() !== 'dev') throw new UsageError('link needs the path of a msnow-skills checkout (this factory is an installed release, not a checkout)');
+      try {
+        // Without a path: the checkout this very command runs from, so `node <checkout>/factory/src/cli/main.ts link` links it.
+        for (const l of cmd === 'link' ? link(pos[0] ?? fileURLToPath(new URL('../../..', import.meta.url)), installDirs()) : unlink(installDirs())) out(l);
+        return 0;
+      } catch (e) {
+        if (!(e instanceof LinkRefused)) throw e;
+        err(`factory: ${e.message}`);
+        return 1;
+      }
+    }
     const one = (what: string) => {
       if (pos.length !== 1) throw new UsageError(`${cmd} takes exactly one ${what}`);
       return pos[0];
@@ -796,7 +814,7 @@ function version(): string {
 /** Runs the installer this release shipped in bootstrap mode: it fetches the newest (or named) release's own installer and runs that (D-172). */
 function upgrade(want: string | undefined): number {
   if (want !== undefined && !/^\d+\.\d+\.\d+$/.test(want)) throw new UsageError('--version must be X.Y.Z');
-  if (version() === 'dev') { err('factory: this is a msnow-skills checkout; update it with git pull (README, Upgrade)'); return 1; }
+  if (version() === 'dev') { err('factory: this is a msnow-skills checkout; update it with git pull, or run factory unlink to go back to an installed release (README, Upgrade)'); return 1; }
   const script = fileURLToPath(new URL('../../../skills/software-factory/scripts/install-factory.sh', import.meta.url));
   return spawnSync('bash', [script, ...(want ? ['--version', want] : [])], { stdio: 'inherit' }).status ?? 1;
 }
