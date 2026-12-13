@@ -345,6 +345,7 @@ factory start --all       # queue every ready leaf
 - `add --title T [--type TYPE] [--parent id] [--project KEY] [--body BODY] [--spec path] [--tier heavy|standard|light] [--template change|plan|learn] [--test-cmd c] [--depends-on 1,2] [--ready]` — create an item; prints its id.
 - `project add KEY --name N [--description D]`, `projects` — create and list projects (KEY: A–Z, then up to 9 of A–Z or 0–9).
 - `move <id> (--project KEY | --none)` — put an item in a project, move it to another, or take it out of any. The item gets the next `KEY-n` in the target project (or none); its old label is retired and never reused, so moving back gives a new number. An unknown project exits 1 with `not_found`. **Only that item moves:** its children keep the project they have. Children take a parent's project only when created, so move each child you want to follow.
+- `edit <id> [--title T] [--body B | --body-file PATH]` — change the title or body of a draft or ready item. The item page in the UI has an **Edit** button for the same. Once an item is queued its text is fixed, because a run reads it at every step.
 - `base <id> (--branch B | --none)` — set or clear an item's base branch (see Base branch above); `add --base-branch B` sets it on a new item. Its descendants follow; runs already started keep their base.
 - `import <prd-dir> [--dry-run]` — import a PRD directory as a work-item tree (needs `yq`, `jq`).
 - `start <id...> | --all` — queue ready leaves (`ready` → `queued`).

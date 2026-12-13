@@ -1131,3 +1131,23 @@ test('watch stops reading frames while stdout is backed up; SIGINT ends the wait
     assert.equal(await w, 0);
   } finally { o.mock.restore(); }
 });
+
+test('edit changes the title or body of a draft or ready item, from a flag or a file; refuses once work has started', async () => {
+  const id = await add('--title', 'Old title', '--body', 'old body');
+  assert.equal(await run('edit', String(id), '--title', '  New title  ', '--body', 'new body'), 0, stderr);
+  assert.equal(stdout, `#${id}: title and body updated\n`);
+  assert.deepEqual([store.getItem(id).title, store.getItem(id).body], ['New title', 'new body']);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edit-'));
+  fs.writeFileSync(path.join(dir, 'body.md'), '# From a file\n\ntext\n');
+  assert.equal(await run('edit', String(id), '--body-file', path.join(dir, 'body.md')), 0, stderr);
+  assert.deepEqual([store.getItem(id).title, store.getItem(id).body], ['New title', '# From a file\n\ntext\n']);
+  assert.equal(await run('edit', String(id)), 64);
+  assert.equal(await run('edit', String(id), '--title', ' '), 64);
+  assert.equal(await run('edit', String(id), '--body', 'a', '--body-file', path.join(dir, 'body.md')), 64);
+  store.transitionItem(id, 'draft', 'ready');
+  assert.equal(await run('edit', String(id), '--title', 'Ready title'), 0, stderr);
+  store.transitionItem(id, 'ready', 'queued');
+  assert.equal(await run('edit', String(id), '--title', 'Too late'), 1);
+  assert.match(stderr, /is queued; an item's text can be edited only while it is draft or ready/);
+  assert.equal(store.getItem(id).title, 'Ready title');
+});
