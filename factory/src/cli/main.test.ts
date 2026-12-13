@@ -217,6 +217,23 @@ test('status --json and show --json keys; show 999', async () => {
   assert.match(stderr, /^not_found:/);
 });
 
+test('a research run shows build as research and test as document; a change run and the stored names in --json are unchanged', async () => {
+  const item = await add('--title', 'RS');
+  const r = store.createRun({ item_id: item, template: 'research' });
+  store.createNodeRun({ run_id: r.id, node: 'build' });
+  store.createNodeRun({ run_id: r.id, node: 'test' });
+  assert.equal(await run('show', String(item)), 0, stderr);
+  assert.match(stdout, /^  research#1 \w+/m);
+  assert.match(stdout, /^  document#1 \w+/m);
+  assert.doesNotMatch(stdout, /^  (build|test)#/m);
+  assert.equal(await run('show', String(item), '--json'), 0, stderr);
+  assert.match(stdout, /"node":"build"/);
+  const change = await add('--title', 'CH');
+  store.createNodeRun({ run_id: store.createRun({ item_id: change, template: 'change' }).id, node: 'build' });
+  assert.equal(await run('show', String(change)), 0, stderr);
+  assert.match(stdout, /^  build#1 \w+/m);
+});
+
 test('brief prints the item brief; bad id exits 1 or 64', async () => {
   const id = await add('--title', 'briefable', '--body', 'BRIEF BODY');
   assert.equal(await run('brief', String(id)), 0, stderr);

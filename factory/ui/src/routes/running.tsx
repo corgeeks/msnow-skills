@@ -11,7 +11,7 @@ import { useLatestActivity, useResource } from '@/lib/events';
 import { useActiveRuns } from '@/lib/active-runs';
 import { classify, queueReasons, stalledWhy, type Kind } from '@/lib/running';
 import { formatCost, formatDuration } from '@/lib/format';
-import { templateGraph, workflowNodes } from '@/lib/templates';
+import { nodeLabelOf, templateGraph, workflowNodes } from '@/lib/templates';
 
 export const Route = createFileRoute('/running')({ component: Page });
 
@@ -45,7 +45,7 @@ function Page() {
           <Surface key={d.run.id} data-run={d.run.id} title={<RunTitle d={d} />}>
             {d.gates.filter((g) => g.closed_at === null).map((g) => (
               <Link key={g.id} to="/runs/$id" params={{ id: String(d.run.id) }} hash={`gate-${g.id}`} className="block rounded-md border border-amber-500 px-3 py-2 text-sm underline">
-                Gate #{g.id} · {g.kind} ({g.node}): <InlineMarkdown text={g.question} plain />
+                Gate #{g.id} · {g.kind} ({nodeLabelOf(d.run.template, g.node)}): <InlineMarkdown text={g.question} plain />
               </Link>
             ))}
           </Surface>
@@ -108,7 +108,7 @@ function RunSurface({ d, latest }: { d: ActiveRun; latest: Activity | undefined 
         <StatusBadge status={run.status} />
         <span>{formatDuration(run.started_at, null)}</span>
         <span>{formatCost(run.cost_usd)}</span>
-        <span className="text-muted-foreground">node: <span className="text-foreground">{cur?.node ?? '—'}</span></span>
+        <span className="text-muted-foreground">node: <span className="text-foreground">{cur ? nodeLabelOf(run.template, cur.node) : '—'}</span></span>
         <span className="text-muted-foreground">model: <span className="text-foreground">{cur?.model ?? '—'}</span></span>
         <span className="text-muted-foreground">in node: <span className="text-foreground">{formatDuration(cur?.started_at ?? null, null)}</span></span>
       </Inline>

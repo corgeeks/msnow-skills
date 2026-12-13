@@ -1,4 +1,5 @@
 import type { Gate, NodeRun, Template } from '../../../src/shared/types.ts';
+import { nodeLabel } from '../../../src/shared/node-labels.ts';
 import type { FlowNode } from '@/components/flow/flow-graph';
 
 export interface TemplateGraph {
@@ -18,6 +19,9 @@ const CHANGE: TemplateGraph = {
   ],
 };
 
+// D-178: the change loop with the research labels (`shared/node-labels.ts`); the node names stay the stored ones.
+const RESEARCH: TemplateGraph = { nodes: CHANGE.nodes.map((n) => ({ ...n, label: nodeLabel('research', n.id) })), edges: CHANGE.edges };
+
 const OPTIONS_FIRST: TemplateGraph = {
   nodes: [...ids('options', 'decision_gate'), ...CHANGE.nodes],
   edges: [{ from: 'options', to: 'decision_gate' }, { from: 'decision_gate', to: 'build' }, ...CHANGE.edges],
@@ -26,7 +30,7 @@ const OPTIONS_FIRST: TemplateGraph = {
 // Mirrors docs/factory/architecture.md sections 5 (change), 5a (plan), 5b (learn), 5c (research: the change loop, D-121), 5d (decision: options, decision gate, then the change loop, D-122) 5e (design: the same prefix, D-123) and 5f (external, D-124); update together. Unknown templates have no graph.
 export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
   change: CHANGE,
-  research: CHANGE,
+  research: RESEARCH,
   decision: OPTIONS_FIRST,
   design: OPTIONS_FIRST,
   plan: {
@@ -49,6 +53,10 @@ export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
 /** `run.template` is a plain string from the API; an unknown one has no graph. */
 export const templateGraph = (t: string): TemplateGraph | undefined =>
   Object.hasOwn(TEMPLATE_GRAPHS, t) ? TEMPLATE_GRAPHS[t as keyof typeof TEMPLATE_GRAPHS] : undefined;
+
+/** A run's node as the pages show it: the label its template's graph gives it; an unknown template or node shows the stored name. */
+export const nodeLabelOf = (template: string, node: string): string =>
+  templateGraph(template)?.nodes.find((n) => n.id === node)?.label ?? node;
 
 /** Nodes with an open gate on them: the graph shows them as awaiting, and the trace marks their latest row. */
 export const awaitingNodes = (gates: Gate[]): Set<string> =>

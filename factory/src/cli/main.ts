@@ -9,6 +9,7 @@ import { installDirs, link, LinkRefused, unlink } from './link.ts';
 import { mainWorktreeRoot, resolvePaths } from '../daemon/paths.ts';
 import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type Gate, type GateView, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type RunDetail, type WorkItem } from '../shared/types.ts';
 import { takenAction } from '../shared/gate-actions.ts';
+import { nodeLabel } from '../shared/node-labels.ts';
 import { ApiError, createClient, DaemonUnreachableError, eventPages, latestSeq, retryTransient, type Client, type Frame } from './client.ts';
 import { buildImportBatch } from './import.ts';
 import { applyInit, checkInit, failed, formatReport, InitRefused, planInit, type FileChange } from './init.ts';
@@ -167,7 +168,7 @@ export async function main(argv: string[]): Promise<number> {
         list('children', d.children); list('deps', d.deps); list('dependents', d.dependents);
         for (const { run, node_runs, gates } of runs) {
           out(`run #${run.id} ${run.status} attempt ${run.attempt}${run.pr_url ? ` ${run.pr_url}` : ''}`);
-          for (const n of node_runs) out(`  ${n.node}#${n.iteration} ${n.status}${n.model ? ` ${n.model}` : ''}`);
+          for (const n of node_runs) out(`  ${nodeLabel(run.template, n.node)}#${n.iteration} ${n.status}${n.model ? ` ${n.model}` : ''}`);
           for (const g of gates.filter((g) => !g.closed_at)) {
             out(`  gate #${g.id} ${g.kind}: ${g.question}`);
             if (g.pr_url) out(`    pr: ${g.pr_url}`);
@@ -445,14 +446,14 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal, vis
 /** One physical line: line breaks and terminal control characters become visible escapes. */
 const oneLine = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, (c) => (c === '\n' ? '\\n' : `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`));
 
-function describe(e: FactoryEvent): string {
+function describe(e: FactoryEvent, node: string | null): string {
   const d = e.data as Record<string, any>;
   const parts: string[] = [];
   if (e.type === 'item.created' || e.type === 'project.created') parts.push(String(d.title ?? d.name));
   if (typeof d.status === 'string') parts.push(typeof d.from === 'string' ? `${d.from} -> ${d.status}` : d.status);
   if (e.type === 'gate.opened') parts.push(`gate #${d.id} ${d.kind}: ${d.question}`);
   if (e.type === 'gate.closed') parts.push(`gate #${d.id} ${d.decision}`);
-  if (e.type === 'session.denied') parts.push(`${e.node} session refused ${d.tool}: ${d.reason}`);
+  if (e.type === 'session.denied') parts.push(`${node} session refused ${d.tool}: ${d.reason}`);
   if (typeof d.pr_url === 'string') parts.push(d.pr_url);
   if (e.type === 'main.red' || e.type === 'main.green') parts.push(String(d.sha ?? ''));
   return parts.join(' ');
@@ -509,16 +510,24 @@ async function watch(api: Client, ids: number[], activity: boolean, json: boolea
     if (herdr) await reportState();
     // A scoped watch drops the item-less main events, but main health is part of the status: they refresh it and print nothing.
     const events = scope && herdr ? seeMain(source, reportState) : source;
+    // A node's label is its run's template's (D-178); a watch can start after the run was created, so each run's template is fetched once.
+    const templates = new Map<number, string>();
+    const labelOf = async (runId: number | null, node: string | null): Promise<string | null> => {
+      if (runId === null || node === null) return node;
+      if (!templates.has(runId)) templates.set(runId, (await retryTransient<RunDetail>(() => api.get(`/api/runs/${runId}`, ac.signal), ac.signal)).run.template);
+      return nodeLabel(templates.get(runId)!, node);
+    };
     for await (const f of scope ? scope.frames(events) : events) { // the scope drops events and activity of other items
       const time = (f.kind === 'event' ? f.event.at : f.activity.at).slice(11, 19);
       if (f.kind === 'event') {
         const e = f.event;
-        await emit(json ? JSON.stringify(e) : oneLine([time, e.item_id === null ? '-' : `#${e.item_id}`, e.run_id === null ? '-' : `run ${e.run_id}`, e.node ?? '-', e.type, describe(e)].join(' ').trimEnd()));
+        const node = json ? e.node : await labelOf(e.run_id, e.node);
+        await emit(json ? JSON.stringify(e) : oneLine([time, e.item_id === null ? '-' : `#${e.item_id}`, e.run_id === null ? '-' : `run ${e.run_id}`, node ?? '-', e.type, describe(e, node)].join(' ').trimEnd()));
         if (herdr) await reportState(e);
       } else if (activity) {
         const a = f.activity;
         const item = scope?.runs.get(a.run_id);
-        await emit(json ? JSON.stringify({ type: 'activity', ...a }) : oneLine([time, item === undefined ? '-' : `#${item}`, `run ${a.run_id}`, a.node, 'activity', a.text].join(' ')));
+        await emit(json ? JSON.stringify({ type: 'activity', ...a }) : oneLine([time, item === undefined ? '-' : `#${item}`, `run ${a.run_id}`, await labelOf(a.run_id, a.node), 'activity', a.text].join(' ')));
       }
     }
     return 0;
@@ -664,7 +673,7 @@ async function status(api: Client, json: boolean, pos: string[]): Promise<number
     const rd: RunDetail | null = last ? await api.get(`/api/runs/${last.id}`) : null;
     active.push({
       id: i.id, project_key: i.project_key, project_seq: i.project_seq, title: i.title, run_id: last?.id ?? null, pr_url: last?.pr_url ?? null,
-      node: rd?.node_runs.find((n) => n.status === 'running')?.node ?? null,
+      template: rd?.run.template ?? null, node: rd?.node_runs.find((n) => n.status === 'running')?.node ?? null,
     });
   }
   const waiting = items.filter((i) => i.status === 'queued' && i.open_deps > 0)
@@ -673,7 +682,7 @@ async function status(api: Client, json: boolean, pos: string[]): Promise<number
   out(main ? `main: ${main.status} @ ${main.sha.slice(0, 7)}` : 'main: unchecked');
   out(Object.entries(counts).map(([k, n]) => `${k}: ${n}`).join('  ') || 'no items');
   if (active.length) out('active:');
-  for (const a of active) out(`  ${ref(a)} ${a.title} run ${a.run_id ?? '-'}${a.node ? ` node ${a.node}` : ''}${a.pr_url ? ` ${a.pr_url}` : ''}`);
+  for (const a of active) out(`  ${ref(a)} ${a.title} run ${a.run_id ?? '-'}${a.node ? ` node ${nodeLabel(a.template, a.node)}` : ''}${a.pr_url ? ` ${a.pr_url}` : ''}`);
   const byId = new Map(items.map((i) => [i.id, i]));
   const runItem = new Map<number, number>();
   if (gates.length) out('open gates:');

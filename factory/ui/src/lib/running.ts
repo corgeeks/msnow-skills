@@ -1,4 +1,5 @@
 import type { ActiveRun, ItemSummary, MainHealth } from './api.ts';
+import { nodeLabelOf } from './templates.ts';
 
 export type Kind = 'running' | 'waiting' | 'stalled';
 
@@ -22,7 +23,7 @@ export function stalledWhy({ run, item, node_runs, gates }: ActiveRun): string {
   if (item.status === 'done' || item.status === 'cancelled') return 'item is closed';
   const live = node_runs.findLast((n) => n.status === 'running');
   if (!live) return gates.some((g) => g.closed_at === null) ? 'no running node' : 'no open gate and no running node';
-  return `${run.status} with no open gate; node ${live.node} is recorded as running, but nothing shows a handler executing it`;
+  return `${run.status} with no open gate; node ${nodeLabelOf(run.template, live.node)} is recorded as running, but nothing shows a handler executing it`;
 }
 
 /**
