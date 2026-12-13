@@ -3,7 +3,7 @@ import { formatCost, formatDuration } from '@/lib/format';
 import { StatusBadge } from '@/components/status-badge';
 import { flowTone, statusBar, type FlowStatus } from '@/lib/status-colors';
 import type { Gate, NodeRun, Run } from '@/lib/api';
-import { awaitingNodes } from '@/lib/templates';
+import { awaitingNodes, nodeLabelOf } from '@/lib/templates';
 
 /** Re-renders every second while `active`. */
 function useTick(active: boolean): number {
@@ -44,15 +44,16 @@ export function Trace({ run, nodes, gates }: { run: Run; nodes: NodeRun[]; gates
         // A node resumed in place can be running with a stale ended_at; running means open-ended.
         const running = n.status === 'running';
         const end = running ? now : n.ended_at ? Date.parse(n.ended_at) : start;
+        const label = nodeLabelOf(run.template, n.node);
         return (
           <div key={n.id} className="min-w-0">
             <div className={GRID}>
               <span className="order-1 flex min-w-0 flex-wrap items-center gap-x-2 lg:order-none">
-                <span className="truncate font-medium">{n.node}</span>
+                <span className="truncate font-medium">{label}</span>
                 <span className="text-muted-foreground">#{n.iteration}</span>
                 <StatusBadge status={n.status} tone={flowTone(flow)} />
               </span>
-              <div className="relative order-5 col-span-3 h-5 rounded bg-muted lg:order-none lg:col-span-1" title={`${n.node} #${n.iteration}: ${n.status}`}>
+              <div className="relative order-5 col-span-3 h-5 rounded bg-muted lg:order-none lg:col-span-1" title={`${label} #${n.iteration}: ${n.status}`}>
                 {start !== null && end !== null && (
                   <div
                     className={`absolute inset-y-0 min-w-0.5 rounded ${statusBar(flow)}`}

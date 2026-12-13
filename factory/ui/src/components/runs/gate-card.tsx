@@ -7,6 +7,7 @@ import { formatBytes, formatTime } from '@/lib/format';
 import { TONE } from '@/components/status-badge';
 import { InlineMarkdown, Markdown } from '@/components/markdown';
 import { decideGate, type Direction, type GateActionView, type GateView } from '@/lib/api';
+import { nodeLabelOf } from '@/lib/templates';
 
 // Every gate's text is Markdown: the daemon writes it that way (raw output fenced), and questions and notes carry item titles and code spans.
 const KIND: Record<string, string> = { plan: 'Plan', learn: 'Learn', decision: 'Decision', design: 'Design', merge: 'Merge', human: 'Human step', failure: 'Failure' };
@@ -125,7 +126,7 @@ function DecisionForm({ gate }: { gate: GateView }) {
   );
 }
 
-export function GateCard({ gate, context }: { gate: GateView; context?: ReactNode }) {
+export function GateCard({ gate, context, template }: { gate: GateView; context?: ReactNode; template?: string }) {
   const open = gate.closed_at === null;
   const label = open ? 'open' : gate.taken ? `${gate.taken.label} · ${gate.taken.direction}` : gate.decision ?? 'open'; // learn gates have no `taken`
   return (
@@ -134,7 +135,7 @@ export function GateCard({ gate, context }: { gate: GateView; context?: ReactNod
         <CardTitle className="flex flex-wrap items-center gap-2">
           <span>Gate #{gate.id}</span>
           <Badge variant="outline" className={`border-transparent ${open ? TONE.attention : TONE.normal}`}>{label}</Badge>
-          <span className="text-muted-foreground text-sm font-normal">{gate.kind === 'plan' ? 'Plan' : gate.kind === 'learn' ? 'Learn' : gate.kind} · {gate.node}</span>
+          <span className="text-muted-foreground text-sm font-normal">{gate.kind === 'plan' ? 'Plan' : gate.kind === 'learn' ? 'Learn' : gate.kind} · {nodeLabelOf(template, gate.node)}</span>
         </CardTitle>
         {context && <div className="text-muted-foreground text-sm">{context}</div>}
       </CardHeader>

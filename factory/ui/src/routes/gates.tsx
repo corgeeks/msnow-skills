@@ -15,6 +15,7 @@ function Page() {
   const open = gates.filter((g) => g.closed_at === null).sort((a, b) => a.opened_at.localeCompare(b.opened_at));
   const closed = gates.filter((g) => g.closed_at !== null).slice(0, 20); // server orders closed by closed_at desc
 
+  const templateOf = (g: Gate) => runs?.find((r) => r.id === g.run_id)?.template;
   const context = (g: Gate) => {
     const run = runs?.find((r) => r.id === g.run_id);
     const item = run && items?.find((i) => i.id === run.item_id);
@@ -31,10 +32,10 @@ function Page() {
       <h1 className="text-2xl font-semibold">Gates</h1>
       <Surface title="Open">
         {open.length === 0 && <p className="text-muted-foreground text-sm">No open gates</p>}
-        {open.map((g) => <GateCard key={g.id} gate={g} context={context(g)} />)}
+        {open.map((g) => <GateCard key={g.id} gate={g} context={context(g)} template={templateOf(g)} />)}
       </Surface>
       <Surface title="Recently closed">
-        {closed.map((g) => <GateCard key={g.id} gate={g} context={context(g)} />)}
+        {closed.map((g) => <GateCard key={g.id} gate={g} context={context(g)} template={templateOf(g)} />)}
       </Surface>
     </Stack>
   );
