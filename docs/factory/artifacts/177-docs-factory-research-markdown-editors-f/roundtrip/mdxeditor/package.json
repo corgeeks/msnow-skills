@@ -1,0 +1,16 @@
+{
+  "name": "f177-roundtrip-mdxeditor",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@mdxeditor/editor": "4.6.3",
+    "jsdom": "31.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "rehype-stringify": "10.0.1",
+    "remark-gfm": "4.0.1",
+    "remark-parse": "11.0.0",
+    "remark-rehype": "11.1.2",
+    "unified": "11.0.5"
+  }
+}

@@ -1,0 +1,9 @@
+baseline-react-markdown: initial=66 KB gz, lazy=0 KB gz, js files=1
+blocknote: initial=369 KB gz, lazy=1013 KB gz, js files=26
+codemirror-min: initial=171 KB gz, lazy=0 KB gz, js files=1
+codemirror: initial=205 KB gz, lazy=0 KB gz, js files=1
+crepe: initial=470 KB gz, lazy=475 KB gz, js files=118
+lexical: initial=183 KB gz, lazy=0 KB gz, js files=1
+mdxeditor: initial=500 KB gz, lazy=394 KB gz, js files=113
+plate: initial=375 KB gz, lazy=0 KB gz, js files=1
+tiptap: initial=226 KB gz, lazy=0 KB gz, js files=1

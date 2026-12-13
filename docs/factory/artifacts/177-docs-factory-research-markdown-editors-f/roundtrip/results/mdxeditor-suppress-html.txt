@@ -1,5 +1,5 @@
 ## suppressHtmlProcessing: mdxeditor (headings, lists, quote, thematicBreak, link, table, codeBlock+codeMirror, markdownShortcut; jsdom)
-byte-identical=1; +final-newline-only=18; => exact modulo final newline=19/41; same rendered HTML=32/41; errors=3
+byte-identical=1; +final-newline-only=19; => exact modulo final newline=20/45; same rendered HTML=34/45; errors=5
 headings_atx | identical-except-final-newline | renders-same | 
 headings_setext | DIFF | renders-same | "# Title\n\n## Sub\n\nText."
 bullets_dash | identical-except-final-newline | renders-same | 
@@ -40,4 +40,8 @@ crlf | DIFF | renders-same | "a\n\nb"
 unicode | identical-except-final-newline | renders-same | 
 angle_text | DIFF | renders-same | "a \\< b and 1 > 0 & done"
 numbered_code_in_list | DIFF | RENDERS-DIFFERENT | "1. step\n   ```sh\n   run it\n   ```\n2. next"
+autolink_only | DIFF | renders-same | "See [https://example.com](https://example.com) here."
+reflink_only | ERROR | parse error: Parsing of the following markdown structure failed: {"type":"linkReference","name":"N/A"}
+xref_across_done_when | ERROR | parse error: Parsing of the following markdown structure failed: {"type":"linkReference","name":"N/A"}
+learn_route_lines | identical-except-final-newline | renders-same | 
 realistic_item | DIFF | RENDERS-DIFFERENT | "## Do\n\nFind a full Markdown editor to replace the plain textareas.\n\nWhere text is edited today:\n\n- Item body: `factory/ui/src/routes/items.$id.tsx`\n- Gate notes: `gate-card.tsx` (a `Textarea`). Notes render as Markdown.\n\n1. **React, for the current UI.** Compare options:\n   - plain-Markdown round trip\n   - a source/raw mode\n2. **Rust.** gpui.\n\n| option    | licence |\n| --------- | ------- |\n| MDXEditor | MIT     |\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\n## Out of scope\n\nChanging any UI code.\n\n## Done when\n\n- [ ] The doc compares the options, with sources.\n- [ ] It recommends one."

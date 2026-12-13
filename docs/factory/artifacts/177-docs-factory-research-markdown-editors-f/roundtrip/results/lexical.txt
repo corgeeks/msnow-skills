@@ -1,5 +1,5 @@
 ## lexical-markdown
-byte-identical=1; +final-newline-only=22; => exact modulo final newline=23/41; same rendered HTML=29/41; errors=0
+byte-identical=1; +final-newline-only=23; => exact modulo final newline=24/45; same rendered HTML=30/45; errors=0
 headings_atx | identical-except-final-newline | renders-same | 
 headings_setext | identical-except-final-newline | renders-same | 
 bullets_dash | DIFF | renders-same | "- one\n- two\n    - nested\n    - nested2\n- three"
@@ -40,4 +40,8 @@ crlf | DIFF | renders-same | "a\r\n\nb\r"
 unicode | identical-except-final-newline | renders-same | 
 angle_text | identical-except-final-newline | renders-same | 
 numbered_code_in_list | DIFF | RENDERS-DIFFERENT | "1. step\n\n```sh\nrun it\n```\n\n2. next"
+autolink_only | DIFF | RENDERS-DIFFERENT | "See &#60;https://example.com> here."
+reflink_only | DIFF | RENDERS-DIFFERENT | "See [ref].\n\n[ref&#93;: https://example.com"
+xref_across_done_when | DIFF | RENDERS-DIFFERENT | "See [ref] and note[^1].\n\n## Done when\n\n- uses [ref] again and note[^1]\n\n[ref&#93;: https://example.com\n\n[^1&#93;: The footnote."
+learn_route_lines | identical-except-final-newline | renders-same | 
 realistic_item | DIFF | RENDERS-DIFFERENT | "## Do\n\nFind a full Markdown editor to replace the plain textareas.\n\nWhere text is edited today:\n\n- Item body: `factory/ui/src/routes/items.$id.tsx`\n- Gate notes: `gate-card.tsx` (a `Textarea`). Notes render as Markdown.\n\n1. **React, for the current UI.** Compare options:\n    - plain-Markdown round trip\n    - a source/raw mode\n2. **Rust.** gpui.\n\n| option | licence |\n| --- | --- |\n| MDXEditor | MIT |\n\n```mermaid\nflowchart LR\n  A --> B\n```\n\n## Out of scope\n\nChanging any UI code.\n\n## Done when\n\n- The doc compares the options, with sources.\n- [ &#93; It recommends one."

@@ -1,0 +1,4 @@
+preserveSource=true, after one-character edit in the first block:
+"## Do\n\nX\n\nSetext Title\n=====\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n~~~\ntilde\n~~~\n\nLast para with  \nhard break.\n\n[r]: https://example.com\n"
+preserveSource=false, after one-character edit in the first block:
+"## Do\n\nX\n\n# Setext Title\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n```\ntilde\n```\n\nLast para with\\\nhard break.\n"

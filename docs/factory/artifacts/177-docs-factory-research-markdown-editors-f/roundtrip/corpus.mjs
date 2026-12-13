@@ -40,6 +40,10 @@ export const cases = {
   unicode: 'Café — “quotes” … ✓ 日本語\n',
   angle_text: 'a < b and 1 > 0 & done\n',
   numbered_code_in_list: '1. step\n\n   ```sh\n   run it\n   ```\n\n2. next\n',
+  autolink_only: 'See <https://example.com> here.\n',
+  reflink_only: 'See [ref].\n\n[ref]: https://example.com\n',
+  xref_across_done_when: 'See [ref] and note[^1].\n\n## Done when\n\n- uses [ref] again and note[^1]\n\n[ref]: https://example.com\n\n[^1]: The footnote.\n',
+  learn_route_lines: 'route 1 committed\nroute 2 skip\nfree text here\nroute 3 personal\n',
   realistic_item: `## Do
 
 Find a full Markdown editor to replace the plain textareas.

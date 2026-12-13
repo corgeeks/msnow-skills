@@ -8,7 +8,7 @@ export async function roundtrip(md) {
   const ref = React.createRef(); const el = document.createElement('div'); document.body.appendChild(el);
   const root = createRoot(el); let errs = [];
   await act(async () => {
-    root.render(React.createElement(M.MDXEditor, { ref, markdown: md, onError: (e) => errs.push(e.error), plugins: [
+    root.render(React.createElement(M.MDXEditor, { ref, markdown: md, toMarkdownOptions: process.env.TUNED ? { bullet: '-', rule: '-', emphasis: '*', strong: '*', fence: '`', listItemIndent: 'one', incrementListMarker: true } : undefined, onError: (e) => errs.push(e.error), plugins: [
       M.headingsPlugin(), M.listsPlugin(), M.quotePlugin(), M.thematicBreakPlugin(), M.linkPlugin(), M.tablePlugin(), M.imagePlugin(),
       M.codeBlockPlugin({ defaultCodeBlockLanguage: '' }), M.codeMirrorPlugin({ codeBlockLanguages: { '': 'text', ts: 'ts', mermaid: 'mermaid', sh: 'sh' } }), M.frontmatterPlugin(),
     ] }));
