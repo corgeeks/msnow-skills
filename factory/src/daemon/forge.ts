@@ -88,6 +88,11 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
       const m = (args: string[]) => git(o.mainWorktree, args);
       const once = () => {
         fetchNow();
+        // Someone else changed the folder on the base since the run forked: replacing it would drop their change.
+        const tree = (rev: string) => { try { return git(o.root, ['rev-parse', '--verify', '-q', `${rev}:${dir}`]); } catch { return ''; } };
+        const fork = git(o.root, ['merge-base', sha, `origin/${branch}`]);
+        const now = tree(`origin/${branch}`);
+        if (now !== tree(fork) && now !== tree(sha)) throw new Error(`${dir}/ changed on ${branch} since the run forked; not replacing it`);
         m(['reset', '--hard', `origin/${branch}`]);
         m(['clean', '-fd']);
         m(['rm', '-r', '-q', '--ignore-unmatch', '--', `:(literal)${dir}`]);

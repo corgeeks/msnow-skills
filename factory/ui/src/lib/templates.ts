@@ -56,9 +56,9 @@ export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
   },
 };
 
-/** `run.template` is a plain string from the API; an unknown one has no graph. */
-export const templateGraph = (t: string): TemplateGraph | undefined =>
-  Object.hasOwn(TEMPLATE_GRAPHS, t) ? TEMPLATE_GRAPHS[t as keyof typeof TEMPLATE_GRAPHS] : undefined;
+/** `run.template` is a plain string from the API; an unknown one has no graph. A research run that opened a PR before D-179 (a `pr` row) keeps the change graph. */
+export const templateGraph = (t: string, nodeRuns: { node: string }[] = []): TemplateGraph | undefined =>
+  t === 'research' && nodeRuns.some((n) => n.node === 'pr') ? CHANGE : Object.hasOwn(TEMPLATE_GRAPHS, t) ? TEMPLATE_GRAPHS[t as keyof typeof TEMPLATE_GRAPHS] : undefined;
 
 /** Nodes with an open gate on them: the graph shows them as awaiting, and the trace marks their latest row. */
 export const awaitingNodes = (gates: Gate[]): Set<string> =>

@@ -202,3 +202,18 @@ test('commitDir (D-179) gives up after the second non-fast-forward', async () =>
   git(s.root, ['fetch', '-q', 'origin']);
   assert.ok(!git(s.root, ['log', '--format=%s', 'origin/main']).includes('B (#8)'));
 });
+
+test('commitDir (D-179) refuses to replace a folder someone else changed on the base since the run forked', async () => {
+  using s = setup();
+  await s.forge.ensureMainWorktree();
+  const { sha } = makeBranch(s, 'c.md');
+  const other = join(s.dir, 'other');
+  git(s.dir, ['clone', s.origin, other]);
+  writeFileSync(join(other, 'c.md'), 'theirs\n');
+  git(other, ['add', '.']);
+  git(other, [...DAEMON_COMMIT_FLAGS, 'commit', '-m', 'theirs']);
+  git(other, ['push', 'origin', 'main']);
+  await assert.rejects(s.forge.commitDir(sha, 'c.md', 'C (#9)'), /changed on main since the run forked/);
+  git(s.root, ['fetch', '-q', 'origin']);
+  assert.equal(git(s.root, ['show', 'origin/main:c.md']), 'theirs');
+});

@@ -38,7 +38,7 @@ function RunView({ id }: { id: number }) {
   if (error instanceof ApiError && error.status === 404) return <NotFound />;
   if (!data) return error ? <p className="text-destructive">{error.message}</p> : <Skeleton className="h-40 w-full" />;
   const { run, node_runs, gates } = data;
-  const graph = templateGraph(run.template);
+  const graph = templateGraph(run.template, node_runs);
   const pr = run.pr_url ? <a href={run.pr_url} target="_blank" rel="noreferrer" className="underline">PR #{run.pr_number}</a>
     : run.pr_number ? `PR #${run.pr_number}` : '—';
   return (
