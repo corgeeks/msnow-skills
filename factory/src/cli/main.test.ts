@@ -364,6 +364,52 @@ test('wait returns 0 when the item is done, 5 when cancelled, 4 on timeout', asy
   assert.equal(await run('wait', '1', '--timeout', 'x'), 64);
 });
 
+test('status labels a research node as research; --json keeps the stored node and its keys', async () => {
+  const item = await add('--title', 'RST');
+  const r = store.createRun({ item_id: item, template: 'research' });
+  store.transitionNodeRun(store.createNodeRun({ run_id: r.id, node: 'build' }).id, 'pending', 'running');
+  store.transitionItem(item, 'draft', 'active');
+  assert.equal(await run('status'), 0, stderr);
+  assert.match(stdout.split('\n').find((l) => l.includes(`run ${r.id} `)) ?? '', / node research$/);
+  assert.equal(await run('status', '--json'), 0, stderr);
+  const a = JSON.parse(stdout).active.find((x: { run_id: number }) => x.run_id === r.id);
+  assert.deepEqual(Object.keys(a).sort(), ['id', 'node', 'pr_url', 'project_key', 'project_seq', 'run_id', 'title']);
+  assert.equal(a.node, 'build');
+});
+
+test('watch labels research nodes, also for a run created before the watch started', async () => {
+  const item = await add('--title', 'WR');
+  const r = store.createRun({ item_id: item, template: 'research' });
+  const base = connects;
+  const p = run('watch', String(item));
+  await connected(base);
+  store.createNodeRun({ run_id: r.id, node: 'build' });
+  store.createNodeRun({ run_id: r.id, node: 'test' });
+  await until(() => stdout.includes(`run ${r.id} document node.updated`));
+  sigint();
+  assert.equal(await p, 0, stderr);
+  assert.match(stdout, new RegExp(`run ${r.id} research node\\.updated`));
+});
+
+test('watch shows the stored node name while a run lookup fails, and keeps streaming', async () => {
+  const px = await faultyProxy();
+  try {
+    const item = await add('--title', 'WF');
+    const r = store.createRun({ item_id: item, template: 'research' });
+    px.fault.before = (url) => (url.startsWith('/api/runs/') ? 503 : undefined);
+    const base = connects;
+    const w = cli(['watch', '--port', px.port]);
+    await connected(base);
+    store.createNodeRun({ run_id: r.id, node: 'build' });
+    await until(() => stdout.includes(`run ${r.id} build node.updated`));
+    px.fault.before = () => undefined;
+    store.createNodeRun({ run_id: r.id, node: 'test' });
+    await until(() => stdout.includes(`run ${r.id} document node.updated`));
+    sigint();
+    assert.equal(await w, 0, stderr);
+  } finally { px.close(); }
+});
+
 test('watch <id> ignores unrelated items and follows a child created after start', async () => {
   const parent = await add('--title', 'WaP');
   const other = await add('--title', 'WaO');

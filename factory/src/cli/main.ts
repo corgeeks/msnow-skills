@@ -484,6 +484,9 @@ function mainOf(e: FactoryEvent): MainHealth | undefined {
 /** Set by Ctrl-C in `watch`: its pending stdout write (an idle reader, a full pipe) would otherwise keep the process alive after `watch` returns 0. */
 let interrupted = false;
 
+/** Longest wait for a run's template before its event shows the stored node name (D-178). */
+const LABEL_LOOKUP_MS = 2000;
+
 async function watch(api: Client, ids: number[], activity: boolean, json: boolean, reportStatus: boolean): Promise<number> {
   const ac = new AbortController();
   const stop = () => { interrupted = true; ac.abort(); };
@@ -510,12 +513,18 @@ async function watch(api: Client, ids: number[], activity: boolean, json: boolea
     if (herdr) await reportState();
     // A scoped watch drops the item-less main events, but main health is part of the status: they refresh it and print nothing.
     const events = scope && herdr ? seeMain(source, reportState) : source;
-    // A node's label is its run's template's (D-178); a watch can start after the run was created, so each run's template is fetched once.
+    // A node's label is its run's template's (D-178). A watch can start after the run was created, so a template is fetched once and cached on success.
+    // A failed or slow lookup (over LABEL_LOOKUP_MS) shows the stored name for that event only: the label never holds back or ends the stream.
     const templates = new Map<number, string>();
     const labelOf = async (runId: number | null, node: string | null): Promise<string | null> => {
       if (runId === null || node === null) return node;
-      if (!templates.has(runId)) templates.set(runId, (await retryTransient<RunDetail>(() => api.get(`/api/runs/${runId}`, ac.signal), ac.signal)).run.template);
-      return nodeLabel(templates.get(runId)!, node);
+      let template = templates.get(runId);
+      if (template === undefined) {
+        template = await api.get(`/api/runs/${runId}`, AbortSignal.any([ac.signal, AbortSignal.timeout(LABEL_LOOKUP_MS)])).then((d: RunDetail) => d.run.template, () => undefined);
+        if (template === undefined) return node;
+        templates.set(runId, template);
+      }
+      return nodeLabel(template, node);
     };
     for await (const f of scope ? scope.frames(events) : events) { // the scope drops events and activity of other items
       const time = (f.kind === 'event' ? f.event.at : f.activity.at).slice(11, 19);
@@ -667,13 +676,15 @@ async function status(api: Client, json: boolean, pos: string[]): Promise<number
   const counts: Record<string, number> = {};
   for (const i of items) counts[i.status] = (counts[i.status] ?? 0) + 1;
   const active = [];
+  const templateOf = new Map<number, string>(); // text labels only: the JSON keeps the stored node names
   for (const i of items.filter((i) => i.status === 'active')) {
     const d: ItemDetail = await api.get(`/api/items/${i.id}`);
     const last = d.runs.reduce<ItemDetail['runs'][number] | null>((a, r) => (!a || r.id > a.id ? r : a), null);
     const rd: RunDetail | null = last ? await api.get(`/api/runs/${last.id}`) : null;
+    if (last && rd) templateOf.set(last.id, rd.run.template);
     active.push({
       id: i.id, project_key: i.project_key, project_seq: i.project_seq, title: i.title, run_id: last?.id ?? null, pr_url: last?.pr_url ?? null,
-      template: rd?.run.template ?? null, node: rd?.node_runs.find((n) => n.status === 'running')?.node ?? null,
+      node: rd?.node_runs.find((n) => n.status === 'running')?.node ?? null,
     });
   }
   const waiting = items.filter((i) => i.status === 'queued' && i.open_deps > 0)
@@ -682,7 +693,7 @@ async function status(api: Client, json: boolean, pos: string[]): Promise<number
   out(main ? `main: ${main.status} @ ${main.sha.slice(0, 7)}` : 'main: unchecked');
   out(Object.entries(counts).map(([k, n]) => `${k}: ${n}`).join('  ') || 'no items');
   if (active.length) out('active:');
-  for (const a of active) out(`  ${ref(a)} ${a.title} run ${a.run_id ?? '-'}${a.node ? ` node ${nodeLabel(a.template, a.node)}` : ''}${a.pr_url ? ` ${a.pr_url}` : ''}`);
+  for (const a of active) out(`  ${ref(a)} ${a.title} run ${a.run_id ?? '-'}${a.node ? ` node ${nodeLabel(templateOf.get(a.run_id!), a.node)}` : ''}${a.pr_url ? ` ${a.pr_url}` : ''}`);
   const byId = new Map(items.map((i) => [i.id, i]));
   const runItem = new Map<number, number>();
   if (gates.length) out('open gates:');

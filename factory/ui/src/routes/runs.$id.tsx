@@ -11,7 +11,7 @@ import { FlowGraph } from '@/components/flow/flow-graph';
 import { api, ApiError } from '@/lib/api';
 import { useResource } from '@/lib/events';
 import { formatCost, formatDuration, formatTime } from '@/lib/format';
-import { nodeLabelOf, templateGraph, workflowNodes } from '@/lib/templates';
+import { hasNodeLabels, nodeLabelOf, templateGraph, workflowNodes } from '@/lib/templates';
 
 export const Route = createFileRoute('/runs/$id')({ component: Page });
 
@@ -53,7 +53,7 @@ function RunView({ id }: { id: number }) {
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr_auto_1fr]">
             <dt className="text-muted-foreground">Status</dt><dd><StatusBadge status={run.status} /></dd>
             <dt className="text-muted-foreground">Template</dt><dd>{run.template}</dd>
-            <dt className="text-muted-foreground">Node</dt><dd>{cur ? nodeLabelOf(run.template, cur.node) : '—'}</dd>
+            {hasNodeLabels(run.template) && <><dt className="text-muted-foreground">Node</dt><dd>{cur ? nodeLabelOf(run.template, cur.node) : '—'}</dd></>}
             <dt className="text-muted-foreground">Branch</dt><dd>{run.branch ? <code>{run.branch}</code> : '—'}</dd>
             <dt className="text-muted-foreground">Cost</dt><dd>{formatCost(run.cost_usd)}</dd>
             <dt className="text-muted-foreground">PR</dt><dd>{pr}</dd>
@@ -73,7 +73,7 @@ function RunView({ id }: { id: number }) {
       </Surface>
       {gates.length > 0 && (
         <Surface title="Gates">
-          {gates.map((g) => <GateCard key={g.id} gate={g} />)}
+          {gates.map((g) => <GateCard key={g.id} gate={g} template={run.template} />)}
         </Surface>
       )}
       <ActivityPanel runId={id} template={run.template} />

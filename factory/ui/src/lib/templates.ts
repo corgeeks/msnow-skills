@@ -1,6 +1,8 @@
 import type { Gate, NodeRun, Template } from '../../../src/shared/types.ts';
-import { nodeLabel } from '../../../src/shared/node-labels.ts';
+import { hasNodeLabels, nodeLabel } from '../../../src/shared/node-labels.ts';
 import type { FlowNode } from '@/components/flow/flow-graph';
+
+export { hasNodeLabels };
 
 export interface TemplateGraph {
   nodes: { id: string; label: string }[];
@@ -54,9 +56,9 @@ export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
 export const templateGraph = (t: string): TemplateGraph | undefined =>
   Object.hasOwn(TEMPLATE_GRAPHS, t) ? TEMPLATE_GRAPHS[t as keyof typeof TEMPLATE_GRAPHS] : undefined;
 
-/** A run's node as the pages show it: the label its template's graph gives it; an unknown template or node shows the stored name. */
-export const nodeLabelOf = (template: string, node: string): string =>
-  templateGraph(template)?.nodes.find((n) => n.id === node)?.label ?? node;
+/** A run's node as the pages show it: the label its template's graph gives it; a missing or unknown template, or node, shows the stored name. */
+export const nodeLabelOf = (template: string | undefined, node: string): string =>
+  (template === undefined ? undefined : templateGraph(template)?.nodes.find((n) => n.id === node)?.label) ?? node;
 
 /** Nodes with an open gate on them: the graph shows them as awaiting, and the trace marks their latest row. */
 export const awaitingNodes = (gates: Gate[]): Set<string> =>
