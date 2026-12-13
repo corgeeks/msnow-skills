@@ -31,6 +31,8 @@ commands:
   add --title T [--type task] [--parent id] [--project KEY] [--body B] [--spec path]
       [--tier heavy|standard|light] [--template change|plan|learn|research|decision|design] [--test-cmd c] [--depends-on 1,2] [--ready]
       [--base-branch B]                   build the item and its descendants from origin/B and merge them into B, not the repository's base branch
+  edit <id> [--title T] [--body B | --body-file PATH]
+                                          change a draft or ready item's title or body (also on its page in the UI)
   base <id> --branch B | --none           set or clear an existing item's base branch (its descendants follow; you create the branch and merge it yourself)
   project add KEY --name N [--description D]
                                           create a project (KEY: A-Z then 1-9 of A-Z0-9)
@@ -81,6 +83,7 @@ const COMMANDS: Record<string, Opts> = {
   projects: {},
   move: { project: { type: 'string' }, none: { type: 'boolean' } },
   base: { branch: { type: 'string' }, none: { type: 'boolean' } },
+  edit: { title: { type: 'string' }, body: { type: 'string' }, 'body-file': { type: 'string' } },
   undep: {},
   import: { 'dry-run': { type: 'boolean' } },
   upgrade: { version: { type: 'string' } },
@@ -205,6 +208,19 @@ export async function main(argv: string[]): Promise<number> {
         // a label is never reused: moving back later gives a new number, so say the old one is gone
         out(`#${id}: ${label(from)} -> ${moved ? label(moved) : `${to ?? 'no project'} (moved; the new label could not be read, see factory show ${id})`}${from.project_key ? ` (${label(from)} is retired, not reused)` : ''}`);
         if (d.children.length) out(`${d.children.length} children stay in their projects`);
+        return 0;
+      }
+      case 'edit': {
+        const id = int(one('id'), 'id');
+        if (v.body !== undefined && v['body-file'] !== undefined) throw new UsageError('edit takes --body or --body-file, not both');
+        if (v.title === undefined && v.body === undefined && v['body-file'] === undefined) throw new UsageError('edit takes --title T, --body B or --body-file PATH');
+        if (v.title !== undefined && !(v.title as string).trim()) throw new UsageError('--title must not be empty');
+        const body = v['body-file'] !== undefined ? readFileSync(v['body-file'] as string, 'utf8') : (v.body as string | undefined);
+        const { item }: ItemDetail = await api.get(`/api/items/${id}`);
+        // A run reads the title and body at every step, so text changes stop when work starts.
+        if (item.status !== 'draft' && item.status !== 'ready') { err(`factory: #${id} is ${item.status}; an item's text can be edited only while it is draft or ready`); return 1; }
+        await api.patch(`/api/items/${id}`, { ...(v.title !== undefined && { title: (v.title as string).trim() }), ...(body !== undefined && { body }) });
+        out(`#${id}: ${[v.title !== undefined && 'title', body !== undefined && 'body'].filter(Boolean).join(' and ')} updated`);
         return 0;
       }
       case 'base': {

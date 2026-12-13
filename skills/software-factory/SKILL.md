@@ -33,6 +33,7 @@ Run commands from the target repository root (the CLI reads `.factory/config.jso
 | `add --title T [--body B] [--parent id] [--tier heavy\|standard\|light] [--template change\|plan\|learn\|research\|decision\|design] [--test-cmd c] [--depends-on 1,2] [--spec path] [--type task] [--project KEY] [--ready]` | Create an item; prints its id. |
 | `project add KEY --name N [--description D]`, `projects` | Create / list projects (labels like `KEY-3`). Only when the human asks. |
 | `move <id> --project KEY` or `move <id> --none` | Put an item in a project, move it to another, or out of any. Prints the label change (`#5: FAC-3 -> WEB-1`); the old label is retired. Moves only that item, not its children. Unknown project: exit 1. |
+| `edit <id> [--title T] [--body B \| --body-file PATH]` | Change the title or body of a draft or ready item (refused once it is queued). The human can do the same with **Edit** on the item's page. |
 | `base <id> --branch B` or `base <id> --none` | Set or clear an item's base branch: it and every item under it are built from `origin/B` and merged into `B`, not the repository's base. The human creates and pushes the branch and merges it when the feature is ready; the factory does neither. Only on their word. |
 | `undep <id> <depends-on-id>` | Remove a dependency edge that wrongly blocks an item. |
 | `import <prd-dir> [--dry-run]` | Import a `docs/prd/<name>/` PRD as an item tree. Always `--dry-run` first and show the tree. Needs `yq` and `jq`. |
