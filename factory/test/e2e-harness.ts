@@ -57,7 +57,8 @@ export async function waitFor<T>(pred: () => T, timeoutMs = 15000): Promise<NonN
   }
 }
 
-export async function setupFactory(t: TestContext, opts: { script?: Script } = {}) {
+/** `baseBranch`: the factory's base is that branch of origin, which holds one file (`big.txt`) that `main` does not. */
+export async function setupFactory(t: TestContext, opts: { script?: Script; baseBranch?: string } = {}) {
   const script = opts.script ?? defaultScript;
   const repos = makeRepos();
   const T = repos.dir;
@@ -75,6 +76,13 @@ export async function setupFactory(t: TestContext, opts: { script?: Script } = {
   gitOut(seed, ['add', '-A']);
   gitOut(seed, ['commit', '-qm', 'seed']);
   gitOut(seed, ['push', '-q', 'origin', 'main']);
+  if (opts.baseBranch) {
+    gitOut(seed, ['checkout', '-q', '-b', opts.baseBranch]);
+    writeFileSync(join(seed, 'big.txt'), 'only on the base branch\n');
+    gitOut(seed, ['add', '-A']);
+    gitOut(seed, ['commit', '-qm', 'big']);
+    gitOut(seed, ['push', '-q', 'origin', opts.baseBranch]);
+  }
   rmSync(seed, { recursive: true, force: true });
   gitOut(root, ['pull', '-q']);
 
@@ -88,14 +96,16 @@ export async function setupFactory(t: TestContext, opts: { script?: Script } = {
   const forge = createForge({
     root, mainWorktree: paths.mainWorktree, queue,
     ghCommand: ['env', `FAKE_GH_REMOTE=${origin}`, `FAKE_GH_STATE=${ghState}`, 'GH_PROMPT_DISABLED=1', process.execPath, FAKE_GH],
+    baseBranch: opts.baseBranch,
   });
   await forge.ensureMainWorktree();
-  const committer = createStateCommitter({ db, bus, queue, mainWorktree: paths.mainWorktree, prefix: DEFAULT_CONFIG.git.stateCommitPrefix, debounceSec: 3600 });
+  const committer = createStateCommitter({ db, bus, queue, mainWorktree: paths.mainWorktree, prefix: DEFAULT_CONFIG.git.stateCommitPrefix, debounceSec: 3600, baseBranch: opts.baseBranch });
   const config = {
     ...structuredClone(DEFAULT_CONFIG),
     loop: { ...DEFAULT_CONFIG.loop, maxParallel: 1 },
     caps: { ...DEFAULT_CONFIG.caps, sessionMinutes: 1 },
     defaultTestCmd: 'sh test.sh',
+    git: { ...DEFAULT_CONFIG.git, baseBranch: opts.baseBranch ?? DEFAULT_CONFIG.git.baseBranch },
   };
 
   const prompts: { role: Role; n: number; prompt: string }[] = [];
@@ -142,13 +152,13 @@ export async function setupFactory(t: TestContext, opts: { script?: Script } = {
       });
       return { status: res.status, json: await res.json() as { error?: { code: string; message: string } } };
     },
-    gh(): { prs: Record<string, { state: string; branch: string; body: string; comments: string[] }> } {
+    gh(): { prs: Record<string, { state: string; base?: string; branch: string; body: string; comments: string[] }> } {
       return existsSync(ghState) ? JSON.parse(readFileSync(ghState, 'utf8')) : { prs: {} };
     },
     nodes(runId: number) { return store.listNodeRuns(runId); },
     git: (args: string[]) => gitOut(root, args),
-    queueItem(title = 'add feature') {
-      const item = store.createItem({ title, body: 'b' } as never);
+    queueItem(title = 'add feature', over: { base_branch?: string; parent_id?: number } = {}) {
+      const item = store.createItem({ title, body: 'b', ...over } as never);
       store.transitionItem(item.id, 'draft', 'ready');
       store.transitionItem(item.id, 'ready', 'queued');
       return item;

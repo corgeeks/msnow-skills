@@ -161,10 +161,20 @@ export function createEngine(deps: EngineDeps) {
     const cut = ready.findIndex((i) => !sampled.has(i.id));
     const items = cut < 0 ? ready : ready.slice(0, cut);
     if (items.length < ready.length) again = true; // became eligible during the check (even with no base to dispatch on): tick again, now asking with dispatchable=true
-    const base = greenBase(); // after eligible(): the same synchronous stretch as the dispatches below
-    if (!base) return;
+    // An item under its own base branch (D-174b) is cut from that branch's tip, fetched now. That branch has no health check:
+    // the person who set it owns its state, and the item's own test run still decides. Such items do not wait for a green main.
+    const own = new Map(items.map((i) => [i.id, store.baseBranchOf(i.id)] as const).filter(([, b]) => b !== null && b !== config.git.baseBranch) as [number, string][]);
+    const tips = new Map<string, string>();
+    for (const b of new Set(own.values())) {
+      try { tips.set(b, await forge.remoteSha(b)); } catch (e) { log(`base branch ${b} is not on origin; its items wait`, e); }
+      if (stopped) return;
+    }
+    const main = greenBase(); // after eligible() and the awaits: the same synchronous stretch as the dispatches below
     for (const item of items) {
       if (stopped) return;
+      const branch = own.get(item.id);
+      const base = branch === undefined ? main : tips.get(branch);
+      if (!base) continue;
       try {
         store.transitionItem(item.id, 'queued', 'active');
       } catch (e) {
@@ -174,7 +184,7 @@ export function createEngine(deps: EngineDeps) {
       try {
         const attempt = Math.max(0, ...store.listRuns({ item_id: item.id }).map((r) => r.attempt)) + 1;
         const w = wt.createWorktree(paths.root, { itemId: item.id, attempt, base }); // the tested SHA, never a moving origin/main
-        const run = store.createRun({ item_id: item.id, template: item.template, attempt });
+        const run = store.createRun({ item_id: item.id, template: item.template, attempt, base_branch: branch ?? null });
         store.updateRun(run.id, { branch: w.branch, worktree: w.path, started_at: now() });
         store.transitionRun(run.id, 'pending', 'running');
         launch(run.id);

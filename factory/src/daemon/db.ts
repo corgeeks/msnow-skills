@@ -146,6 +146,9 @@ CREATE INDEX gates_open ON gates(run_id) WHERE closed_at IS NULL;
 INSERT INTO gate_artifacts SELECT * FROM temp.gate_artifacts_keep;
 DROP TABLE temp.gate_artifacts_keep;
 UPDATE gates SET decision = 'changes' WHERE kind = 'plan' AND decision = 'reject';`,
+  // D-174b: an item's own base branch (null = its nearest ancestor's, else config git.baseBranch), and the one a run was cut from.
+  `ALTER TABLE work_items ADD COLUMN base_branch TEXT;
+ALTER TABLE runs ADD COLUMN base_branch TEXT;`,
 ];
 
 export function schemaVersion(db: DatabaseSync): number {

@@ -32,7 +32,7 @@ These siblings are merged and their outputs are in this worktree. Read the relev
 {{sibling_outputs}}
 {{/sibling_outputs}}
 
-## The diff (`origin/main...HEAD`)
+## The diff (`{{base_ref}}...HEAD`)
 
 ```diff
 {{diff}}

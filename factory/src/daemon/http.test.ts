@@ -407,6 +407,11 @@ test('projects: create, list with counts, 400 bad key, 409 duplicate; items carr
   assert.equal((await call('POST', '/api/items', { title: 'u', project_key: 7 })).status, 400);
   const moved = await call('PATCH', `/api/items/${a.json.id}`, { project_key: 'WEB2' });
   assert.deepEqual([moved.json.project_key, moved.json.project_seq], ['WEB2', 1]);
+  // base branch: a plain branch name or null, on create and on patch
+  assert.equal((await call('POST', '/api/items', { title: 'f', base_branch: 'feat/big' })).json.base_branch, 'feat/big');
+  assert.equal((await call('PATCH', `/api/items/${a.json.id}`, { base_branch: 'feat/big' })).json.base_branch, 'feat/big');
+  assert.equal((await call('PATCH', `/api/items/${a.json.id}`, { base_branch: null })).json.base_branch, null);
+  for (const bad of ['-x', 'a b', 'a..b', 7]) assert.equal((await call('PATCH', `/api/items/${a.json.id}`, { base_branch: bad })).status, 400, String(bad));
   assert.deepEqual((await call('GET', '/api/projects')).json.map((x: any) => [x.key, x.counts]),
     [['FAC', { draft: 1 }], ['WEB2', { ready: 1 }]]);
   assert.ok((await call('GET', '/api/events')).json.some((e: any) => e.type === 'project.created' && e.data.key === 'FAC'));

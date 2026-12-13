@@ -2,13 +2,13 @@
 
 Use this when the person says "I want to use the factory in this repo" or close to it ("set up the factory here", "add the factory to this project"). It takes the repository from nothing to a running daemon and stops there.
 
-**Consent rule.** Read-only commands need no asking: `factory --version`, `factory init --check`, `factory init --dry-run`, `git status`, `git ls-remote`, `git push --dry-run`, `gh api` GET calls. Before anything else that changes something (installing the program, `factory init`, the commit and push, a protection change, starting the daemon), say what will change and where, and wait for an explicit yes. Step 4 collects one yes for steps 5 and 6. Anything the person has not agreed to, you do not do.
+**Consent rule.** Read-only commands need no asking: `factory --version`, `factory init --check`, `factory init --dry-run`, `git status`, `git ls-remote`, `git push --dry-run`, `gh api` GET calls. Before anything else that changes something (installing the program, `factory init`, a protection change, starting the daemon, and in shared mode the commit and push), say what will change and where, and wait for an explicit yes. Step 4 collects one yes for steps 5 and 6. Anything the person has not agreed to, you do not do.
 
 **Questions.** Ask only the choices in step 3. Everything else you find out yourself. Never ask the person to run a command you can run.
 
 **Stop means stop.** Whenever this file says stop: report what you found, what the person can do, and end your turn. Do not install, fix, force or route around it. When they say it is fixed, restart from step 2.
 
-Run everything from the target repository's **main checkout** (not a linked worktree), on the `main` branch.
+Run everything from the target repository's **main checkout** (not a linked worktree). Any branch will do, and uncommitted work is no obstacle: with personal state, setup commits nothing and changes no tracked file. Only shared state needs the base branch checked out (step 3).
 
 ## 1. Find the factory program
 
@@ -54,7 +54,7 @@ For each check with `ok: false` and no `optional`, tell the person what is missi
 | `node` | Node older than the program's `engines` (≥ 24.15). They install it. |
 | `git repo` | Not inside a git repository. |
 | `origin` | No GitHub HTTPS (or `git@github.com:`) `origin`. |
-| `origin/main` | `main` is not pushed to `origin`. |
+| `origin/<base>` | The base branch (`main`, or the one given with `--base-branch`) is not pushed to `origin`. |
 | `omp` | `omp` is not on PATH. |
 | `gh` | `gh` is missing or not logged in (`gh auth login --hostname github.com --git-protocol https`). |
 
@@ -62,32 +62,36 @@ For each check with `ok: false` and no `optional`, tell the person what is missi
 
 Then check, read-only, and **stop** with the reason if any fails:
 
-- `git branch --show-current` is `main`, and `git status --short` shows nothing under `.factory/`.
-- Local `main` equals the remote: `git rev-parse main` against `git ls-remote --exit-code origin refs/heads/main`. (`ls-remote` changes nothing locally; do not `git fetch`.) The setup commit goes to `origin/main` and must neither carry other local commits nor sit behind remote ones.
-- Push destination: `git remote get-url --push origin`. Note it; it can differ from the fetch URL. Then `git push --dry-run origin main` must succeed (it proves plain git can authenticate to the push URL, which `gh auth status` does not, e.g. for the `git@github.com:` shorthand). If it fails, show the message and stop.
 - `facts.existing` contains `config.json`, `factory.db` or any other entry: this repository already has factory config or state. Show what exists and **stop**. Do not rewrite it with `--force` and do not start a daemon on it: a daemon resumes interrupted runs and dispatches queued items, which spends money. The person decides how to proceed.
 
 ## 3. Ask the person's choices
 
 Ask these together, each with what was found as the suggested answer. Nothing else.
 
+0. **Base branch**, only when `facts.currentBranch` is not `facts.baseBranch`: the branch of `origin` that every item is built from and merged into. Say what each choice means. `main` (the default): items never see work that exists only on `<currentBranch>`, so planning and building against that work would be wrong until it is merged. `<currentBranch>`: items are cut from it and merged into it, and nothing reaches `main` until the person merges the branch themselves. Suggest `<currentBranch>` when the work they want done depends on it. If they pick a branch other than `main`, run `factory init --check --json --base-branch '<branch>'` again and use that report from here on; it must be pushed to `origin` (the `origin/<branch>` check). Pass `--base-branch '<branch>'` to every later `factory init`.
 1. **Test command**: the check each item runs in its worktree. Suggest the first of `facts.testCommands`; list the others. If none was found, ask for one.
 2. **Design doc**: the planner reads it. Suggest the first of `facts.architectureDocs`, or "none" if empty.
 3. **State, personal or shared**:
-   - **personal** (suggest this): the database stays on this machine, nothing about the factory's work is committed, and the person backs it up.
-   - **shared**: the daemon commits its database to `main` as `factory: state` commits, and clones share it.
+   - **personal** (suggest this): the database and the config stay on this machine. Git ignores all of `.factory/`, so nothing is committed or pushed, on whatever branch they are on, and the person backs the database up.
+   - **shared**: the config is committed to the base branch, the daemon commits its database there as `factory: state` commits, and clones share it.
    - Warn when asking: **a committed database in a public repository is public.** It holds item titles and bodies, run output and every gate note, and switching later does not remove a snapshot already in git history. Check with `gh repo view --json visibility -q .visibility` and say so if the repository is public.
 4. **Port**, only when `facts.port.health` is non-null and its `root` is not this repository: another factory daemon answers on the configured port. Suggest `facts.firstFreePort`. Other conflicts are not questions: if the port is in use and nothing answers as a factory daemon (`free` false, `health` null), or a daemon for **this** repository already answers, report it and **stop**. Otherwise use the effective port, `facts.port.port`, in every later step; it is not necessarily 7317.
-5. **Protection on `main`**, only when `facts.mainProtection` says `branch protection on` or reports rulesets other than `no rulesets` or `rulesets unknown`. The factory pushes state commits straight to `main` and merges PRs with `gh pr merge --squash`, so required reviews, required status checks, push restrictions or rulesets on `main` make merges and state commits fail. Ask whether to turn it off, saying what that means: anyone with write access can push to `main` without review. The merge gate is the person's decision, so protection adds nothing the factory does not already enforce for its own merges.
-   - Before asking, read the real settings: `gh api repos/<owner>/<repo>/branches/main/protection` and, for rulesets, `gh api repos/<owner>/<repo>/rulesets` then `gh api repos/<owner>/<repo>/rulesets/<id>` for each id that `gh api repos/<owner>/<repo>/rules/branches/main` reports (that call lists effective rules only, not scope).
-   - A ruleset whose `conditions.ref_name` covers other branches than `main`, or whose `source_type` is `Organization` or `Enterprise`, cannot be switched off for `main` alone from here. Do not disable it: tell the person which ruleset it is and that they must edit its scope or ask the owner, and **stop**.
+5. **Protection on the base branch**, only when `facts.mainProtection` says `branch protection on` or reports rulesets other than `no rulesets` or `rulesets unknown`. The factory merges PRs with `gh pr merge --squash`, and with shared state it also pushes state commits straight to `main`, so required reviews, required status checks, push restrictions or rulesets on that branch make merges (and state commits) fail. Ask whether to turn it off, saying what that means: anyone with write access can push to that branch without review. The merge gate is the person's decision, so protection adds nothing the factory does not already enforce for its own merges.
+   - Before asking, read the real settings: `gh api repos/<owner>/<repo>/branches/<base>/protection` and, for rulesets, `gh api repos/<owner>/<repo>/rulesets` then `gh api repos/<owner>/<repo>/rulesets/<id>` for each id that `gh api repos/<owner>/<repo>/rules/branches/<base>` reports (that call lists effective rules only, not scope).
+   - A ruleset whose `conditions.ref_name` covers other branches than the base branch, or whose `source_type` is `Organization` or `Enterprise`, cannot be switched off for that branch alone from here. Do not disable it: tell the person which ruleset it is and that they must edit its scope or ask the owner, and **stop**.
    - If `facts.mainProtection` says `unknown`, say you could not read it, and that if the push is rejected later, this is the likely cause.
-   - If they decline the change while protection is on, say that pushes to `main` and merges will fail, and go on only if they still want to.
+   - If they decline the change while protection is on, say that merges (and, with shared state, pushes to the base branch) will fail, and go on only if they still want to.
+
+**If they chose shared state**, the setup commit goes to the base branch on `origin` (`<base>` below; `main` unless they chose another), so check now, read-only, and **stop** with the reason if any fails. With personal state, skip these:
+
+- `git branch --show-current` is `<base>`, and `git status --short` shows nothing under `.factory/`.
+- Local `<base>` equals the remote: `git rev-parse <base>` against `git ls-remote --exit-code origin refs/heads/<base>`. (`ls-remote` changes nothing locally; do not `git fetch`.) The setup commit must neither carry other local commits nor sit behind remote ones.
+- Push destination: `git remote get-url --push origin`. Note it; it can differ from the fetch URL. Then `git push --dry-run origin <base>` must succeed (it proves plain git can authenticate to the push URL, which `gh auth status` does not, e.g. for the `git@github.com:` shorthand). If it fails, show the message.
 
 ## 4. Dry run, then one yes
 
 ```bash
-factory init --test-cmd '<cmd>' (--architecture-doc '<path>' | --no-architecture-doc) --state personal|shared [--port <n>] --dry-run
+factory init --test-cmd '<cmd>' (--architecture-doc '<path>' | --no-architecture-doc) --state personal|shared [--base-branch '<branch>'] [--port <n>] --dry-run
 ```
 
 Pass the test command and the path as **single-quoted literals** (escape an embedded `'` as `'\''`), never inside double quotes: a discovered command may contain `$`, backticks or `;`. Put `--port` only when the port is not the default 7317.
@@ -95,27 +99,33 @@ Pass the test command and the path as **single-quoted literals** (escape an embe
 The dry run writes nothing. Show the person, exactly:
 
 - **Files** the dry run prints, with their contents: `.factory/config.json`, `.factory/.gitignore`, and (only with a port other than 7317) `.factory/config.local.json`, which stays on this machine and is never committed.
-- **The commit**: `Set up the software factory`, containing only `.factory/config.json` and `.factory/.gitignore`, pushed to `origin/main` at the push URL from step 2.
-- **The protection change**, if agreed: the exact calls (`gh api -X DELETE …/branches/main/protection`; for each ruleset that applies to `main` alone, `gh api -X PUT …/rulesets/<id> -F enforcement=disabled`), the ruleset ids and names, and the current settings you read, so they can recreate them.
+- **What git sees.** Personal: nothing. `.factory/.gitignore` is `*`, so git ignores the whole folder, and no commit or push is made. Shared: one commit, `Set up the software factory`, containing only `.factory/config.json` and `.factory/.gitignore`, pushed to `origin/<base>` at the push URL from step 3.
+- **The protection change**, if agreed: the exact calls (`gh api -X DELETE …/branches/<base>/protection`; for each ruleset that applies to that branch alone, `gh api -X PUT …/rulesets/<id> -F enforcement=disabled`), the ruleset ids and names, and the current settings you read, so they can recreate them.
 - **The daemon**: `factory daemon` on the effective port, started in this repository as a long-lived background service. Say how (the harness's service facility, a `systemd --user` unit at `~/.config/systemd/user/factory-<repo>.service`, or a tmux/herdr tab) and any file it creates, and that it keeps running until stopped.
 
 Ask: "Go ahead with all of this?" **Proceed only on an explicit yes.** An answer to a different question, silence, or "sounds fine" about one part is not a yes. If they change anything, run the dry run again.
 
-## 5. Write, commit, push
+## 5. Write (shared: commit and push)
 
 ```bash
 factory init <same flags as the dry run, without --dry-run>
-git add .factory/config.json .factory/.gitignore
-git commit -m "Set up the software factory" -- .factory/config.json .factory/.gitignore
 ```
 
-Protection, only if agreed in step 4, before the push, because protection blocks it: run exactly the calls shown in step 4. Then:
+Protection, only if agreed in step 4: run exactly the calls shown in step 4.
+
+**Personal:** that is all; make no commit. `git status --short -- .factory` must print nothing. If it lists files, the installed program is older than this workflow and wrote a narrower `.gitignore`: leave the files, tell the person they are untracked and that `factory upgrade` followed by `factory init … --force` corrects it, and go on.
+
+**Shared:** change protection before the push, because protection blocks it. Then:
 
 ```bash
-git push origin main
+git add .factory/config.json .factory/.gitignore
+git commit -m "Set up the software factory" -- .factory/config.json .factory/.gitignore
+git push origin <base>
 ```
 
-If the push is rejected, show the message, leave the local commit, and stop. Never `--force`, never push another branch or open a PR to get around it. If any step fails, report it and stop; do not retry differently.
+If the push is rejected, show the message, leave the local commit, and stop. Never `--force`, never push another branch or open a PR to get around it.
+
+If any step fails, report it and stop; do not retry differently.
 
 ## 6. Start the daemon
 
@@ -132,4 +142,4 @@ curl -s http://127.0.0.1:<port>/api/health
 
 ## 7. Stop
 
-Tell the person: the factory is running for this repository on `<port>` (UI at `http://127.0.0.1:<port>`), what was committed and pushed, and what changed on GitHub. Say that adding work items is the next step and that starting them spends money. **Do not add or start any work item**, not even a test one. Wait for them to ask; then use "Writing items" in `SKILL.md`.
+Tell the person: the factory is running for this repository on `<port>` (UI at `http://127.0.0.1:<port>`), which branch it builds from and merges into, what was committed and pushed (with personal state: nothing), and what changed on GitHub. Say that adding work items is the next step and that starting them spends money. **Do not add or start any work item**, not even a test one. Wait for them to ask; then use "Writing items" in `SKILL.md`.

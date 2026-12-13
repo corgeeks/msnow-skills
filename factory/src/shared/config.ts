@@ -10,11 +10,15 @@ export const DEFAULT_CONFIG: Config = {
   },
   caps: { sessionMinutes: 30, sessionCostUsd: 5, itemCostUsd: { heavy: 8, standard: 3, light: 1 } },
   loop: { maxBuildAttempts: 3, maxParallel: 2 },
-  git: { stateCommitPrefix: 'factory: state', stateCommitDebounceSec: 60, commitState: false },
+  git: { stateCommitPrefix: 'factory: state', stateCommitDebounceSec: 60, commitState: false, baseBranch: 'main' },
   defaultTestCmd: 'npm ci --prefix factory --prefer-offline --no-audit --no-fund && npm test --prefix factory && npm run typecheck --prefix factory',
   architectureDoc: 'docs/factory/architecture.md',
   sessions: [],
 };
+
+/** A plain branch name: no leading `-` (an option to git or gh), no `..`, `@{`, spaces or other characters git refuses in a ref. */
+export const isBranchName = (b: unknown): b is string =>
+  typeof b === 'string' && /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/.test(b) && !/\.\.|\/\/|\/$|\.$|\.lock$|\/\./.test(b);
 
 // Maps whose keys are open (any string key, string value).
 const OPEN_MAPS = new Set(['roles.reviewer']);
@@ -90,6 +94,7 @@ export function parseConfig(raw: unknown): Config {
   const c = checkShape(raw);
   const t = badTier(c);
   if (t) throw new Error(`config: caps.itemCostUsd.${t} must be a finite number greater than 0`);
+  if (!isBranchName(c.git.baseBranch)) throw new Error(`config: git.baseBranch must be a branch name such as main or feat/big-thing, not ${JSON.stringify(c.git.baseBranch)}`);
   return c;
 }
 

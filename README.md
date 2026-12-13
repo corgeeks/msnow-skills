@@ -186,17 +186,17 @@ Without the link, use `node <checkout>/factory/src/cli/main.ts <command>` in pla
 
 ### 3. Set up the target repository
 
-**With an agent**, say "I want to use the factory in this repo" in the repository's main checkout. The skill ([`workflows/Setup.md`](skills/software-factory/workflows/Setup.md)):
+**With an agent**, say "I want to use the factory in this repo" in the repository's main checkout, on any branch. With personal state, setup commits nothing and leaves your working tree as it was. The skill ([`workflows/Setup.md`](skills/software-factory/workflows/Setup.md)):
 
 1. finds the program, or installs or upgrades it as in section 2;
 2. runs `factory init --check --json`. For each missing prerequisite (Node, `omp`, `gh` login, GitHub `origin`, `origin/main`) it tells you what to do and stops; it installs or works around nothing;
-3. asks only your choices, each with what it found as the suggestion: the test command, the design doc or none, personal or shared state (with the public-repository warning below), the port if the default is taken by another daemon, and turning off protection on `main` if it found any;
-4. runs `factory init … --dry-run` and shows the files, the commit it will push to `origin/main` and the protection change. It goes on only on your explicit yes;
-5. runs `factory init`, commits `.factory/config.json` and `.factory/.gitignore`, pushes to `origin/main` and, if you agreed, turns protection off with `gh`;
+3. asks only your choices, each with what it found as the suggestion: the base branch if you are not on `main`, the test command, the design doc or none, personal or shared state (with the public-repository warning below), the port if the default is taken by another daemon, and turning off protection on `main` if it found any;
+4. runs `factory init … --dry-run` and shows the files, the protection change and, with shared state, the commit it will push to `origin/main`. It goes on only on your explicit yes;
+5. runs `factory init` and, if you agreed, turns protection off with `gh`. With personal state git ignores all of `.factory/` and nothing is committed. With shared state, which must be set up on `main`, it commits `.factory/config.json` and `.factory/.gitignore` and pushes to `origin/main`;
 6. starts `factory daemon` as a background service and checks `factory status` and that the daemon's health `root` is this repository;
 7. stops. It does not add or start work items, which spends money.
 
-**By hand**: `factory init --check` (in the target repository) lists every missing prerequisite below with the command that fixes it, plus a free port and candidate test commands. `factory init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) --state personal|shared [--port n]` then writes the config and `.gitignore` described here (`--dry-run` shows them first), and you commit and push them yourself. Or write them by hand:
+**By hand**: `factory init --check` (in the target repository) lists every missing prerequisite below with the command that fixes it, plus a free port and candidate test commands. `factory init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) --state personal|shared [--port n]` then writes the config and `.gitignore` described here (`--dry-run` shows them first). With `--state personal` there is nothing to commit; with `--state shared` you commit and push them yourself. Or write them by hand:
 
 Create `.factory/config.json` in the repository root. Every key is optional and unknown keys are rejected; this example sets every key to its default except two target-specific ones: `defaultTestCmd`, which you must replace with your repository's own check (the default runs this repository's tests), and `architectureDoc` (the default is `docs/factory/architecture.md`, this repository's doc; the example's `docs/architecture.md` stands for your own):
 
@@ -210,7 +210,7 @@ Create `.factory/config.json` in the repository root. Every key is optional and 
   },
   "caps": { "sessionMinutes": 30, "sessionCostUsd": 5, "itemCostUsd": { "heavy": 8, "standard": 3, "light": 1 } },
   "loop": { "maxBuildAttempts": 3, "maxParallel": 2 },
-  "git": { "stateCommitPrefix": "factory: state", "stateCommitDebounceSec": 60, "commitState": false },
+  "git": { "stateCommitPrefix": "factory: state", "stateCommitDebounceSec": 60, "commitState": false, "baseBranch": "main" },
   "defaultTestCmd": "npm ci --no-audit --no-fund && npm test",
   "architectureDoc": "docs/architecture.md",
   "sessions": []
@@ -221,14 +221,14 @@ Create `.factory/config.json` in the repository root. Every key is optional and 
 - `roles` — `planner` is parsed but does not select the plan loop's model: the planner session runs at `executor.heavy`, so change that to change the planner. `executor` model per tier (`heavy`, `standard`, `light`); `reviewer` maps an executor's model family to the model that reviews it (an open map). Review always crosses families.
 - `caps` — `sessionMinutes` and `sessionCostUsd` limit one omp session; `itemCostUsd` (per tier, each > 0) limits an item's total spend across runs. At the cap the item stops at a cost gate for you to decide.
 - `loop` — `maxParallel` items at once, `maxBuildAttempts` per run.
-- `git` — `stateCommitPrefix` and `stateCommitDebounceSec` for state commits; `commitState` chooses committed or personal DB (below).
+- `git` — `stateCommitPrefix` and `stateCommitDebounceSec` for state commits; `commitState` chooses committed or personal DB (below); `baseBranch` (default `main`) is the branch of `origin` that items are built from and merged into.
 - `defaultTestCmd` — the test step for any item without its own `--test-cmd`. Runs in the item's worktree.
 - `architectureDoc` — repo-relative path of the design doc the planner reads, or `null` for none. The default points at this repository's doc, so set it or `null`.
 - `sessions` — optional list of session profiles (skills, extensions, persona text); see [the architecture doc](docs/factory/architecture.md).
 
 Per-user settings (your own models, port, `git.commitState`) can go in `.factory/config.local.json`, which overlays `config.json` with the same rules. The daemon refuses to start if that file exists and git does not ignore it.
 
-Create `.factory/.gitignore`:
+Create `.factory/.gitignore`. In personal mode it is one line, `*`: git ignores everything under `.factory/`, the `.gitignore` included, so the factory adds nothing to commit on any branch. In shared mode it lists what stays out of commits:
 
 ```gitignore
 main/
@@ -239,20 +239,34 @@ artifacts/
 *.local.*
 ```
 
-`artifacts/` holds gate review material; `*.local.*` keeps the per-user overlay out of commits. In personal mode also add `factory.db`.
+`artifacts/` holds gate review material; `*.local.*` keeps the per-user overlay out of commits.
+
+**Base branch.** By default every item is cut from `origin/main` and its PR merges into `main`.
+
+*For one piece of work:* give the large item a base branch, and it and every item under it are cut from that branch and merged into it, while other items keep landing on `main`:
+
+```bash
+git push -u origin feat/big-thing                     # you create the branch
+factory add --title "feat(factory): big thing" --template plan --base-branch feat/big-thing
+factory base 42 --branch feat/big-thing               # or set it on an existing item; --none clears it
+```
+
+Children inherit it when they run, so setting it on the parent later covers the children that have not started. The plan gate says where the children will land and gives this command; the choice is yours, and so is merging the feature branch into `main` when the feature is ready. The factory neither creates that branch nor merges it. It does not test a feature branch's own health before dispatching onto it; each item's test run still decides.
+
+*For the whole repository:* to run the factory inside a long-lived feature branch, set `"git": { "baseBranch": "feat/big-thing" }` (`factory init --base-branch feat/big-thing` writes it; it can also go in `config.local.json` for one clone). Items are then cut from `origin/feat/big-thing`, tested and reviewed against it, and merged into it; the health check and, in shared mode, state commits follow it too. Nothing reaches `main` until you merge the feature branch yourself. The branch must exist on `origin`. Change the key only while no run is in progress, and restart the daemon.
 
 **Personal or shared DB.**
 
-- `"commitState": false` (default, personal mode): nothing is committed; `.factory/live/factory.db` is the only copy, so back it up yourself. Add `factory.db` to `.factory/.gitignore`.
+- `"commitState": false` (default, personal mode): nothing is committed, neither the database nor the config; `.factory/live/factory.db` is the only copy, so back it up yourself. To share the config with other clones while keeping the database personal, use the shared-mode `.gitignore` above with `factory.db` added, and commit `config.json` and `.gitignore`.
 - `"commitState": true` (shared mode, opt-in): the daemon snapshots its DB to `.factory/factory.db` and pushes debounced `factory: state` commits straight to `main`. Clones share the state. This repository sets it in `.factory/config.json`.
 
 > **A committed DB in a public repository is public.** It holds item titles and bodies, run output, and every gate note. Use personal mode, or a private repository, if that matters. Switching later does not remove a snapshot already in git history.
 
-Commit `.factory/config.json` and `.factory/.gitignore` and push them to `origin/main`.
+In shared mode, commit `.factory/config.json` and `.factory/.gitignore` and push them to `origin/main`.
 
 **GitHub access.** The daemon reaches GitHub over HTTPS with the `gh` token, never SSH: `git@github.com:owner/repo` remotes are rewritten to HTTPS for its own git calls only, and your remote URL is untouched (D-45). Use an HTTPS `origin` or that `git@github.com:` shorthand; an `ssh://git@github.com/...` origin is not rewritten and would use SSH. Run `gh auth login`, not an SSH agent setup.
 
-**Branch protection.** The daemon pushes state commits to `main` and merges with `gh pr merge --squash`, and the merge gate is your decision (D-21). Turn off branch protection for `main`: no required reviews, no required status checks, no push restrictions, or merges and state commits fail.
+**Branch protection.** The daemon merges with `gh pr merge --squash` and, in shared mode, pushes state commits to `main`, and the merge gate is your decision (D-21). Turn off branch protection for `main`: no required reviews, no required status checks, no push restrictions, or merges and state commits fail.
 
 ### 4. Run it
 
@@ -331,6 +345,7 @@ factory start --all       # queue every ready leaf
 - `add --title T [--type TYPE] [--parent id] [--project KEY] [--body BODY] [--spec path] [--tier heavy|standard|light] [--template change|plan|learn] [--test-cmd c] [--depends-on 1,2] [--ready]` — create an item; prints its id.
 - `project add KEY --name N [--description D]`, `projects` — create and list projects (KEY: A–Z, then up to 9 of A–Z or 0–9).
 - `move <id> (--project KEY | --none)` — put an item in a project, move it to another, or take it out of any. The item gets the next `KEY-n` in the target project (or none); its old label is retired and never reused, so moving back gives a new number. An unknown project exits 1 with `not_found`. **Only that item moves:** its children keep the project they have. Children take a parent's project only when created, so move each child you want to follow.
+- `base <id> (--branch B | --none)` — set or clear an item's base branch (see Base branch above); `add --base-branch B` sets it on a new item. Its descendants follow; runs already started keep their base.
 - `import <prd-dir> [--dry-run]` — import a PRD directory as a work-item tree (needs `yq`, `jq`).
 - `start <id...> | --all` — queue ready leaves (`ready` → `queued`).
 - `forward <gate-id> [--note N]` — accept and move on: Merge (`forward <merge-gate> --note ok`), Keep spending (`forward <cost-gate>`), Create children (`forward <plan-gate>`), Apply proposals (`forward <learn-gate> --note "route 2 skip"`); on a review failure gate opened before D-162, Open PR as-is when the latest test passed at the branch tip. Per gate kind: [Gate actions](docs/factory/architecture.md#5-the-change-loop).

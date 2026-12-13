@@ -35,15 +35,15 @@ const port = values.port !== undefined ? Number(values.port) : config.port;
 if (!config.git.commitState && !existsSync(paths.liveDb) && !existsSync(paths.committedDb)) {
   let tracked: string;
   try {
-    // Inspect the commit just fetched (FETCH_HEAD), not the local origin/main ref, which a fetch refspec may leave stale. Empty output from a successful ls-tree means the path is absent.
-    git(paths.root, ['fetch', 'origin', 'main']);
+    // Inspect the commit just fetched (FETCH_HEAD), not the local remote-tracking ref, which a fetch refspec may leave stale. Empty output from a successful ls-tree means the path is absent.
+    git(paths.root, ['fetch', 'origin', config.git.baseBranch]);
     tracked = git(paths.root, ['ls-tree', '--name-only', 'FETCH_HEAD', '--', '.factory/factory.db']);
   } catch (e) {
-    console.error(`factory: cannot check origin/main for .factory/factory.db: ${(e as Error).message}`);
+    console.error(`factory: cannot check origin/${config.git.baseBranch} for .factory/factory.db: ${(e as Error).message}`);
     process.exit(1);
   }
   if (tracked) {
-    console.error('factory: git.commitState is false and origin/main has .factory/factory.db, but this checkout has none. Pull it first (git pull), then start again.');
+    console.error(`factory: git.commitState is false and origin/${config.git.baseBranch} has .factory/factory.db, but this checkout has none. Pull it first (git pull), then start again.`);
     process.exit(1);
   }
 }
@@ -76,7 +76,7 @@ try {
 }
 
 const queue = createQueue();
-const forge = createForge({ root: paths.root, mainWorktree: paths.mainWorktree, queue });
+const forge = createForge({ root: paths.root, mainWorktree: paths.mainWorktree, queue, baseBranch: config.git.baseBranch });
 try {
   await forge.ensureMainWorktree();
 } catch (e) {
@@ -87,7 +87,7 @@ try {
 }
 const committer = createStateCommitter({
   db, bus, queue, mainWorktree: paths.mainWorktree,
-  prefix: config.git.stateCommitPrefix, debounceSec: config.git.stateCommitDebounceSec, enabled: config.git.commitState,
+  prefix: config.git.stateCommitPrefix, debounceSec: config.git.stateCommitDebounceSec, enabled: config.git.commitState, baseBranch: config.git.baseBranch,
 });
 onShutdown(async () => { committer.stop(); await committer.flush('shutdown'); });
 onShutdown(() => killAllSessions());

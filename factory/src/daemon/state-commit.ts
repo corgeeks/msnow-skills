@@ -28,21 +28,22 @@ function milestones(e: FactoryEvent): string[] {
   }
 }
 
-/** Commits snapshots of the live DB to `main` at milestones (debounced) or on `flush`. `enabled: false` (personal mode, D-60) is a no-op. */
+/** Commits snapshots of the live DB to the base branch (`config.git.baseBranch`, `main` by default) at milestones (debounced) or on `flush`. `enabled: false` (personal mode, D-60) is a no-op. */
 export function createStateCommitter(o: {
   db: DatabaseSync; bus: Bus; queue: Queue; mainWorktree: string;
-  prefix: string; debounceSec: number; enabled?: boolean;
+  prefix: string; debounceSec: number; enabled?: boolean; baseBranch?: string;
 }): { flush(reason?: string): Promise<void>; stop(): void } {
   if (o.enabled === false) return { flush: async () => {}, stop() {} };
   const pending: string[] = [];
   let timer: NodeJS.Timeout | undefined;
   const dbFile = join(o.mainWorktree, '.factory', 'factory.db');
   const g = (args: string[]) => git(o.mainWorktree, args);
+  const base = o.baseBranch ?? 'main';
 
   // Steps 1–6 of one commit attempt; runs unqueued inside the flush job (awaiting a queued method here deadlocks).
   function commitOnce(batch: string[]): void {
     g(['fetch', 'origin', '--prune']);
-    g(['reset', '--hard', 'origin/main']);
+    g(['reset', '--hard', `origin/${base}`]);
     g(['clean', '-fd']);
     mkdirSync(join(o.mainWorktree, '.factory'), { recursive: true });
     snapshot(o.db, dbFile);
@@ -56,7 +57,7 @@ export function createStateCommitter(o: {
     let text = batch.join(', ');
     if (text.length > 200) text = text.slice(0, 199) + '…';
     g([...DAEMON_COMMIT_FLAGS, 'commit', '-m', batch.length ? `${o.prefix} (${text})` : o.prefix]);
-    g(['push', 'origin', 'HEAD:main']);
+    g(['push', 'origin', `HEAD:refs/heads/${base}`]);
   }
 
   function flush(reason?: string): Promise<void> {

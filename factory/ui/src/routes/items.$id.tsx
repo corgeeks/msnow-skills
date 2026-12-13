@@ -56,6 +56,9 @@ function Page() {
           <StatusBadge status={item.status} />
           <Badge variant="outline">{item.template}</Badge>
           <Badge variant="secondary">{item.type}</Badge>
+          {data.base && data.base.from !== 'repository' && (
+            <Badge variant="outline" title={`Built from and merged into ${data.base.branch} (${data.base.from === 'own' ? 'set on this item' : 'from an ancestor'}), not the repository's base branch`}>base: {data.base.branch}</Badge>
+          )}
         </Inline>
         {item.parent_id !== null && (
           <p className="text-sm text-muted-foreground">Parent <Link to="/items/$id" params={{ id: String(item.parent_id) }} className={linkCls}>#{item.parent_id}</Link></p>

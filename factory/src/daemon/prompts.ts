@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs';
 
-/** opinion: the second opinion's findings, '' before there is one; review_findings: after a Request changes, every finding of the latest completed review, else ''; spent/cap: the item's cost meter in dollars; interrupted: an earlier session on this build was cut off; main_moved: after an approved merge that conflicted, the `origin/main` SHA the branch must take in, else ''; output: an artifact template's brief (`templateBrief`), '' for `change`. */
+/** base_ref: the remote-tracking ref the branch was cut from and merges into (`origin/main` unless `git.baseBranch` is set); opinion: the second opinion's findings, '' before there is one; review_findings: after a Request changes, every finding of the latest completed review, else ''; spent/cap: the item's cost meter in dollars; interrupted: an earlier session on this build was cut off; main_moved: after an approved merge that conflicted, the `origin/main` SHA the branch must take in, else ''; output: an artifact template's brief (`templateBrief`), '' for `change`. */
 export interface ExecutorVars {
-  item_id: number; title: string; body: string; spec: string; spec_path: string; test_cmd: string; interrupted: boolean;
+  item_id: number; title: string; body: string; spec: string; spec_path: string; test_cmd: string; base_ref: string; interrupted: boolean;
   human_notes: string; failure_output: string; main_moved: string; opinion: string; review_findings: string; sibling_outputs: string; architecture_doc: string | null; artifacts_dir: string; output_dir: string; spent: string; cap: string; output: string;
 }
 /** focus: an artifact template's review focus, '' for `change`. */
 export interface ReviewerVars {
-  item_id: number; title: string; body: string; spec: string; spec_path: string; test_cmd: string;
+  item_id: number; title: string; body: string; spec: string; spec_path: string; test_cmd: string; base_ref: string;
   diff: string; test_output: string; human_notes: string; sibling_outputs: string; architecture_doc: string | null; focus: string;
 }
 /**

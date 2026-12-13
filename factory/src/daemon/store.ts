@@ -19,9 +19,9 @@ export class NotFoundError extends Error { readonly code = 'not_found'; }
 export type NewItem = Omit<BatchItem, 'ref' | 'parent_ref' | 'depends_on_refs'> & {
   parent_id?: number | null; depends_on?: number[];
 };
-export type ItemPatch = Partial<Pick<WorkItem, 'type' | 'title' | 'body' | 'spec_path' | 'tier' | 'test_cmd' | 'priority' | 'template' | 'project_key'>>;
+export type ItemPatch = Partial<Pick<WorkItem, 'type' | 'title' | 'body' | 'spec_path' | 'tier' | 'test_cmd' | 'priority' | 'template' | 'project_key' | 'base_branch'>>;
 export interface NewProject { key: string; name: string; description?: string }
-export interface NewRun { item_id: number; template: string; attempt?: number }
+export interface NewRun { item_id: number; template: string; attempt?: number; base_branch?: string | null }
 export type RunPatch = Partial<Pick<Run, 'branch' | 'worktree' | 'pr_number' | 'pr_url' | 'head_sha' | 'cost_usd' | 'started_at' | 'ended_at'>>;
 export interface NewNodeRun { run_id: number; node: string; iteration?: number; model?: string | null; session_file?: string | null }
 export type NodeRunPatch = Partial<Pick<NodeRun, 'model' | 'session_file' | 'cost_usd' | 'output' | 'profiles' | 'started_at' | 'ended_at'>>;
@@ -32,7 +32,7 @@ export interface NewGate {
 
 const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 const CLOSED: Record<ItemStatus, boolean> = { draft: false, ready: false, queued: false, active: false, blocked: false, done: true, cancelled: true };
-const ITEM_COLS = ['type', 'title', 'body', 'spec_path', 'tier', 'test_cmd', 'priority', 'template'] as const;
+const ITEM_COLS = ['type', 'title', 'body', 'spec_path', 'tier', 'test_cmd', 'priority', 'template', 'base_branch'] as const;
 const RUN_COLS = ['branch', 'worktree', 'pr_number', 'pr_url', 'head_sha', 'cost_usd', 'started_at', 'ended_at'] as const;
 const NODE_COLS = ['model', 'session_file', 'cost_usd', 'output', 'profiles', 'started_at', 'ended_at'] as const;
 
@@ -120,11 +120,11 @@ export function createStore(db: DatabaseSync, bus: Bus) {
   function insertItem(i: NewItem): number {
     const key = i.project_key ?? null;
     const row = one<{ id: number }>(
-      `INSERT INTO work_items (parent_id, type, title, body, spec_path, tier, test_cmd, priority, template, status, source_ref, project_key, project_seq, closed_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${i.status === 'done' || i.status === 'cancelled' ? NOW : 'NULL'}) RETURNING id`,
+      `INSERT INTO work_items (parent_id, type, title, body, spec_path, tier, test_cmd, priority, template, status, source_ref, project_key, project_seq, base_branch, closed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${i.status === 'done' || i.status === 'cancelled' ? NOW : 'NULL'}) RETURNING id`,
       i.parent_id ?? null, i.type ?? 'task', i.title, i.body ?? '', i.spec_path ?? null, i.tier ?? null,
       i.test_cmd ?? null, i.priority ?? 0, i.template ?? 'change', i.status ?? 'draft', i.source_ref ?? null,
-      key, key === null ? null : nextSeq(key))!;
+      key, key === null ? null : nextSeq(key), i.base_branch ?? null)!;
     return row.id;
   }
 
@@ -329,13 +329,22 @@ export function createStore(db: DatabaseSync, bus: Bus) {
          ORDER BY w.priority DESC, w.id ASC`);
     },
 
+    /** The base branch set on the item or its nearest ancestor that has one; null when none does (the repository's `git.baseBranch` applies). */
+    baseBranchOf(id: number): string | null {
+      return one<{ b: string | null }>(
+        `WITH RECURSIVE up(id, parent_id, base_branch, depth) AS (
+           SELECT id, parent_id, base_branch, 0 FROM work_items WHERE id = ?
+           UNION ALL SELECT w.id, w.parent_id, w.base_branch, up.depth + 1 FROM work_items w JOIN up ON w.id = up.parent_id WHERE up.base_branch IS NULL AND up.depth < 1000)
+         SELECT base_branch AS b FROM up WHERE base_branch IS NOT NULL ORDER BY depth LIMIT 1`, id)?.b ?? null;
+    },
+
     // ── runs ──
     createRun(r: NewRun): Run {
       return mutate(() => {
         const attempt = r.attempt
           ?? one<{ n: number }>(`SELECT coalesce(max(attempt), 0) + 1 AS n FROM runs WHERE item_id = ?`, r.item_id)!.n;
-        const run = one<Run>(`INSERT INTO runs (item_id, template, attempt) VALUES (?, ?, ?) RETURNING *`,
-          r.item_id, r.template, attempt)!;
+        const run = one<Run>(`INSERT INTO runs (item_id, template, attempt, base_branch) VALUES (?, ?, ?, ?) RETURNING *`,
+          r.item_id, r.template, attempt, r.base_branch ?? null)!;
         emit('run.created', { item_id: run.item_id, run_id: run.id }, { ...run });
         return run;
       });

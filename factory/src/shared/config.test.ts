@@ -153,3 +153,11 @@ test('local overlay: a dangling local symlink is an error naming the overlay, no
   symlinkSync(join(dir, 'nowhere.json'), local);
   assert.throws(() => loadConfig(base, local), (e: Error) => e.message.startsWith(local) && /ENOENT/.test(e.message));
 });
+
+test('git.baseBranch defaults to main and must be a plain branch name', () => {
+  assert.equal(parseConfig({}).git.baseBranch, 'main');
+  assert.equal(parseConfig({ git: { baseBranch: 'feat/mvp-3' } }).git.baseBranch, 'feat/mvp-3');
+  for (const bad of ['', '-x', 'a b', 'a..b', 'origin/', 'x.lock', 'a//b', 'HEAD~1', 'a:b', '@{u}']) {
+    assert.throws(() => parseConfig({ git: { baseBranch: bad } }), /git\.baseBranch must be a branch name/, bad);
+  }
+});

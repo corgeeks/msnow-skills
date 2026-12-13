@@ -166,6 +166,8 @@ test('approve creates the children with mapped deps; item ready, run completed, 
   assert.match(g.recommendation!, /^split in three\n\n1\. \*\*first\*\* \(tier: light, template: change, depends on: none\)\n\n {3}\*\*Do:\*\* a/);
   assert.match(g.recommendation!, /3\. \*\*third\*\* \(tier: standard, template: change, depends on: 1, 2, test: `npm test`\)/);
   assert.match(g.recommendation!, /changes were reverted/);
+  // where the children land is said, with the command that changes it; nothing is done for the human
+  assert.match(g.recommendation!, /\*\*Where this lands:\*\* each child merges into `main` on its own, so `main` holds a part-built feature until the last of the 3 is in\. To keep them together on a feature branch, create and push the branch, then run `factory base \d+ --branch <name>` before you approve/);
   assert.ok(f.prompts[0].includes(join(f.repos.dir, 'artifacts', 'runs', String(a.runId))));
   assert.deepEqual(g.artifacts.map((x) => [x.name, x.mime]), [['flow.mmd', 'text/vnd.mermaid']]);
   assert.match(g.recommendation!, /\n\nArtifacts skipped: ` a_b\.exe ` \(unsupported type\)\n\nArtifacts skipped: ` www\.example\.invalid\.exe ` \(unsupported type\)$/); // a Markdown code span on plan gates: never an autolink

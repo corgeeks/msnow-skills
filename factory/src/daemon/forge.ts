@@ -9,7 +9,7 @@ export interface PrState { number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; 
 
 export type Forge = ReturnType<typeof createForge>;
 
-export function createForge(o: { root: string; mainWorktree: string; queue: Queue; ghCommand?: string[] }) {
+export function createForge(o: { root: string; mainWorktree: string; queue: Queue; ghCommand?: string[]; baseBranch?: string }) {
   const cmd = o.ghCommand ?? ['gh'];
   const run = <T>(fn: () => T | Promise<T>) => o.queue.run(fn);
 
@@ -37,9 +37,10 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
     }
   };
 
+  const base = o.baseBranch ?? 'main'; // config.git.baseBranch: what `.factory/main` tracks and PRs target
   const fetchNow = () => { git(o.root, ['fetch', 'origin', '--prune']); };
   const resetNow = () => {
-    git(o.mainWorktree, ['reset', '--hard', 'origin/main']);
+    git(o.mainWorktree, ['reset', '--hard', `origin/${base}`]);
     git(o.mainWorktree, ['clean', '-fd']);
   };
   const syncNow = () => { fetchNow(); resetNow(); };
@@ -63,7 +64,7 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
       // Missing dir = not registered; `worktree prune` clears stale admin entries first.
       if (!existsSync(o.mainWorktree)) {
         git(o.root, ['worktree', 'prune']);
-        git(o.root, ['worktree', 'add', '--detach', o.mainWorktree, 'origin/main']);
+        git(o.root, ['worktree', 'add', '--detach', o.mainWorktree, `origin/${base}`]);
       } else resetNow();
     }),
     fetch: () => run(fetchNow),
@@ -78,8 +79,11 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
     pushBranch: (worktreePath: string, branch: string, sha?: string) => run(() => {
       git(worktreePath, ['push', '--force-with-lease', 'origin', sha ? `${sha}:refs/heads/${branch}` : branch]);
     }),
-    openPr: async (p: { branch: string; title: string; body: string }) => {
-      const out = withBody(p.body, (f) => gh(['pr', 'create', '--base', 'main', '--head', p.branch, '--title', p.title, '--body-file', f]));
+    /** Fetches origin and returns the tip of `origin/<branch>`, in the queue. Throws when origin has no such branch. */
+    remoteSha: (branch: string) => run(() => { fetchNow(); return git(o.root, ['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`]); }),
+    /** `base`: the branch the PR merges into; the forge's own base branch when absent. */
+    openPr: async (p: { branch: string; title: string; body: string; base?: string }) => {
+      const out = withBody(p.body, (f) => gh(['pr', 'create', '--base', p.base ?? base, '--head', p.branch, '--title', p.title, '--body-file', f]));
       const url = out.trim().split('\n').at(-1)!.trim();
       const m = /\/pull\/(\d+)$/.exec(url);
       if (!m) throw new Error(`gh pr create: no PR URL in output: ${out}`);

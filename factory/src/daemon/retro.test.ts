@@ -6,7 +6,7 @@ import type { NodeRun, Run } from '../shared/types.ts';
 const T0 = '2026-01-01T00:00:00.000Z';
 const T60 = '2026-01-01T00:01:00.000Z';
 const run: Run = {
-  id: 1, item_id: 1, template: 'change', attempt: 1, status: 'merged' as Run['status'],
+  id: 1, item_id: 1, template: 'change', attempt: 1, status: 'merged' as Run['status'], base_branch: null,
   branch: null, worktree: null, pr_number: null, pr_url: null, head_sha: null,
   cost_usd: 0, started_at: T0, ended_at: T60,
 };

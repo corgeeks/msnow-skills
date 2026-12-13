@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DAEMON_COMMIT_FLAGS, git } from '../../src/daemon/git.ts';
 
-interface Pr { number: number; branch: string; title: string; body: string; state: 'OPEN' | 'CLOSED' | 'MERGED'; comments: string[]; unknownViews?: number; headSha?: string }
+interface Pr { number: number; base?: string; branch: string; title: string; body: string; state: 'OPEN' | 'CLOSED' | 'MERGED'; comments: string[]; unknownViews?: number; headSha?: string }
 interface State { next: number; prs: Record<string, Pr> }
 
 const remote = process.env.FAKE_GH_REMOTE!;
@@ -36,10 +36,10 @@ const pr = (n: string | undefined) => state.prs[n ?? ''] ?? die(1, `fake-gh: no 
 switch (sub) {
   case 'create': {
     const { flags } = parse(['base', 'head', 'title', 'body-file']);
-    if (flags.base !== 'main') die(2, 'fake-gh: --base must be main');
+    if (!flags.base || !remoteSha(flags.base)) die(1, `fake-gh: base branch ${flags.base} not on remote`);
     if (!flags.head || !remoteSha(flags.head)) die(1, `fake-gh: head branch ${flags.head} not on remote`);
     const n = state.next++;
-    state.prs[n] = { number: n, branch: flags.head, title: flags.title ?? '', body: readFileSync(flags['body-file'], 'utf8'), state: 'OPEN', comments: [] };
+    state.prs[n] = { number: n, base: flags.base, branch: flags.head, title: flags.title ?? '', body: readFileSync(flags['body-file'], 'utf8'), state: 'OPEN', comments: [] };
     save();
     process.stdout.write(`https://github.com/fake/repo/pull/${n}\n`);
     break;
@@ -71,10 +71,10 @@ switch (sub) {
     try {
       git(dir, ['clone', '-q', remote, 'w']);
       const w = join(dir, 'w');
-      git(w, ['checkout', 'main']);
+      git(w, ['checkout', p.base ?? 'main']);
       git(w, ['merge', '--squash', `origin/${p.branch}`]);
       git(w, [...DAEMON_COMMIT_FLAGS, 'commit', '-m', flags.subject ?? 'branch commit subject']); // without --subject GitHub may use the branch's own subject
-      git(w, ['push', 'origin', 'main']);
+      git(w, ['push', 'origin', p.base ?? 'main']);
     } catch (e) {
       die(1, `fake-gh: merge failed: ${(e as Error).message}`);
     } finally {
