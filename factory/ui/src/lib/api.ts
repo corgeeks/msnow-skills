@@ -45,5 +45,19 @@ export async function postJson<T>(url: string, body: unknown): Promise<T> {
   return data as T;
 }
 
+/** Changes an item's title or body (`PATCH /api/items/:id`). The page refetches on the `item.updated` event. */
+export async function patchItem(id: number, patch: { title?: string; body?: string }): Promise<WorkItem> {
+  const res = await fetch(`/api/items/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) });
+  const data = await res.json().catch(() => undefined);
+  if (!res.ok) {
+    const e = data?.error;
+    throw new ApiError(res.status, e?.code ?? 'http_error', e?.message ?? `${res.status} ${res.statusText}`);
+  }
+  return data as WorkItem;
+}
+
+/** An item's text can be edited until work on it starts: a run reads the title and body at every step. */
+export const EDITABLE: readonly ItemStatus[] = ['draft', 'ready'];
+
 export const decideGate = (id: number, action: Direction, note?: string) =>
   postJson<Gate>(`/api/gates/${id}/decision`, { action, note: note || undefined });

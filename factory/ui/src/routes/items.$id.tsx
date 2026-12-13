@@ -1,11 +1,14 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
-import { api, ApiError } from '@/lib/api';
+import { api, ApiError, EDITABLE, patchItem, type WorkItem } from '@/lib/api';
 import { useResource } from '@/lib/events';
 import { itemLabel } from '@/lib/item-tree';
 import { formatCost, formatTime } from '@/lib/format';
 import { StatusBadge } from '@/components/status-badge';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import { IssueTable } from '@/components/items/issue-table';
 import { Stack, Inline, Surface } from '@/components/layout';
 import { Markdown } from '@/components/markdown';
@@ -25,9 +28,51 @@ function NotFound() {
   );
 }
 
+/** Title and body as plain text fields. Saves only what changed; the page shows the new text when the `item.updated` event arrives. */
+function EditItem({ item, onDone }: { item: WorkItem; onDone: () => void }) {
+  const [title, setTitle] = useState(item.title);
+  const [body, setBody] = useState(item.body);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
+  const changed = { ...(title.trim() !== item.title && { title: title.trim() }), ...(body !== item.body && { body }) };
+  const dirty = Object.keys(changed).length > 0;
+  const save = async () => {
+    setPending(true);
+    setError(undefined);
+    try {
+      if (dirty) await patchItem(item.id, changed);
+      onDone();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setPending(false);
+    }
+  };
+  return (
+    <Surface title={`Edit #${item.id}`}>
+      <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+        <label className="block space-y-1 text-sm">
+          <span className="font-medium">Title</span>
+          <Input value={title} disabled={pending} required onChange={(e) => setTitle(e.target.value)} />
+        </label>
+        <label className="block space-y-1 text-sm">
+          <span className="font-medium">Body (Markdown)</span>
+          <Textarea value={body} disabled={pending} rows={Math.min(40, Math.max(12, body.split('\n').length + 2))} className="font-mono text-sm" onChange={(e) => setBody(e.target.value)} />
+        </label>
+        {error && <p role="alert" className="text-destructive text-sm">Not saved: {error}</p>}
+        <Inline space="100">
+          <Button type="submit" size="sm" disabled={pending || !title.trim() || !dirty}>{pending ? 'Saving…' : 'Save'}</Button>
+          <Button type="button" size="sm" variant="ghost" disabled={pending} onClick={onDone}>Cancel</Button>
+          {!dirty && <span className="text-muted-foreground text-xs">No changes</span>}
+        </Inline>
+      </form>
+    </Surface>
+  );
+}
+
 function Page() {
   const id = Number(Route.useParams().id);
   const valid = Number.isInteger(id) && id > 0;
+  const [editing, setEditing] = useState(false);
   const { data, error } = useResource(valid ? api.item(id) : null, {
     refetchOn: ['item.created', 'item.updated', 'run.created', 'run.updated'],
   });
@@ -59,6 +104,7 @@ function Page() {
           {data.base && data.base.from !== 'repository' && (
             <Badge variant="outline" title={`Built from and merged into ${data.base.branch} (${data.base.from === 'own' ? 'set on this item' : 'from an ancestor'}), not the repository's base branch`}>base: {data.base.branch}</Badge>
           )}
+          {EDITABLE.includes(item.status) && !editing && <Button size="sm" variant="outline" onClick={() => setEditing(true)}>Edit</Button>}
         </Inline>
         {item.parent_id !== null && (
           <p className="text-sm text-muted-foreground">Parent <Link to="/items/$id" params={{ id: String(item.parent_id) }} className={linkCls}>#{item.parent_id}</Link></p>
@@ -76,7 +122,9 @@ function Page() {
         </dl>
       </Surface>
 
-      <Markdown text={item.body} acceptance />
+      {editing && EDITABLE.includes(item.status)
+        ? <EditItem key={item.id} item={item} onDone={() => setEditing(false)} />
+        : <Markdown text={item.body} acceptance />}
 
       {outputs && (
         <Surface title="Outputs">
