@@ -370,6 +370,16 @@ factory upgrade                    # newest published release; --version X.Y.Z i
 `factory upgrade` downloads the new release's own installer and runs it: it unpacks the new version next to the old one and moves `current` and the shim to it, keeping the previous version. A running daemon keeps its old files until you restart it. To repair a damaged install, run the skill's `install-factory.sh --version <the installed version>`: it unpacks that release again over the broken copy. In a msnow-skills checkout, update with `git pull`, `npm ci --prefix factory` and `npm run build:ui --prefix factory` instead (`factory upgrade` refuses there).
 
 Then stop the running daemon (Ctrl-C, or `systemctl --user restart factory`) and start it again in each target repository. Database migrations run when the daemon opens its DB and are forward-only: there is no downgrade, so after upgrading do not run an older version against the same DB, including with `factory upgrade --version`.
+**Run from a checkout instead (`factory link`).** When you are changing the factory itself, a release for every change is too slow. Link the `factory` on your PATH to a msnow-skills checkout, and every repository on the machine runs that checkout's code:
+
+```bash
+node /path/to/msnow-skills/factory/src/cli/main.ts link   # link the checkout this runs from
+factory link /path/to/msnow-skills                        # or, with a factory already on PATH
+factory unlink                                            # back to the newest installed release
+```
+
+`link` points the installer's `current` at the checkout (and writes the launcher if the machine has none); it downloads and builds nothing. Then restart each daemon. After that a change to the daemon or the CLI needs only a daemon restart, and a change to the UI needs `npm run build:ui --prefix factory` in the checkout. While linked, `factory --version` prints `dev` and `factory upgrade` refuses. The link follows whatever is checked out there, so a branch switch or a half-finished edit is what every repository runs, and a database that a newer checkout has migrated cannot be opened by an older release after `unlink`. The skill files in a target repository are separate: they are the copy `npx skills add` made.
+
 
 ### 6. CI/CD for the target repository
 
