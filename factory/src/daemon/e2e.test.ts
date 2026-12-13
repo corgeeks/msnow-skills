@@ -332,9 +332,13 @@ test('e2e', { concurrency: 1 }, async (t) => {
     const inMain = () => { f.git(['fetch', '-q', 'origin']); return f.git(['ls-tree', '-r', '--name-only', 'origin/main']); };
     const build = async (n: number) => (await waitFor(() => f.prompts.find((p) => p.role === 'build' && p.n === n))).prompt;
 
-    await f.decide((await nextGate('merge')).id, 'approve'); // research
+    const rg = await nextGate('research'); // D-179: a research gate, no PR
+    assert.equal(rg.pr_number ?? null, null);
+    await f.decide(rg.id, 'approve');
     const research = outputDir(await build(1));
     await waitFor(() => inMain().includes(`${research}/README.md`));
+    assert.equal(f.git(['log', '-1', '--format=%s', 'origin/main', '--', research]), `Survey the options (#${kids[0].id})`);
+    assert.equal(f.git(['ls-remote', 'origin', f.store.listRuns({ item_id: kids[0].id })[0].branch!]), ''); // never pushed
 
     const dg = await nextGate('decision');
     assert.ok(dg.recommendation!.includes('### Option 2: b'));
