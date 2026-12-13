@@ -135,8 +135,9 @@ const ARTIFACTS = 'docs/factory/artifacts';
  * The PR title of an item, which is also the squash subject on `main` (D-171). An item title that is a Conventional Commit header
  * (`type(scope)!: description`) keeps its prefix, with the item id after it: `feat(factory): #170 move items`. Any other title is `#170 title`.
  */
+export const CONVENTIONAL_HEADER = /^([a-z]+(?:\([^()\s]+\))?!?): +(\S.*)$/s;
 export const prTitle = (id: number, title: string) => {
-  const m = /^([a-z]+(?:\([^()\s]+\))?!?): +(\S.*)$/s.exec(title);
+  const m = CONVENTIONAL_HEADER.exec(title);
   return m ? `${m[1]}: #${id} ${m[2]}` : `#${id} ${title}`;
 };
 

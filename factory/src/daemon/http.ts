@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
-import { artifactMime, itemOutputs, MAX_FILE, MAX_README, symlinked } from './artifacts.ts';
+import { artifactMime, CONVENTIONAL_HEADER, itemOutputs, MAX_FILE, MAX_README, symlinked } from './artifacts.ts';
 import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
 import { git, gitBlob } from './git.ts';
@@ -112,6 +112,10 @@ function checkAction(store: Store, gateId: number, decision: GateDecision, note:
   const a = actions.find((x) => x.decision === decision);
   if (!a) bad(`${decision} does not apply to ${cls ? `a ${cls} gate` : 'this gate'}; allowed: ${actions.map((x) => x.decision).join(', ')}`);
   if (a!.noteRequired && !note?.trim()) bad(`${decision} on a ${cls} gate needs a note`);
+  // D-179: Accept commits straight to the base branch with the item's title as the subject, past the hook and the PR title check (D-171a).
+  const item = gate.kind === 'research' && decision === 'approve' ? store.getItem(store.getRun(gate.run_id).item_id) : undefined;
+  if (item && !CONVENTIONAL_HEADER.test(item.title))
+    bad(`Accept commits "${item.title} (#${item.id})" to the base branch, which is not a Conventional Commit subject (D-171a); retitle item #${item.id} as "type(scope): description" and Accept again`);
 }
 
 /** Why override is refused, or undefined if allowed: only on review-budget gates, and only if the run's latest test passed on exactly the commit the run branch points at. */

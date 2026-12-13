@@ -667,7 +667,9 @@ test('research (D-121): the check reads committed regular files at the tested he
   const f = setup(t, { script: () => ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p ${dir} " ${dir}" && ${headings} > ${dir}/real.md && ln -sf real.md ${dir}/README.md && echo x > " ${dir}/x.md"`] });
   const dir = artifactDir(f.item);
   await runChange(f.ctx, RESEARCH);
-  assert.equal(JSON.parse(f.row('test', 1)!.output!).tail, `${dir}/README.md is missing or not a regular file\n ${dir}/x.md is outside ${dir}/`);
+  // D-179: and Accept would commit a symlink the research gate cannot show.
+  assert.equal(JSON.parse(f.row('test', 1)!.output!).tail,
+    `${dir}/README.md is missing or not a regular file\n ${dir}/x.md is outside ${dir}/\n"${dir}/README.md" is not a regular file; the research gate cannot show it`);
 });
 
 const ADR = '# Use X\n\nStatus: Proposed\n\n## Context\nc\n## Options\n### Option 1: X\np\n### Option 2: Y\np\n## Recommendation\nX\n';

@@ -334,10 +334,25 @@ test('e2e', { concurrency: 1 }, async (t) => {
 
     const rg = await nextGate('research'); // D-179: a research gate, no PR
     assert.equal(rg.pr_number ?? null, null);
-    await f.decide(rg.id, 'approve');
     const research = outputDir(await build(1));
+    // The API shows the folder from the checked commit, so a later change in the worktree does not alter what Accept commits.
+    const api = async (path: string, init?: RequestInit) => fetch(`${f.base}${path}`, init);
+    const view = (await (await api('/api/gates?open=1')).json() as { id: number; document?: { dir: string; readme: string | null; files: { path: string }[] } }[]).find((g) => g.id === rg.id)!;
+    assert.equal(view.document!.dir, research);
+    assert.ok(view.document!.readme!.startsWith('# Survey'));
+    const readme = await (await api(`/api/gates/${rg.id}/files/README.md`)).text();
+    writeFileSync(join(f.store.getRun(rg.run_id).worktree!, research, 'README.md'), 'changed after the gate\n');
+    assert.equal(await (await api(`/api/gates/${rg.id}/files/README.md`)).text(), readme);
+    // Accept refuses a title that is no Conventional Commit; the gate stays open for a retitle.
+    const refused = await f.rawDecide(rg.id, 'approve');
+    assert.equal(refused.status, 400);
+    assert.match(refused.json.error!.message, /not a Conventional Commit subject/);
+    const retitled = await api(`/api/items/${kids[0].id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'docs: survey the options' }) });
+    assert.equal(retitled.status, 200);
+    await f.decide(rg.id, 'approve');
     await waitFor(() => inMain().includes(`${research}/README.md`));
-    assert.equal(f.git(['log', '-1', '--format=%s', 'origin/main', '--', research]), `Survey the options (#${kids[0].id})`);
+    assert.equal(f.git(['log', '-1', '--format=%s', 'origin/main', '--', research]), `docs: survey the options (#${kids[0].id})`);
+    assert.equal(f.git(['show', `origin/main:${research}/README.md`]) + '\n', readme);
     assert.equal(f.git(['ls-remote', 'origin', f.store.listRuns({ item_id: kids[0].id })[0].branch!]), ''); // never pushed
 
     const dg = await nextGate('decision');

@@ -351,8 +351,15 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
     return check(changed, readAt(w, head), art(i).artifact_dir);
   };
   // The test node of an artifact template: the check, then the item's own test_cmd if set; same result shape as runTest.
+  // D-179: Accept commits the whole folder, so every entry must be one the research gate can show: a regular file within MAX_FILE.
+  const unshowable = (w: string, head: string, dir: string): string[] =>
+    git(w, ['ls-tree', '-r', '-l', '-z', head, '--', `:(literal)${dir}/`], raw).split('\0').filter(Boolean).flatMap((e) => {
+      const m = /^(\d+) \w+ [0-9a-f]+ +(-|\d+)\t([\s\S]*)$/.exec(e)!;
+      if (m[1] !== '100644' && m[1] !== '100755') return [`${JSON.stringify(m[3])} is not a regular file; the research gate cannot show it`];
+      return Number(m[2]) > MAX_FILE ? [`${JSON.stringify(m[3])} is over ${MAX_FILE >> 20} MiB; the research gate cannot show it`] : [];
+    }).slice(0, MAX_LISTED);
   const checkArtifact = async (p: ArtifactProfile, i: WorkItem, w: string, head: string): Promise<{ code: number | string; tail: string }> => {
-    const reasons = reasonsAt(p.checkArtifact, i, w, head);
+    const reasons = [...reasonsAt(p.checkArtifact, i, w, head), ...(p.commitOnAccept ? unshowable(w, head, art(i).artifact_dir) : [])];
     if (reasons.length) return { code: 1, tail: reasons.join('\n') };
     return i.test_cmd ? runTest(i.test_cmd, w) : { code: 0, tail: `artifact check of ${art(i).artifact_dir}/ passed` };
   };
