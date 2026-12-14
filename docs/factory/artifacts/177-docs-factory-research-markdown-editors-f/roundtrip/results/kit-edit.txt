@@ -1,0 +1,48 @@
+--- edit text node containing "Setext Title" (found=true); changed lines:
+1,2c1
+< Setext Title
+< =====
+---
+> # Setext Title EDIT
+
+--- edit text node containing "Intro with a " (found=true); changed lines:
+4c4
+< Intro with a [ref] link and a note[^1].  
+---
+> Intro with a  EDIT[ref] link and a note[^1].\
+
+--- edit text node containing "item one" (found=true); changed lines:
+7,8c7
+< * item one
+< * item two
+---
+> - item one EDIT
+10c9,11
+< * loose item
+---
+> - item two
+> 
+> - loose item
+
+--- edit text node containing "cell1" (found=true); changed lines:
+12,14c12,14
+< | a | b |
+< | - | - |
+< | cell1 | cell2 |
+---
+> | a          | b     |
+> | ---------- | ----- |
+> | cell1 EDIT | cell2 |
+
+--- edit text node containing "criterion" (found=true); changed lines:
+22c22
+< - [ ] criterion  
+---
+> - [ ] criterion EDIT
+
+--- edit text node containing "route 1 committed" (found=true); changed lines:
+26c26
+< route 2 skip
+---
+> route 2 skip EDIT
+

@@ -1,0 +1,1 @@
+{"name":"f177-kit","private":true,"type":"module","dependencies":{"@react-markdown-kit/editor":"0.2.0","@react-markdown-kit/renderer":"0.1.0","react":"19.3.1","react-dom":"19.3.1","jsdom":"31.3.0","unified":"11.0.5","remark-parse":"11.0.0","remark-gfm":"4.0.1","remark-rehype":"11.1.2","rehype-stringify":"10.0.1"}}

@@ -7,3 +7,7 @@ lexical: initial=183 KB gz, lazy=0 KB gz, js files=1
 mdxeditor: initial=500 KB gz, lazy=394 KB gz, js files=113
 plate: initial=375 KB gz, lazy=0 KB gz, js files=1
 tiptap: initial=226 KB gz, lazy=0 KB gz, js files=1
+
+# Added in the second revision (same vbuild.mjs, Vite 8, gzip via node zlib; entries/kit.jsx, entries/livemd.jsx)
+kit: initial=173 KB gz, lazy=0 KB gz, js files=1   (@react-markdown-kit/editor 0.2.0 + renderer 0.1.0 gfm preset; includes react-dom 66 KB; styles.css 6.0 KB raw / 1.7 KB gz, not imported by the entry count above)
+livemd: initial=330 KB gz, lazy=1887 KB gz, js files=190   (@latentic/live-markdown 0.7.1 CodeMirrorMarkdownEditor mode="wysiwyg"; includes react-dom 66 KB; lazy chunks are KaTeX/Mermaid diagram chunks)
