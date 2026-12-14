@@ -99,7 +99,7 @@ const RunTitle = ({ d }: { d: ActiveRun }) => (
 function RunSurface({ d, latest }: { d: ActiveRun; latest: Activity | undefined }) {
   const { run, node_runs, gates } = d;
   const cur = node_runs.findLast((n) => n.status === 'running');
-  const graph = templateGraph(run.template);
+  const graph = templateGraph(run.template, node_runs);
   return (
     <Surface data-run={run.id} title={<RunTitle d={d} />}>
       <Inline space="200" className="text-sm">

@@ -85,6 +85,9 @@ export function gitBytes(cwd: string, args: string[], max: number): Promise<{ da
   });
 }
 
+/** A push refused because the remote moved: re-fetch and try again. `incorrect old value`: the remote moved after ref advertisement (mid-push race). */
+export const NON_FAST_FORWARD = /non-fast-forward|\[rejected\]|fetch first|incorrect old value/;
+
 export interface Queue { run<T>(fn: () => Promise<T> | T): Promise<T> }
 
 export function createQueue(): Queue {

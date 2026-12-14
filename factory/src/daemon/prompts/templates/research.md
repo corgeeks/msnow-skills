@@ -7,3 +7,5 @@ This item's deliverable is a research document, not code. Write `{{artifact_dir}
 - `## Recommendation`: what you would do, and which findings it rests on.
 
 Supporting files (data, scripts, longer excerpts) may go in the same folder. Change nothing outside `{{artifact_dir}}/`. The factory checks that `README.md` exists with every heading above and that no changed file is outside the folder; a failed check is a failed attempt.
+
+This item ends at a research gate, not a pull request: once the check passes and the second opinion is answered, a human reads the document there. Accept commits the folder as it is to the base branch; Revise sends it back to you with a note.

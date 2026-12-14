@@ -194,6 +194,19 @@ test('status and show list each open gate\'s actions with consequences; an ineli
   store.decideGate(review.id, 'reject');
 });
 
+test('status and show list Accept, Revise and Discard for a research gate (D-179)', async () => {
+  const { item, gate } = await openGate('RG1', 'research_gate', 'research');
+  for (const args of [['status'], ['show', String(item)]]) {
+    assert.equal(await run(...args), 0, stderr);
+    const lines = stdout.split('\n');
+    const a = lines.slice(lines.findIndex((l) => l.includes(`gate #${gate.id} `)) + 1).filter((l) => l.startsWith('    ')).slice(0, 3);
+    assert.match(a[0], /^    forward  Accept: Commits the run's artifact folder/);
+    assert.match(a[1], /^    back  Revise: .*\d+ build\/test attempts? allowed after this\. \(note → Builder and reviewer prompts\.\)$/);
+    assert.match(a[2], /^    stop  Discard: /);
+  }
+  store.decideGate(gate.id, 'reject');
+});
+
 test('undep removes a dependency; missing edge exits 1', async () => {
   const a = await add('--title', 'UA');
   const b = await add('--title', 'UB', '--depends-on', String(a));

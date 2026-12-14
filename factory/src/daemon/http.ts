@@ -1,17 +1,17 @@
 import http from 'node:http';
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
-import { itemOutputs, symlinked } from './artifacts.ts';
+import { artifactMime, CONVENTIONAL_HEADER, itemOutputs, MAX_FILE, MAX_README, symlinked } from './artifacts.ts';
 import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
-import { git } from './git.ts';
+import { git, gitBlob } from './git.ts';
 import { isBranchName } from '../shared/config.ts';
-import { buildBudget, testedSha } from './template-change.ts';
+import { buildBudget, checkedFolder, testedSha } from './template-change.ts';
 import { costGateSpend, itemCap, stepInput } from './run-kit.ts';
 import { RouteError, challengeOf, checkProjects, learnOf, resolveRoutes } from './template-learn.ts';
 import { ConflictError, CycleError, NotFoundError, type Store } from './store.ts';
 import type { Bus } from './bus.ts';
-import { ITEM_STATUSES, PROJECT_KEY, TEMPLATES, TIERS, isCostGate, type Config, type Direction, type FactoryEvent, type Gate, type GateActionView, type GateDecision, type GateView, type GateWithPr, type MainHealth } from '../shared/types.ts';
+import { ITEM_STATUSES, PROJECT_KEY, TEMPLATES, TIERS, isCostGate, type Config, type Direction, type FactoryEvent, type Gate, type GateActionView, type GateDecision, type GateDocument, type GateView, type GateWithPr, type MainHealth } from '../shared/types.ts';
 import { GATE_ACTIONS, consequenceOf, gateClass, takenAction, type GateAction, type GateLive } from '../shared/gate-actions.ts';
 
 class BadRequest extends Error {}
@@ -112,6 +112,10 @@ function checkAction(store: Store, gateId: number, decision: GateDecision, note:
   const a = actions.find((x) => x.decision === decision);
   if (!a) bad(`${decision} does not apply to ${cls ? `a ${cls} gate` : 'this gate'}; allowed: ${actions.map((x) => x.decision).join(', ')}`);
   if (a!.noteRequired && !note?.trim()) bad(`${decision} on a ${cls} gate needs a note`);
+  // D-179: Accept commits straight to the base branch with the item's title as the subject, past the hook and the PR title check (D-171a).
+  const item = gate.kind === 'research' && decision === 'approve' ? store.getItem(store.getRun(gate.run_id).item_id) : undefined;
+  if (item && !CONVENTIONAL_HEADER.test(item.title))
+    bad(`Accept commits "${item.title} (#${item.id})" to the base branch, which is not a Conventional Commit subject (D-171a); retitle item #${item.id} as "type(scope): description" and Accept again`);
 }
 
 /** Why override is refused, or undefined if allowed: only on review-budget gates, and only if the run's latest test passed on exactly the commit the run branch points at. */
@@ -126,6 +130,36 @@ function overrideReason(store: Store, root: string, gateId: number): string | un
   let tip: string | undefined;
   try { tip = git(root, ['rev-parse', '--verify', `refs/heads/${run.branch}`]); } catch { /* branch missing */ }
   if (tip !== sha) return `branch ${run.branch} is at ${tip ?? 'nothing'}, not the tested commit ${sha}`;
+}
+
+/**
+ * D-179: a research gate's folder at the commit its round checked, every regular file with its size and blob. The gate's round is the iteration
+ * of its `research_gate` row (one gate per row, both in order). Undefined for another gate, or when the commit is gone from this clone.
+ */
+function researchFolder(store: Store, root: string, g: Gate): { dir: string; head_sha: string; files: { path: string; size: number; blob: string }[] } | undefined {
+  if (g.kind !== 'research') return undefined;
+  const k = store.listRunGates(g.run_id).filter((x) => x.node === 'research_gate').findIndex((x) => x.id === g.id);
+  const rows = store.listNodeRuns(g.run_id);
+  const row = rows.filter((n) => n.node === 'research_gate')[k];
+  if (!row) return undefined;
+  const { head_sha, dir } = checkedFolder(rows, row.iteration, store.getItem(store.getRun(g.run_id).item_id));
+  if (!head_sha) return undefined;
+  let tree: string;
+  try { tree = git(root, ['ls-tree', '-r', '-l', '-z', head_sha, '--', `:(literal)${dir}/`], { raw: true, maxBuffer: 64 << 20 }); } catch { return undefined; }
+  const files = tree.split('\0').flatMap((e) => {
+    const m = /^100\d{3} blob ([0-9a-f]+) +(\d+)\t([\s\S]*)$/.exec(e);
+    return m ? [{ path: m[3].slice(dir.length + 1), size: Number(m[2]), blob: m[1] }] : [];
+  });
+  return { dir, head_sha, files };
+}
+
+/** The `document` of a research gate's view: README.md's text and the other files. */
+function gateDocument(store: Store, root: string, g: Gate): GateDocument | undefined {
+  const f = researchFolder(store, root, g);
+  if (!f) return undefined;
+  const readme = f.files.find((x) => x.path === 'README.md');
+  const text = readme && readme.size <= MAX_README ? gitBlob(root, readme.blob, MAX_README)?.toString('utf8') ?? null : null;
+  return { dir: f.dir, head_sha: f.head_sha, readme: text, files: f.files.filter((x) => x !== readme).map(({ path, size }) => ({ path, size })) };
 }
 
 const DIRECTIONS: readonly Direction[] = ['forward', 'back', 'stop'];
@@ -155,7 +189,9 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
   const uiDir = resolve(opts.uiDir);
 
   /** An open gate gets its `actions`, a closed one what it `taken` (Gate actions, section 5). Live values come from the engine's own helpers. */
-  const gateView = (g: GateWithPr): GateView => {
+  const gateView = (gate: GateWithPr): GateView => {
+    const document = gateDocument(store, root, gate);
+    const g: GateView = document ? { ...gate, document } : gate;
     if (g.closed_at !== null) { const taken = takenAction(g); return taken ? { ...g, taken } : g; }
     const cls = gateClass(g, store.getRun(g.run_id).template);
     if (!cls) return { ...g, actions: [] };
@@ -307,6 +343,20 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     try { return fstatSync(fd).isFile() ? readFileSync(fd) : undefined; } finally { closeSync(fd); }
   }
 
+  /** D-179: a file of a research gate's folder, by its path in the folder, from the commit the gate shows. Images and video keep their type; anything else, HTML included, is plain text. */
+  function serveGateFile(res: http.ServerResponse, id: number, path: string): void {
+    const f = researchFolder(store, root, store.getGate(id))?.files.find((x) => x.path === path);
+    const data = f && gitBlob(root, f.blob, MAX_FILE);
+    if (!data) return sendErr(res, 404, 'not_found', `no file ${path} in this gate's folder on this clone`);
+    const mime = artifactMime(path);
+    res.writeHead(200, {
+      'Content-Type': mime?.startsWith('image/') || mime?.startsWith('video/') ? mime : 'text/plain; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
+    });
+    res.end(data);
+  }
+
   /** D-112: bytes come only from blobs/<sha256> (hash from the row, validated); the CSP sandbox keeps staged HTML/SVG from reaching the daemon's origin. */
   function serveArtifact(res: http.ServerResponse, id: number): void {
     const a = store.getArtifact(id);
@@ -382,6 +432,12 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
       if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
         const art = method === 'GET' ? url.pathname.match(/^\/api\/artifacts\/(\d+)$/) : null;
         if (art) return serveArtifact(res, Number(art[1]));
+        const file = method === 'GET' ? url.pathname.match(/^\/api\/gates\/(\d+)\/files\/(.+)$/) : null;
+        if (file) {
+          let path: string;
+          try { path = decodeURIComponent(file[2]); } catch { return sendErr(res, 400, 'bad_request', 'malformed file path'); }
+          return serveGateFile(res, Number(file[1]), path);
+        }
         for (const r of routes) {
           const m = r.method === method ? url.pathname.match(r.pattern) : null;
           if (!m) continue;

@@ -45,8 +45,8 @@ commands:
   undep <id> <depends-on-id>              remove a dependency
   import <prd-dir> [--dry-run]            import a PRD directory
   start <id...> | --all                   queue ready leaves (ready -> queued)
-  forward <gate-id> [--note N]            accept the gate and move on (merge, open the PR as-is, keep spending, create children)
-  back <gate-id> [--note N]               do more work on the item (request changes, rework, re-plan; a note is required on merge and plan gates)
+  forward <gate-id> [--note N]            accept the gate and move on (merge, accept research, open the PR as-is, keep spending, create children)
+  back <gate-id> [--note N]               do more work on the item (request changes, revise, rework, re-plan; a note is required on merge, research and plan gates)
   stop <gate-id> [--note N]               cancel the item
                                           which of the three a gate offers, and what each does: factory status
   watch [id...] [--activity] [--json] [--report-status]  follow events live (of the items and their descendants, or all); Ctrl-C exits 0; --report-status shows the scope's status in herdr (on a terminal)

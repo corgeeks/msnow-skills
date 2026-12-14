@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { git, GitError, type Queue } from './git.ts';
+import { DAEMON_COMMIT_FLAGS, git, GitError, NON_FAST_FORWARD, type Queue } from './git.ts';
 
 export interface PrState { number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; mergeable: string; mergeStateStatus: string; headRefOid: string; checks: number }
 
@@ -78,6 +78,35 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
     /** `sha` pushes exactly that commit to the branch (the override path); default pushes the branch tip. */
     pushBranch: (worktreePath: string, branch: string, sha?: string) => run(() => {
       git(worktreePath, ['push', '--force-with-lease', 'origin', sha ? `${sha}:refs/heads/${branch}` : branch]);
+    }),
+    /**
+     * D-179: commits folder `dir` exactly as it is in commit `sha` (every file in it, nothing outside it) onto `origin/<branch>` from `.factory/main`,
+     * with `subject`, and pushes it. A non-fast-forward push is retried once from a fresh fetch, as state commits are. Nothing is committed when the
+     * branch already holds that folder (a re-run after the push). `.factory/main` is back on `origin/<base>` afterwards.
+     */
+    commitDir: (sha: string, dir: string, subject: string, branch = base) => run(() => {
+      const m = (args: string[]) => git(o.mainWorktree, args);
+      const once = () => {
+        fetchNow();
+        // Someone else changed the folder on the base since the run forked: replacing it would drop their change.
+        const tree = (rev: string) => { try { return git(o.root, ['rev-parse', '--verify', '-q', `${rev}:${dir}`]); } catch { return ''; } };
+        const fork = git(o.root, ['merge-base', sha, `origin/${branch}`]);
+        const now = tree(`origin/${branch}`);
+        if (now !== tree(fork) && now !== tree(sha)) throw new Error(`${dir}/ changed on ${branch} since the run forked; not replacing it`);
+        m(['reset', '--hard', `origin/${branch}`]);
+        m(['clean', '-fd']);
+        m(['rm', '-r', '-q', '--ignore-unmatch', '--', `:(literal)${dir}`]);
+        m(['checkout', sha, '--', `:(literal)${dir}`]);
+        try { m(['diff', '--cached', '--quiet']); return; } catch (e) { if (!(e instanceof GitError && e.status === 1)) throw e; }
+        m([...DAEMON_COMMIT_FLAGS, 'commit', '-q', '-m', subject]);
+        m(['push', 'origin', `HEAD:refs/heads/${branch}`]);
+      };
+      try {
+        try { once(); } catch (e) {
+          if (!(e instanceof GitError && NON_FAST_FORWARD.test(e.stderr))) throw e;
+          once();
+        }
+      } finally { resetNow(); }
     }),
     /** Fetches origin and returns the tip of `origin/<branch>`, in the queue. Throws when origin has no such branch. */
     remoteSha: (branch: string) => run(() => { fetchNow(); return git(o.root, ['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`]); }),

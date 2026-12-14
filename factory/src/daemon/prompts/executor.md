@@ -47,7 +47,7 @@ Your final message goes to the human beside this opinion. Say what you changed, 
 
 ## The latest second opinion
 
-The human has seen the pull request and asked for changes (above). Before that, a model from another family said this about the branch:
+The human has seen the work and asked for changes (above). Before that, a model from another family said this about the branch:
 
 {{review_findings}}
 {{/review_findings}}

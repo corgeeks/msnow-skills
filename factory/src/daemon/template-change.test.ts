@@ -165,6 +165,36 @@ test('nextStep (D-121): a research run is the change loop; its test row is the a
   assert.deepEqual(step([nr('build', 1, 'completed'), nr('test', 1, 'completed', check(0, 'artifact check of d/ passed'))]), { kind: 'review', iteration: 1 });
 });
 
+test('nextStep (D-179): a research round ends at a research gate; Accept commits, Revise starts the next round, Discard stops', () => {
+  const r = (nodeRuns: NodeRun[], gates: Gate[] = []) =>
+    nextStep({ run: baseRun, nodeRuns, gates, retro: false, config, itemCost: 0, tier: null, approvedSpend: 0 }, RESEARCH);
+  const reviewed = [...ok(1), nr('review', 1, 'completed', verdict('approve'))];
+  const rg = nr('research_gate', 1, 'running');
+  const decided = (decision: Gate['decision'], note: string | null = null) => [gate('research_gate', 'research', decision, note)];
+  assert.deepEqual(r(reviewed), { kind: 'open_research_gate', iteration: 1 });
+  assert.deepEqual(r([...reviewed, rg]), { kind: 'open_research_gate', iteration: 1, row: rg }); // revived, gate not yet opened
+  assert.deepEqual(r([...reviewed, rg], decided(null)), { kind: 'wait' });
+  assert.deepEqual(r([...reviewed, rg], decided('approve')), { kind: 'accept', iteration: 1 });
+  assert.deepEqual(r([...reviewed, rg], decided('reject')), { kind: 'stop' });
+  const irg = nr('research_gate', 1, 'failed', INTERRUPTED);
+  assert.deepEqual(r([...reviewed, irg], decided(null)), { kind: 'revive', row: irg });
+  const accepted = [...reviewed, nr('research_gate', 1, 'completed')];
+  const acc = nr('accept', 1, 'failed', INTERRUPTED);
+  assert.deepEqual(r([...accepted, acc], decided('approve')), { kind: 'accept', iteration: 1, row: acc });
+  assert.deepEqual(r([...accepted, nr('accept', 1, 'completed')], decided('approve')), { kind: 'finalize' });
+  // Revise: a new round with its own second opinion; a concern goes to the builder once, then the next research gate
+  const revised = decided('changes', 'cite it');
+  assert.deepEqual(r(accepted, revised), { kind: 'build', iteration: 2 });
+  assert.deepEqual(r([...accepted, ...ok(2)], revised), { kind: 'review', iteration: 2 });
+  const c2 = [...accepted, ...ok(2), nr('review', 2, 'completed', verdict('changes'))];
+  assert.deepEqual(r(c2, revised), { kind: 'build', iteration: 3 });
+  assert.deepEqual(r([...c2, ...ok(3)], revised), { kind: 'open_research_gate', iteration: 3 });
+  // a research run that opened its PR before D-179 finishes under the PR flow, also in a Request changes round
+  assert.deepEqual(kind(r([...reviewed, nr('pr', 1, 'completed')])), { kind: 'open_merge_gate', iteration: 1, row: undefined });
+  const merged = [...reviewed, nr('pr', 1, 'completed'), nr('merge_gate', 1, 'completed'), ...ok(2), nr('review', 2, 'completed', verdict('approve'))];
+  assert.deepEqual(r(merged, [gate('merge_gate', 'merge', 'changes', 'x')]), { kind: 'pr', iteration: 2 });
+});
+
 test('nextStep (D-122): a decision run drafts options and waits on the decision gate; Decide continues at build 1, Cancel item rejects', () => {
   const d = (nodeRuns: NodeRun[], gates: Gate[] = [], o: Partial<StepInput> = {}) =>
     nextStep({ run: baseRun, nodeRuns, gates, retro: false, config, itemCost: 0, tier: null, approvedSpend: 0, ...o }, DECISION);
@@ -274,6 +304,7 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null; a
     mergePr: rec('mergePr', (_n, sha) => { prState = 'MERGED'; mergedAt = sha; }),
     closePr: rec('closePr', () => { prState = 'CLOSED'; }),
     syncMain: rec('syncMain'),
+    commitDir: rec('commitDir'),
     deleteRemoteBranch: rec('deleteRemoteBranch'),
   } as unknown as Forge;
   const flushes: (string | undefined)[] = [];
@@ -560,8 +591,74 @@ test('research (D-121): the artifact check replaces the default test; its reason
   const review = f.prompts.find((p) => p.role === 'review')!.prompt;
   assert.match(review, new RegExp(`\\n## Focus\\n\\nThis is a research item\\. Its deliverable is the document \`${dir}/README\\.md\``));
   assert.ok(review.includes(`## Test output (\`artifact check of ${dir}/\`)`));
-  const pr = f.calls.find((c) => c[0] === 'openPr')![1] as { body: string };
-  assert.ok(pr.body.includes(`\`artifact check of ${dir}/\`: exit 0`));
+  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].kind, 'research'); // D-179: no PR
+});
+
+const HEADINGS = `printf '## Question\\n## Findings\\n## Options and implications\\n## Confidence and unknowns\\n## Recommendation\\n'`;
+/** A research build that writes a passing README and a nested results file; the reviewer approves. */
+const researching = (dir: () => string): Script => ({ role, n }) => role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`]
+  : ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p ${dir()}/raw && ${HEADINGS} > ${dir()}/README.md && echo ${n} > ${dir()}/raw/r${n}.csv`];
+const researchGate = (f: ReturnType<typeof setup>) => f.store.listGates({ run_id: f.runId, open: true }).find((g) => g.kind === 'research');
+
+test('research (D-179): the round ends at a research gate with no PR or push; Accept commits the checked folder to the base branch, then done and cleaned up', async (t) => {
+  const f = setup(t, { script: researching(() => dir) });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, RESEARCH);
+  const g = researchGate(f)!;
+  assert.equal(g.node, 'research_gate');
+  assert.equal(g.question, `Accept the research for #${f.item.id} thing? Accept commits \`${dir}/\` to main; there is no PR.`);
+  assert.equal(g.recommendation, `Accept — the document passes its check, the second opinion has no veto; it and the builder's reply follow.\n\n## Second opinion\n\nFrom: ${config.roles.reviewer.anthropic}\nWould merge.`);
+  const t1 = JSON.parse(f.row('test', 1)!.output!);
+  assert.equal(t1.dir, dir);
+  assert.equal(f.store.getRun(f.runId).head_sha, t1.head_sha);
+  assert.equal(f.store.getRun(f.runId).status, 'paused');
+  assert.equal(f.store.getItem(f.item.id).status, 'active');
+  assert.deepEqual(f.calls, []); // nothing pushed, no PR
+
+  await runChange(f.ctx, RESEARCH); // still open: no-op
+  assert.deepEqual(f.calls, []);
+  f.decide('approve');
+  await runChange(f.ctx, RESEARCH);
+  assert.deepEqual(f.calls, [['commitDir', t1.head_sha, dir, `thing (#${f.item.id})`, 'main']]); // no remote branch to delete
+  assert.equal(f.store.getItem(f.item.id).status, 'done');
+  assert.equal(f.store.getRun(f.runId).status, 'completed');
+  assert.equal(existsSync(f.wt.path), false);
+  assert.throws(() => git(f.root, ['rev-parse', '--verify', `refs/heads/${f.wt.branch}`]));
+  assert.deepEqual(f.flushes, [`accepted #${f.item.id}`]);
+  assert.deepEqual(f.rows().map((n) => `${n.node}:${n.status}`),
+    ['build:completed', 'test:completed', 'review:completed', 'research_gate:completed', 'accept:completed', 'retro:completed']);
+});
+
+test('research (D-179): Revise with a note runs a new round (build, check, second opinion) on the same branch and opens a new research gate', async (t) => {
+  const f = setup(t, { script: researching(() => dir) });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, RESEARCH);
+  f.decide('changes', 'cite the benchmark source');
+  await runChange(f.ctx, RESEARCH);
+  const build2 = f.prompts.find((p) => p.role === 'build' && p.n === 2)!.prompt;
+  assert.ok(build2.includes('- (research gate, Revise) cite the benchmark source'));
+  assert.ok(f.prompts.find((p) => p.role === 'review' && p.n === 2)!.prompt.includes('- (research gate, Revise) cite the benchmark source'));
+  assert.equal(f.store.getRun(f.runId).branch, f.wt.branch);
+  assert.equal(researchGate(f)!.id, f.store.listRunGates(f.runId).at(-1)!.id);
+  assert.equal(f.store.listRunGates(f.runId).filter((g) => g.kind === 'research').length, 2);
+  const t2 = JSON.parse(f.row('test', 2)!.output!);
+  assert.equal(f.store.getRun(f.runId).head_sha, t2.head_sha); // the new round's checked head
+  assert.deepEqual(f.rows().map((n) => `${n.node}#${n.iteration}:${n.status}`),
+    ['build#1:completed', 'test#1:completed', 'review#1:completed', 'research_gate#1:completed', 'build#2:completed', 'test#2:completed', 'review#2:completed', 'research_gate#2:running']);
+  assert.deepEqual(f.calls, []);
+  assert.ok(git(f.wt.path, ['ls-tree', '-r', '--name-only', 'HEAD', '--', `${dir}/raw/`]).includes(`${dir}/raw/r2.csv`));
+});
+
+test('research (D-179): Discard cancels the run and the item and removes the worktree and branch; nothing remote is touched', async (t) => {
+  const f = setup(t, { script: researching(() => dir) });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, RESEARCH);
+  f.decide('reject', 'not needed');
+  await runChange(f.ctx, RESEARCH);
+  cancelled(f);
+  assert.equal(f.row('research_gate', 1)!.status, 'failed');
+  assert.deepEqual(f.calls, []);
+  assert.equal(existsSync(join(f.ctx.paths.artifactsDir, 'runs', String(f.runId))), false);
 });
 
 test('research (D-121): the check reads committed regular files at the tested head, and paths untrimmed', async (t) => {
@@ -570,7 +667,9 @@ test('research (D-121): the check reads committed regular files at the tested he
   const f = setup(t, { script: () => ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p ${dir} " ${dir}" && ${headings} > ${dir}/real.md && ln -sf real.md ${dir}/README.md && echo x > " ${dir}/x.md"`] });
   const dir = artifactDir(f.item);
   await runChange(f.ctx, RESEARCH);
-  assert.equal(JSON.parse(f.row('test', 1)!.output!).tail, `${dir}/README.md is missing or not a regular file\n ${dir}/x.md is outside ${dir}/`);
+  // D-179: and Accept would commit a symlink the research gate cannot show.
+  assert.equal(JSON.parse(f.row('test', 1)!.output!).tail,
+    `${dir}/README.md is missing or not a regular file\n ${dir}/x.md is outside ${dir}/\n"${dir}/README.md" is not a regular file; the research gate cannot show it`);
 });
 
 const ADR = '# Use X\n\nStatus: Proposed\n\n## Context\nc\n## Options\n### Option 1: X\np\n### Option 2: Y\np\n## Recommendation\nX\n';

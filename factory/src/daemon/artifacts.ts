@@ -17,6 +17,9 @@ const MIME: Record<string, string> = {
   '.diff': 'text/x-diff', '.patch': 'text/x-diff', '.txt': 'text/plain',
 };
 
+/** The gate-artifact MIME type of a file name, undefined for a type the store does not take. */
+export const artifactMime = (name: string): string | undefined => MIME[extname(name).toLowerCase()];
+
 export interface IngestedFile { name: string; mime: string; size: number; sha256: string }
 /** A file stored from memory; `data` null: larger than MAX_FILE, so it was not read. */
 export interface Generated { name: string; data: Buffer | null }
@@ -132,8 +135,9 @@ const ARTIFACTS = 'docs/factory/artifacts';
  * The PR title of an item, which is also the squash subject on `main` (D-171). An item title that is a Conventional Commit header
  * (`type(scope)!: description`) keeps its prefix, with the item id after it: `feat(factory): #170 move items`. Any other title is `#170 title`.
  */
+export const CONVENTIONAL_HEADER = /^([a-z]+(?:\([^()\s]+\))?!?): +(\S.*)$/s;
 export const prTitle = (id: number, title: string) => {
-  const m = /^([a-z]+(?:\([^()\s]+\))?!?): +(\S.*)$/s.exec(title);
+  const m = CONVENTIONAL_HEADER.exec(title);
   return m ? `${m[1]}: #${id} ${m[2]}` : `#${id} ${title}`;
 };
 
@@ -180,7 +184,7 @@ export function siblingOutputs(store: Store, cwd: string, item: WorkItem): strin
   }).join('\n');
 }
 
-const MAX_README = 256 << 10;
+export const MAX_README = 256 << 10;
 
 /** Item `id`'s committed folder under `mainDir` with its files and README.md (regular file only, first 256 KiB), or null when it has no folder or a path component of it is a symlink (D-126). */
 export function itemOutputs(mainDir: string, id: number): ItemOutputs | null {
@@ -209,6 +213,8 @@ export interface ArtifactProfile {
   reviewFocus: string;
   /** Pure: why the branch fails the check, [] if it passes. `changedFiles` are repo-relative; `readFile` returns undefined for a file that is missing or not a regular file. */
   checkArtifact(changedFiles: string[], readFile: (path: string) => string | undefined, dir: string): string[];
+  /** D-179: the loop ends at a `research` gate, whose Accept commits the folder to the base branch: no PR, no merge gate, the branch is never pushed. */
+  commitOnAccept?: true;
   /**
    * D-122: an options phase ahead of the loop (options draft → decision gate): the session's brief, the check its committed draft must pass,
    * and the gate: its `kind`, its question, and its recommendation from the draft README and the names of the files beside it.
@@ -252,6 +258,7 @@ export const RESEARCH: ArtifactProfile = {
   brief: 'research',
   reviewFocus: 'This is a research item. Its deliverable is the document `{{artifact_dir}}/README.md`, with any supporting files beside it, not code: do not review code. Read it against its sources: open the `path:line`s and URLs; read a cited command before running it, rerun it only if it is a safe read-only check, and otherwise say you could not verify it. Tell the human about claims that cite no source or a source that does not say what is claimed, citations you could not verify, findings the question needs but the document lacks, confidence stated higher than the evidence supports, a recommendation that does not follow from the findings, and changes outside `{{artifact_dir}}/` or beyond the question.',
   checkArtifact: folderCheck(['## Question', '## Findings', '## Options and implications', '## Confidence and unknowns', '## Recommendation']),
+  commitOnAccept: true,
 };
 
 /** D-122: the decision log a decision ADR may add its entry to. */

@@ -10,6 +10,7 @@ const COST_Q = 'Item #1 has spent $3.5 (cap $3). Continue?';
 const gates: Record<GateClass, Gate> = {
   merge: gate('merge', 'merge_gate'), review_budget: gate('failure', 'review'), build_budget: gate('failure', 'build'),
   cost: gate('failure', 'build', COST_Q), plan: gate('plan', 'plan_gate'), learn: gate('learn', 'learn_gate'), decision: gate('decision', 'decision_gate'), design: gate('design', 'decision_gate'), human: gate('human', 'human_gate'), merge_external: gate('merge', 'merge_gate'),
+  research: gate('research', 'research_gate'),
 };
 
 test('each class has exactly its directions, labels and stored decisions', () => {
@@ -24,6 +25,7 @@ test('each class has exactly its directions, labels and stored decisions', () =>
   assert.deepEqual(rows('design'), [['forward', 'Choose', 'approve', false], ['stop', 'Cancel item', 'reject', false]]);
   assert.deepEqual(rows('human'), [['forward', 'Collect files', 'approve', false], ['stop', 'Cancel item', 'reject', false]]);
   assert.deepEqual(rows('merge_external'), [['forward', 'Merge', 'approve', false], ['back', 'Request changes', 'changes', true], ['stop', 'Cancel item', 'reject', false]]);
+  assert.deepEqual(rows('research'), [['forward', 'Accept', 'approve', false], ['back', 'Revise', 'changes', true], ['stop', 'Discard', 'reject', false]]);
   for (const row of Object.values(GATE_ACTIONS)) for (const a of Object.values(row)) assert.ok(a.consequence && a.note);
 });
 
@@ -49,6 +51,7 @@ test('Rework and Request changes consequences carry the attempts left; Keep spen
   assert.match(consequenceOf('build_budget', 'back', { attempts: 3 }), /3 build\/test attempts allowed after this\.$/);
   assert.match(consequenceOf('review_budget', 'back', { attempts: 1 }), /1 build\/test attempt allowed after this\.$/);
   assert.match(consequenceOf('merge', 'back', { attempts: 0 }), /0 build\/test attempts allowed after this\.$/);
+  assert.match(consequenceOf('research', 'back', { attempts: 2 }), /2 build\/test attempts allowed after this\.$/);
   assert.match(consequenceOf('cost', 'forward', { spend: 3.5, cap: 6.5 }), /Spent \$3\.5 so far; the cap after approval is \$6\.5\.$/);
   assert.doesNotMatch(consequenceOf('merge', 'forward', { attempts: 3, spend: 1, cap: 2 }), /attempt|Spent/); // live values only where they apply
   assert.doesNotMatch(consequenceOf('cost', 'stop', { spend: 1, cap: 2 }), /Spent/);
