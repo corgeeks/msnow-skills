@@ -1,5 +1,8 @@
 import { useState, type ReactNode } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
+import { MarkdownEditor } from '@react-markdown-kit/editor';
+import { defineMarkdownPreset, gfm } from '@react-markdown-kit/renderer';
+import '@react-markdown-kit/editor/styles.css';
 import { api, ApiError, EDITABLE, patchItem, type WorkItem } from '@/lib/api';
 import { useResource } from '@/lib/events';
 import { itemLabel } from '@/lib/item-tree';
@@ -8,7 +11,6 @@ import { StatusBadge } from '@/components/status-badge';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
 import { IssueTable } from '@/components/items/issue-table';
 import { Stack, Inline, Surface } from '@/components/layout';
 import { Markdown } from '@/components/markdown';
@@ -28,7 +30,9 @@ function NotFound() {
   );
 }
 
-/** Title and body as plain text fields. Saves only what changed; the page shows the new text when the `item.updated` event arrives. */
+const bodyPreset = defineMarkdownPreset({ extensions: [gfm()] }); // tables, task lists and fenced code survive an edit
+
+/** Title as a text field and body in a Markdown editor; the body is still saved as a plain Markdown string. Saves only what changed; the page shows the new text when the `item.updated` event arrives. */
 function EditItem({ item, onDone }: { item: WorkItem; onDone: () => void }) {
   const [title, setTitle] = useState(item.title);
   const [body, setBody] = useState(item.body);
@@ -54,10 +58,10 @@ function EditItem({ item, onDone }: { item: WorkItem; onDone: () => void }) {
           <span className="font-medium">Title</span>
           <Input value={title} disabled={pending} required onChange={(e) => setTitle(e.target.value)} />
         </label>
-        <label className="block space-y-1 text-sm">
-          <span className="font-medium">Body (Markdown)</span>
-          <Textarea value={body} disabled={pending} rows={Math.min(40, Math.max(12, body.split('\n').length + 2))} className="font-mono text-sm" onChange={(e) => setBody(e.target.value)} />
-        </label>
+        <div className="space-y-1 text-sm">
+          <span id="item-body-label" className="block font-medium">Body (Markdown)</span>
+          <MarkdownEditor preset={bodyPreset} value={body} readOnly={pending} aria-labelledby="item-body-label" onChange={setBody} />
+        </div>
         {error && <p role="alert" className="text-destructive text-sm">Not saved: {error}</p>}
         <Inline space="100">
           <Button type="submit" size="sm" disabled={pending || !title.trim() || !dirty}>{pending ? 'Saving…' : 'Save'}</Button>
