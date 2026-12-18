@@ -88,7 +88,7 @@ Pass the test command and the path as **single-quoted literals** (escape an embe
 
 The dry run writes nothing. Show the person, exactly:
 
-- **Files** the dry run prints, with their contents: `.factory/config.json`, `.factory/.gitignore`, and (only with a port other than 7317) `.factory/config.local.json`, which stays on this machine and is never committed.
+- **Files** the dry run prints, with their contents: `.factory/config.json` and `.factory/.gitignore`. A port other than 7317 goes in the user config, `${XDG_CONFIG_HOME:-~/.config}/corgeek.net/software-factory/config.json`, not in the repository.
 - **What git sees.** Nothing. `.factory/.gitignore` is `*`, so git ignores the whole folder, and no commit or push is made.
 - **The protection change**, if agreed: the exact calls (`gh api -X DELETE …/branches/<base>/protection`; for each ruleset that applies to that branch alone, `gh api -X PUT …/rulesets/<id> -F enforcement=disabled`), the ruleset ids and names, and the current settings you read, so they can recreate them.
 - **The daemon**: `factory daemon` on the effective port, started in this repository as a long-lived background service. Say how (the harness's service facility, a `systemd --user` unit at `~/.config/systemd/user/factory-<repo>.service`, or a tmux/herdr tab) and any file it creates, and that it keeps running until stopped.

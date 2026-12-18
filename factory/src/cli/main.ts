@@ -4,9 +4,9 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
-import { isBranchName, loadConfig } from '../shared/config.ts';
+import { isBranchName, loadUserConfig } from '../shared/config.ts';
 import { installDirs, link, LinkRefused, unlink } from './link.ts';
-import { mainWorktreeRoot, resolvePaths } from '../daemon/paths.ts';
+import { mainWorktreeRoot, resolvePaths, userConfigFile } from '../daemon/paths.ts';
 import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type Gate, type GateView, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type RunDetail, type WorkItem } from '../shared/types.ts';
 import { takenAction } from '../shared/gate-actions.ts';
 import { nodeLabel } from '../shared/node-labels.ts';
@@ -23,10 +23,10 @@ commands:
   upgrade [--version X.Y.Z]               install the newest published release (or that one); then restart each daemon
   link [checkout]                         run the factory on PATH from a msnow-skills checkout (default: the one this command runs from): no release, no upgrade
   unlink                                  go back to the newest installed release
-  init --check [--json] [--port n] [--base-branch B]
+  init --check [--json] [--base-branch B]
                                           check this repository's prerequisites (writes nothing; exit 1 if any is missing)
-  init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) [--base-branch B] [--port n] [--dry-run] [--force]
-                                          write .factory/config.json, .factory/.gitignore and, for a non-default port, .factory/config.local.json;
+  init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) [--base-branch B] [--dry-run] [--force]
+                                          write .factory/config.json and .factory/.gitignore (the port lives in the user config, not here);
                                           git ignores all of .factory/ (or the lines an existing .factory/.gitignore lacks); nothing is committed
                                           --base-branch: the branch of origin that items are built from and merged into (default main)
   status [--json]                         counts, active items, open gates, waiting items
@@ -126,7 +126,7 @@ export async function main(argv: string[]): Promise<number> {
     if (cmd === 'daemon') return await daemon(port);
     if (cmd === 'upgrade') return upgrade(v.version as string | undefined);
     if (cmd === 'init') return await init(v, port, pos);
-    // Without --port, the port comes from this repo's config, which may be the default another repo's daemon holds: the first request checks whose daemon answers.
+    // Without --port, the port comes from the user config, which may be the default another repo's daemon holds: the first request checks whose daemon answers.
     const api = port !== undefined ? createClient(port) : rootChecked(mainWorktreeRoot());
     if (cmd === 'link' || cmd === 'unlink') {
       if (pos.length > (cmd === 'link' ? 1 : 0)) throw new UsageError(cmd === 'link' ? 'link takes at most one checkout path' : 'unlink takes no arguments');
@@ -750,18 +750,17 @@ function sameDir(a: string, b: string): boolean {
 }
 
 /**
- * A client for the port in this repo's config (`config.json` overlaid by `config.local.json`). Its first request reads `/api/health` and
+ * A client for the port in the user config (D-175). Its first request reads `/api/health` and
  * fails with exit 1 when the daemon there serves another repository; a health without `root` (a daemon from before D-173) is not checked.
  * Lazy, so argument errors are still reported without a daemon.
  */
 function rootChecked(root: string): Client {
-  const paths = resolvePaths(root);
-  const port = loadConfig(paths.configFile, paths.localConfig).port;
+  const port = loadUserConfig(userConfigFile()).port;
   const api = createClient(port);
   let checked: Promise<void> | undefined;
   const check = () => (checked ??= api.get('/api/health').then(({ root: theirs }) => {
     if (typeof theirs === 'string' && !sameDir(theirs, root)) {
-      throw new ApiError(409, 'wrong_daemon', `the daemon on port ${port} serves ${theirs}, not ${root}. Give this repository its own port (factory init --check shows a free one; set "port" in .factory/config.local.json) and start its daemon, or pass --port to talk to another daemon on purpose.`);
+      throw new ApiError(409, 'wrong_daemon', `the daemon on port ${port} serves ${theirs}, not ${root}. Start this repository's daemon, or pass --port to talk to the other daemon on purpose.`);
     }
   }, (e) => { checked = undefined; throw e; })); // unreachable is retried by callers that retry
   return {
@@ -775,13 +774,14 @@ function rootChecked(root: string): Client {
 }
 
 async function init(v: Record<string, string | boolean | undefined>, port: number | undefined, pos: string[]): Promise<number> {
+  if (port !== undefined) throw new UsageError(`init takes no --port: the daemon's port is "port" in the user config, ${userConfigFile()}`);
   if (pos.length) throw new UsageError('init takes no positional arguments');
   const base = v['base-branch'] as string | undefined;
   if (base !== undefined && !isBranchName(base)) throw new UsageError('--base-branch must be a branch name such as main or feat/big-thing');
   const writes = ['test-cmd', 'architecture-doc', 'no-architecture-doc', 'dry-run', 'force'].filter((k) => v[k] !== undefined);
   if (v.check) {
     if (writes.length) throw new UsageError(`init --check takes no --${writes.join(', --')}`);
-    const report = await checkInit(process.cwd(), process.env, port, base);
+    const report = await checkInit(process.cwd(), process.env, base);
     out(v.json ? JSON.stringify(report) : formatReport(report));
     return failed(report) ? 1 : 0;
   }
@@ -789,22 +789,20 @@ async function init(v: Record<string, string | boolean | undefined>, port: numbe
   if (typeof v['test-cmd'] !== 'string' || !v['test-cmd'].trim()) throw new UsageError('init requires --test-cmd C (or --check)');
   if ((v['architecture-doc'] === undefined) === (v['no-architecture-doc'] !== true)) throw new UsageError('init takes exactly one of --architecture-doc PATH or --no-architecture-doc');
   if (v['architecture-doc'] === '') throw new UsageError('--architecture-doc must not be empty');
-  if (port === 0) throw new UsageError('--port must be at least 1');
   const root = mainWorktreeRoot();
   const rel = (p: string) => p.slice(root.length + 1);
   const written = (cs: FileChange[]) => { for (const c of cs) out(`${c.created ? 'created' : 'changed'} ${rel(c.path)}`); };
   let changes: FileChange[] = [];
   try {
-    changes = planInit(root, { testCmd: v['test-cmd'], architectureDoc: (v['architecture-doc'] as string | undefined) ?? null, port, force: v.force === true, baseBranch: base });
+    changes = planInit(root, { testCmd: v['test-cmd'], architectureDoc: (v['architecture-doc'] as string | undefined) ?? null, force: v.force === true, baseBranch: base });
     if (v['dry-run']) {
       for (const c of changes) out(`would ${c.created ? 'create' : 'change'} ${rel(c.path)}:\n${c.content}`);
     } else {
-      applyInit(root, changes);
+      applyInit(changes);
       written(changes);
     }
   } catch (e) {
     if (!(e instanceof InitRefused)) throw e;
-    written(changes.filter((c) => c.path !== resolvePaths(root).localConfig)); // applyInit refuses only before the local file, after the others
     err(`factory: ${e.message}`);
     return 1;
   }

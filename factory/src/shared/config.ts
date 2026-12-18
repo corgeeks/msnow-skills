@@ -1,7 +1,9 @@
 import { lstatSync, readFileSync } from 'node:fs';
-import { TIERS, type Config, type SessionProfile } from './types.ts';
+import { userConfigFile } from '../daemon/paths.ts';
+import { TIERS, type Config, type MachineConfig, type RepoConfig, type SessionProfile } from './types.ts';
 
-export const DEFAULT_CONFIG: Config = {
+/** Per user and machine (D-175): lives in the user config file. */
+const MACHINE_DEFAULTS: MachineConfig = {
   port: 7317,
   roles: {
     planner: 'anthropic/claude-opus-5-5',
@@ -10,11 +12,17 @@ export const DEFAULT_CONFIG: Config = {
   },
   caps: { sessionMinutes: 30, sessionCostUsd: 5, itemCostUsd: { heavy: 8, standard: 3, light: 1 } },
   loop: { maxBuildAttempts: 3, maxParallel: 2 },
+};
+
+/** Per repository: lives in the repository's `.factory/config.json` and `config.local.json`. */
+const REPO_DEFAULTS: RepoConfig = {
   git: { baseBranch: 'main' },
   defaultTestCmd: 'npm ci --prefix factory --prefer-offline --no-audit --no-fund && npm test --prefix factory && npm run typecheck --prefix factory',
   architectureDoc: 'docs/factory/architecture.md',
   sessions: [],
 };
+
+export const DEFAULT_CONFIG: Config = { ...MACHINE_DEFAULTS, ...REPO_DEFAULTS };
 
 /** A plain branch name: no leading `-` (an option to git or gh), no `..`, `@{`, spaces or other characters git refuses in a ref. */
 export const isBranchName = (b: unknown): b is string =>
@@ -89,17 +97,15 @@ function merge(def: unknown, raw: unknown, path: string): unknown {
   return raw;
 }
 
-/** Keys and types only (no range checks), so each file can be checked alone before overlaying. */
-const checkShape = (raw: unknown) => merge(DEFAULT_CONFIG, raw, '') as Config;
+const badTier = (c: MachineConfig) => TIERS.find((t) => !(Number.isFinite(c.caps.itemCostUsd[t]) && c.caps.itemCostUsd[t] > 0));
 
-const badTier = (c: Config) => TIERS.find((t) => !(Number.isFinite(c.caps.itemCostUsd[t]) && c.caps.itemCostUsd[t] > 0));
-
-export function parseConfig(raw: unknown): Config {
-  const c = checkShape(raw);
-  const t = badTier(c);
-  if (t) throw new Error(`config: caps.itemCostUsd.${t} must be a finite number greater than 0`);
-  if (!isBranchName(c.git.baseBranch)) throw new Error(`config: git.baseBranch must be a branch name such as main or feat/big-thing, not ${JSON.stringify(c.git.baseBranch)}`);
-  return c;
+export function validateReviewerMapping(config: Pick<Config, 'roles'>): void {
+  for (const model of Object.values(config.roles.executor)) {
+    const f = model.split('/')[0];
+    const reviewer = config.roles.reviewer[f];
+    if (!reviewer) throw new Error(`config error: roles.reviewer has no entry for family "${f}" (executor ${model})`);
+    if (reviewer.split('/')[0] === f) throw new Error(`config error: roles.reviewer["${f}"] is ${reviewer}, of the same family as executor ${model}`);
+  }
 }
 
 /** Objects merge key by key; scalars and arrays in `over` replace `base`. Top-level `sessions` is the one concatenation (base first), so per-repo and per-user profiles both apply (D-129). */
@@ -121,38 +127,68 @@ const isDangling = (path: string) => {
   }
 };
 
-/** Reads one config file and checks its keys and types (ranges are checked on the merged result); null if it does not exist. Errors name the file. */
-function readRaw(path: string): unknown {
+/** Runs `fn`; an error it throws is prefixed with `path`, so every message names the file. */
+function named<T>(path: string, fn: () => T): T {
+  try { return fn(); } catch (e) { throw new Error(`${path}: ${(e as Error).message}`); }
+}
+
+/** Reads and parses one JSON file; undefined if it does not exist (a file holding `null` is `null`, and invalid). Errors name the file. */
+function readJson(path: string): unknown {
   let text: string;
   try {
     text = readFileSync(path, 'utf8');
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT' && !isDangling(path)) return null;
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT' && !isDangling(path)) return undefined;
     throw new Error(`${path}: ${(e as Error).message}`);
   }
-  try {
-    const raw = JSON.parse(text);
-    checkShape(raw);
-    return raw;
-  } catch (e) {
-    throw new Error(`${path}: ${(e as Error).message}`);
-  }
+  return named(path, () => JSON.parse(text));
 }
 
-/** Committed config, with the per-user `localPath` overlaid when it exists (D-128). */
-export function loadConfig(path: string, localPath?: string): Config {
-  const base = readRaw(path);
-  const local = localPath === undefined ? null : readRaw(localPath);
-  if (base === null && local === null) return structuredClone(DEFAULT_CONFIG);
-  const merged = base === null ? local : local === null ? base : overlay(base, local);
-  try {
-    return parseConfig(merged);
-  } catch (e) {
-    // Keys and types passed per file, so only two things can fail here. A profile name used by both files fails the shape check of the
-    // combination: the local file added the second one. Otherwise it is a tier cap: name the file that supplied the effective value.
-    let t: (typeof TIERS)[number];
-    try { t = badTier(checkShape(merged))!; } catch { throw new Error(`${localPath}: ${(e as Error).message}`); }
-    const fromLocal = ((local as Config | null)?.caps?.itemCostUsd?.[t]) !== undefined;
-    throw new Error(`${fromLocal ? localPath : path}: ${(e as Error).message}`);
-  }
+/** A top-level key of the other kind is an error that says where it belongs. */
+function misplaced(raw: unknown, keys: string[], hint: (k: string) => string): void {
+  if (!isObject(raw)) return;
+  const k = Object.keys(raw).find((x) => keys.includes(x));
+  if (k !== undefined) throw new Error(`config: ${k} ${hint(k)}`);
+}
+const MACHINE_KEYS = Object.keys(MACHINE_DEFAULTS), REPO_KEYS = Object.keys(REPO_DEFAULTS);
+
+/** User config contents over the defaults. Keys, types, tier caps above 0 and the reviewer mapping are checked; a repository key is an error. */
+export function parseUserConfig(raw: unknown): MachineConfig {
+  misplaced(raw, REPO_KEYS, () => "is a repository setting; put it in the repository's .factory/config.json");
+  const c = merge(MACHINE_DEFAULTS, raw, '') as MachineConfig;
+  const t = badTier(c);
+  if (t) throw new Error(`config: caps.itemCostUsd.${t} must be a finite number greater than 0`);
+  validateReviewerMapping(c);
+  return c;
+}
+
+/** The user config (D-175): `port`, `roles`, `caps`, `loop`. Defaults when the file is absent. */
+export function loadUserConfig(path: string): MachineConfig {
+  const raw = readJson(path);
+  return raw === undefined ? structuredClone(MACHINE_DEFAULTS) : named(path, () => parseUserConfig(raw));
+}
+
+/** Repository config contents over the defaults. Keys, types and the base branch are checked; a machine key is an error. */
+export function parseRepoConfig(raw: unknown): RepoConfig {
+  misplaced(raw, MACHINE_KEYS, () => `is a machine setting; move it to the user config ${userConfigFile()}`);
+  const c = merge(REPO_DEFAULTS, raw, '') as RepoConfig;
+  if (!isBranchName(c.git.baseBranch)) throw new Error(`config: git.baseBranch must be a branch name such as main or feat/big-thing, not ${JSON.stringify(c.git.baseBranch)}`);
+  return c;
+}
+
+/** One repository file, checked alone. The error names the file. */
+function readRepoFile(path: string): unknown {
+  const raw = readJson(path);
+  if (raw !== undefined) named(path, () => parseRepoConfig(raw));
+  return raw;
+}
+
+/** The repository's committed config, with the per-user `localPath` overlaid when it exists (D-128). Machine keys in either file are errors. */
+export function loadRepoConfig(path: string, localPath?: string): RepoConfig {
+  const base = readRepoFile(path);
+  const local = localPath === undefined ? undefined : readRepoFile(localPath);
+  if (base === undefined && local === undefined) return structuredClone(REPO_DEFAULTS);
+  const merged = base === undefined ? local : local === undefined ? base : overlay(base, local);
+  // Each file passed alone, so only a session name used by both can fail here: the local file added the second one.
+  return named(localPath ?? path, () => parseRepoConfig(merged));
 }

@@ -196,9 +196,27 @@ Without the link, use `node <checkout>/factory/src/cli/main.ts <command>` in pla
 6. starts `factory daemon` as a background service and checks `factory status` and that the daemon's health `root` is this repository;
 7. stops. It does not add or start work items, which spends money.
 
-**By hand**: `factory init --check` (in the target repository) lists every missing prerequisite below with the command that fixes it, plus a free port and candidate test commands. `factory init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) [--port n]` then writes the config and `.gitignore` described here (`--dry-run` shows them first); there is nothing to commit. Or write them by hand:
+**By hand**: `factory init --check` (in the target repository) lists every missing prerequisite below with the command that fixes it, plus a free port and candidate test commands. `factory init --test-cmd C (--architecture-doc PATH | --no-architecture-doc)` then writes the config and `.gitignore` described here (`--dry-run` shows them first); there is nothing to commit. Or write them by hand:
 
 Create `.factory/config.json` in the repository root. Every key is optional and unknown keys are rejected; this example sets every key to its default except two target-specific ones: `defaultTestCmd`, which you must replace with your repository's own check (the default runs this repository's tests), and `architectureDoc` (the default is `docs/factory/architecture.md`, this repository's doc; the example's `docs/architecture.md` stands for your own):
+
+```json
+{
+  "git": { "baseBranch": "main" },
+  "defaultTestCmd": "npm ci --no-audit --no-fund && npm test",
+  "architectureDoc": "docs/architecture.md",
+  "sessions": []
+}
+```
+
+- `git` — `baseBranch` (default `main`) is the branch of `origin` that items are built from and merged into.
+- `defaultTestCmd` — the test step for any item without its own `--test-cmd`. Runs in the item's worktree.
+- `architectureDoc` — repo-relative path of the design doc the planner reads, or `null` for none. The default points at this repository's doc, so set it or `null`.
+- `sessions` — optional list of session profiles (skills, extensions, persona text); see [the architecture doc](docs/factory/architecture.md).
+
+`.factory/config.local.json` overlays `config.json` with the same keys and rules, for settings that are yours alone. The daemon refuses to start if that file exists and git does not ignore it.
+
+Machine settings live in the user config, `${XDG_CONFIG_HOME:-~/.config}/corgeek.net/software-factory/config.json`; a repository config that holds one of them is refused. Every key is optional:
 
 ```json
 {
@@ -209,11 +227,7 @@ Create `.factory/config.json` in the repository root. Every key is optional and 
     "reviewer": { "anthropic": "openai-codex/gpt-6.2-sol", "openai-codex": "anthropic/claude-opus-5-5" }
   },
   "caps": { "sessionMinutes": 30, "sessionCostUsd": 5, "itemCostUsd": { "heavy": 8, "standard": 3, "light": 1 } },
-  "loop": { "maxBuildAttempts": 3, "maxParallel": 2 },
-  "git": { "baseBranch": "main" },
-  "defaultTestCmd": "npm ci --no-audit --no-fund && npm test",
-  "architectureDoc": "docs/architecture.md",
-  "sessions": []
+  "loop": { "maxBuildAttempts": 3, "maxParallel": 2 }
 }
 ```
 
@@ -221,12 +235,6 @@ Create `.factory/config.json` in the repository root. Every key is optional and 
 - `roles` — `planner` is parsed but does not select the plan loop's model: the planner session runs at `executor.heavy`, so change that to change the planner. `executor` model per tier (`heavy`, `standard`, `light`); `reviewer` maps an executor's model family to the model that reviews it (an open map). Review always crosses families.
 - `caps` — `sessionMinutes` and `sessionCostUsd` limit one omp session; `itemCostUsd` (per tier, each > 0) limits an item's total spend across runs. At the cap the item stops at a cost gate for you to decide.
 - `loop` — `maxParallel` items at once, `maxBuildAttempts` per run.
-- `git` — `baseBranch` (default `main`) is the branch of `origin` that items are built from and merged into.
-- `defaultTestCmd` — the test step for any item without its own `--test-cmd`. Runs in the item's worktree.
-- `architectureDoc` — repo-relative path of the design doc the planner reads, or `null` for none. The default points at this repository's doc, so set it or `null`.
-- `sessions` — optional list of session profiles (skills, extensions, persona text); see [the architecture doc](docs/factory/architecture.md).
-
-Per-user settings (your own models, port) can go in `.factory/config.local.json`, which overlays `config.json` with the same rules. The daemon refuses to start if that file exists and git does not ignore it.
 
 Create `.factory/.gitignore`. It is one line, `*`: git ignores everything under `.factory/`, the `.gitignore` included, so the factory adds nothing to commit on any branch. If you keep an existing `.gitignore` there instead (it may be committed), it lists what stays out of commits:
 
@@ -276,7 +284,7 @@ Open <http://127.0.0.1:7317> (or your `port`) for the UI, where you decide gates
 factory status        # counts, active items, open gates, waiting items
 ```
 
-`--port n` goes after the command (`factory status --port 7318`) and overrides `port` in config. Without it, client commands (`status`, `add`, `start`, `forward`, ...) read `port` from `config.local.json` laid over `config.json`, and refuse (exit 1) when the daemon on that port serves another repository; that is what lets two repositories on one machine each run a daemon. To keep the daemon running, use a systemd `--user` unit (`~/.config/systemd/user/factory.service`):
+`--port n` goes after the command (`factory status --port 7318`) and overrides `port` in the user config. Without it, client commands (`status`, `add`, `start`, `forward`, ...) read `port` from the user config, and refuse (exit 1) when the daemon on that port serves another repository; that is what lets two repositories on one machine each run a daemon. To keep the daemon running, use a systemd `--user` unit (`~/.config/systemd/user/factory.service`):
 
 ```ini
 [Unit]
@@ -332,7 +340,7 @@ factory start --all       # queue every ready leaf
 
 - `daemon [--port n]` — run the daemon in the foreground.
 - `init --check [--json] [--port n]` — check the repository's prerequisites (Node, GitHub `origin`, `origin/main`, `omp`, `gh` login; `yq`/`jq` optional) and print each missing one with its fix; also lists existing `.factory/` files, protection on `main`, the port and who answers on it, the first free port, and candidate test commands and design docs. Writes nothing; exit 1 if a prerequisite is missing.
-- `init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) [--port n] [--dry-run] [--force]` — write `.factory/config.json` (only those keys) and `.factory/.gitignore`; a port other than 7317 goes to `.factory/config.local.json`. Refuses to overwrite an existing config without `--force`, and refuses symlinked `.factory` files, and a port file git would not ignore; `--dry-run` prints the files and writes nothing. Does not commit, push or start the daemon (D-173). Run it, and the daemon, from the repository's main checkout, not a linked worktree.
+- `init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) [--dry-run] [--force]` — write `.factory/config.json` (only those keys) and `.factory/.gitignore`. Refuses to overwrite an existing config without `--force`, and refuses symlinked `.factory` files; `--dry-run` prints the files and writes nothing. Does not commit, push or start the daemon (D-173). Run it, and the daemon, from the repository's main checkout, not a linked worktree.
 - `status [--json]` — counts, active items, open gates, waiting items.
 - `show <id> [--json]` — item detail with runs and gates.
 - `brief <id>` — markdown brief of an item (children, runs, gates, latest plan proposal, last retro).

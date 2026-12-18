@@ -1,7 +1,17 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { lstatSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const APP = join('corgeek.net', 'software-factory');
+/** An XDG base directory: the variable when it is set and absolute (the spec ignores anything else), else `~/<fallback>`. */
+const xdg = (v: string | undefined, fallback: string) => (v && isAbsolute(v) ? v : join(homedir(), fallback));
+
+/** The per-user state directory (D-175). */
+export const stateDir = (env: NodeJS.ProcessEnv = process.env) => join(xdg(env.XDG_STATE_HOME, '.local/state'), APP);
+/** The per-user config file (D-175): `port`, `roles`, `caps`, `loop`. */
+export const userConfigFile = (env: NodeJS.ProcessEnv = process.env) => join(xdg(env.XDG_CONFIG_HOME, '.config'), APP, 'config.json');
 
 export function resolvePaths(root?: string) {
   root = resolve(root ?? execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()); // absolute: sessions run in other cwds
