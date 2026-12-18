@@ -13,8 +13,13 @@ export type GateDecision = 'approve' | 'reject' | 'override' | 'changes';
 /** What a client sends to decide a gate; the Gate actions table (architecture.md section 5) maps it to a `GateDecision`. */
 export type Direction = 'forward' | 'back' | 'stop';
 export type EventType =
-  | 'item.created' | 'item.updated' | 'run.created' | 'run.updated' | 'project.created'
+  | 'item.created' | 'item.updated' | 'run.created' | 'run.updated' | 'project.created' | 'repository.created' | 'repository.deleted'
   | 'node.updated' | 'gate.opened' | 'gate.closed' | 'retro.recorded' | 'main.red' | 'main.green' | 'session.denied';
+
+/** A registered repository (D-175): `path` is the realpath of its main worktree. */
+export interface Repository { id: number; name: string; path: string; created_at: string }
+/** Repository names are one safe path segment: later work uses them as a directory name (`repos/<name>`). */
+export const REPO_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /** Project keys: validated in app code (the DB CHECK only guards the first letter). */
 export const PROJECT_KEY = /^[A-Z][A-Z0-9]{1,9}$/;

@@ -310,3 +310,34 @@ test('baseBranchOf: the nearest ancestor that has one wins; an item of its own o
   store.updateItem(root.id, { base_branch: 'feat/root' });
   assert.equal(store.baseBranchOf(grandchild.id), 'feat/root'); // set later on an ancestor: existing descendants follow
 });
+
+test('repositories: create, list, get; a duplicate name or path conflicts and emits nothing; delete emits', () => {
+  const { store, seen } = setup();
+  const a = store.createRepository({ name: 'a', path: '/r/a' });
+  store.createRepository({ name: 'b', path: '/r/b' });
+  assert.deepEqual(store.listRepositories().map((r) => [r.name, r.path]), [['a', '/r/a'], ['b', '/r/b']]);
+  assert.equal(store.getRepositoryByName('a').id, a.id);
+  assert.throws(() => store.getRepositoryByName('nope'), NotFoundError);
+  const n = seen.length;
+  assert.throws(() => store.createRepository({ name: 'a', path: '/r/other' }), ConflictError);
+  assert.throws(() => store.createRepository({ name: 'other', path: '/r/a' }), ConflictError);
+  assert.equal(seen.length, n);
+  store.deleteRepository('a');
+  assert.deepEqual(seen.map((e) => e.type).filter((t) => t.startsWith('repository.')), ['repository.created', 'repository.created', 'repository.deleted']);
+  assert.throws(() => store.deleteRepository('a'), NotFoundError);
+});
+
+test('deleteRepository refuses while an item of the repository is not done or cancelled', () => {
+  const { store, db } = setup();
+  const repo = store.createRepository({ name: 'a', path: '/r/a' });
+  const other = store.createRepository({ name: 'b', path: '/r/b' });
+  const item = store.createItem({ title: 't' });
+  db.prepare('UPDATE work_items SET repository_id = ? WHERE id = ?').run(repo.id, item.id);
+  assert.throws(() => store.deleteRepository('a'), ConflictError);
+  store.deleteRepository('b'); // another repository's open item does not block it
+  assert.equal(other.name, 'b');
+  store.transitionItem(item.id, 'draft', 'cancelled');
+  store.deleteRepository('a');
+  assert.deepEqual(store.listRepositories().map((r) => r.name), []);
+  assert.deepEqual({ ...db.prepare('SELECT repository_id FROM work_items WHERE id = ?').get(item.id) }, { repository_id: null }); // the closed item keeps its row, not the link
+});

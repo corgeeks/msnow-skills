@@ -4,7 +4,7 @@ import type { Bus } from './bus.ts';
 import type {
   ActiveRun,
   BatchItem, BatchResult, EventType, FactoryEvent, Gate, GateArtifact, GateDecision, GateWithPr, ItemDetail, ItemStatus,
-  ItemSummary, NodeRun, NodeStatus, Project, ProjectSummary, Retro, Run, RunStatus, WorkItem,
+  ItemSummary, NodeRun, NodeStatus, Project, ProjectSummary, Repository, Retro, Run, RunStatus, WorkItem,
 } from '../shared/types.ts';
 
 export class ConflictError extends Error { readonly code = 'conflict'; }
@@ -290,6 +290,29 @@ export function createStore(db: DatabaseSync, bus: Bus) {
           p.key, p.name, p.description ?? '')!;
         emit('project.created', {}, { ...project });
         return project;
+      });
+    },
+    // ── repositories ── (name format and path are checked by the caller: REPO_NAME in types.ts)
+    createRepository(r: { name: string; path: string }): Repository {
+      return mutate(() => {
+        if (one(`SELECT 1 FROM repositories WHERE name = ?`, r.name)) throw new ConflictError(`repository ${r.name} already exists`);
+        if (one(`SELECT 1 FROM repositories WHERE path = ?`, r.path)) throw new ConflictError(`${r.path} is already registered`);
+        const repo = one<Repository>(`INSERT INTO repositories (name, path, created_at) VALUES (?, ?, ${NOW}) RETURNING *`, r.name, r.path)!;
+        emit('repository.created', {}, { ...repo });
+        return repo;
+      });
+    },
+    listRepositories(): Repository[] { return all<Repository>(`SELECT * FROM repositories ORDER BY name`); },
+    getRepositoryByName(name: string): Repository { return must(one<Repository>(`SELECT * FROM repositories WHERE name = ?`, name), `repository ${name}`); },
+    deleteRepository(name: string): void {
+      mutate(() => {
+        const repo = must(one<Repository>(`SELECT * FROM repositories WHERE name = ?`, name), `repository ${name}`);
+        const open = one<{ id: number }>(`SELECT id FROM work_items WHERE repository_id = ? AND status NOT IN ('done', 'cancelled') LIMIT 1`, repo.id);
+        if (open) throw new ConflictError(`repository ${name} has an open item (#${open.id}); finish or cancel its items first`);
+        // Closed items and their runs only remember the repository: they lose that link, not their rows.
+        for (const t of ['work_items', 'runs']) db.prepare(`UPDATE ${t} SET repository_id = NULL WHERE repository_id = ?`).run(repo.id);
+        db.prepare(`DELETE FROM repositories WHERE id = ?`).run(repo.id);
+        emit('repository.deleted', {}, { ...repo });
       });
     },
     listProjects(): ProjectSummary[] {

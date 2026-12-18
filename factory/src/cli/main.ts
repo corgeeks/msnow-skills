@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { once } from 'node:events';
+import { resolve } from 'node:path';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -7,7 +8,7 @@ import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { isBranchName, loadUserConfig } from '../shared/config.ts';
 import { installDirs, link, LinkRefused, unlink } from './link.ts';
 import { mainWorktreeRoot, resolvePaths, userConfigFile } from '../daemon/paths.ts';
-import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type Gate, type GateView, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type RunDetail, type WorkItem } from '../shared/types.ts';
+import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type Gate, type GateView, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type Repository, type RunDetail, type WorkItem } from '../shared/types.ts';
 import { takenAction } from '../shared/gate-actions.ts';
 import { nodeLabel } from '../shared/node-labels.ts';
 import { ApiError, createClient, DaemonUnreachableError, eventPages, latestSeq, retryTransient, type Client, type Frame } from './client.ts';
@@ -41,6 +42,9 @@ commands:
   project add KEY --name N [--description D]
                                           create a project (KEY: A-Z then 1-9 of A-Z0-9)
   projects                                projects with item counts by status
+  repo add [path] [--name N]              register a repository (default: this one; its main worktree, with the factory init --check prerequisites met; name: its directory name)
+  repo list [--json]                      registered repositories: name, path
+  repo remove <name>                      unregister a repository; refused while it has an item that is not done or cancelled
   move <id> --project KEY | --none        put an item in a project, move it to another, or take it out of any; only that item moves (its children keep theirs)
   undep <id> <depends-on-id>              remove a dependency
   import <prd-dir> [--dry-run]            import a PRD directory
@@ -85,6 +89,7 @@ const COMMANDS: Record<string, Opts> = {
   },
   project: { name: { type: 'string' }, description: { type: 'string' } },
   projects: {},
+  repo: { name: { type: 'string' }, json: { type: 'boolean' } },
   move: { project: { type: 'string' }, none: { type: 'boolean' } },
   base: { branch: { type: 'string' }, none: { type: 'boolean' } },
   edit: { title: { type: 'string' }, body: { type: 'string' }, 'body-file': { type: 'string' } },
@@ -126,6 +131,7 @@ export async function main(argv: string[]): Promise<number> {
     if (cmd === 'daemon') return await daemon(port);
     if (cmd === 'upgrade') return upgrade(v.version as string | undefined);
     if (cmd === 'init') return await init(v, port, pos);
+    if (cmd === 'repo') return await repo(v, port, pos);
     // Without --port, the port comes from the user config, which may be the default another repo's daemon holds: the first request checks whose daemon answers.
     const api = port !== undefined ? createClient(port) : rootChecked(mainWorktreeRoot());
     if (cmd === 'link' || cmd === 'unlink') {
@@ -807,6 +813,36 @@ async function init(v: Record<string, string | boolean | undefined>, port: numbe
     return 1;
   }
   if (!changes.length) out('nothing to change');
+  return 0;
+}
+
+/** The registry is the daemon's, not a repository's: no root check; the port is --port or the user config's. */
+async function repo(v: Record<string, string | boolean | undefined>, port: number | undefined, pos: string[]): Promise<number> {
+  const [sub, ...args] = pos;
+  if (sub !== 'add' && sub !== 'list' && sub !== 'remove') throw new UsageError('usage: repo add [path] [--name N] | repo list [--json] | repo remove <name>');
+  if (sub === 'add' ? args.length > 1 : sub === 'list' ? args.length > 0 : args.length !== 1) throw new UsageError(`repo ${sub} takes ${sub === 'add' ? 'at most one path' : sub === 'list' ? 'no arguments' : 'exactly one name'}`);
+  if (v.name !== undefined && sub !== 'add') throw new UsageError('--name goes with repo add');
+  if (v.json !== undefined && sub !== 'list') throw new UsageError('--json goes with repo list');
+  let path: string | undefined;
+  if (sub === 'add') {
+    try { path = args[0] !== undefined ? resolve(args[0]) : mainWorktreeRoot(); } catch { /* not in a repository */ }
+    if (path === undefined) throw new UsageError('repo add needs a path: this directory is not inside a git repository');
+    const report = await checkInit(path);
+    if (failed(report)) { err(`factory: ${path} is not ready to register:\n${formatReport(report)}`); return 1; }
+  }
+  const api = createClient(port ?? loadUserConfig(userConfigFile()).port);
+  if (sub === 'add') {
+    const r: Repository = await api.post('/api/repositories', { path, name: v.name });
+    out(`added ${r.name} ${r.path}`);
+  } else if (sub === 'remove') {
+    await api.del(`/api/repositories/${encodeURIComponent(args[0])}`);
+    out(`removed ${args[0]}`);
+  } else {
+    const rs: Repository[] = await api.get('/api/repositories');
+    if (v.json) out(JSON.stringify(rs));
+    else if (!rs.length) out('no repositories');
+    else for (const r of rs) out(`${r.name} ${r.path}`);
+  }
   return 0;
 }
 

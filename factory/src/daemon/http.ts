@@ -1,17 +1,18 @@
 import http from 'node:http';
-import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, resolve, sep } from 'node:path';
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { artifactMime, CONVENTIONAL_HEADER, itemOutputs, MAX_FILE, MAX_README, symlinked } from './artifacts.ts';
 import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
 import { git, gitBlob } from './git.ts';
 import { isBranchName } from '../shared/config.ts';
+import { mainWorktreeRoot } from './paths.ts';
 import { buildBudget, checkedFolder, testedSha } from './template-change.ts';
 import { costGateSpend, itemCap, stepInput } from './run-kit.ts';
 import { RouteError, challengeOf, checkProjects, learnOf, resolveRoutes } from './template-learn.ts';
 import { ConflictError, CycleError, NotFoundError, type Store } from './store.ts';
 import type { Bus } from './bus.ts';
-import { ITEM_STATUSES, PROJECT_KEY, TEMPLATES, TIERS, isCostGate, type Config, type Direction, type FactoryEvent, type Gate, type GateActionView, type GateDecision, type GateDocument, type GateView, type GateWithPr, type MainHealth } from '../shared/types.ts';
+import { ITEM_STATUSES, PROJECT_KEY, REPO_NAME, TEMPLATES, TIERS, isCostGate, type Config, type Direction, type FactoryEvent, type Gate, type GateActionView, type GateDecision, type GateDocument, type GateView, type GateWithPr, type MainHealth } from '../shared/types.ts';
 import { GATE_ACTIONS, consequenceOf, gateClass, takenAction, type GateAction, type GateLive } from '../shared/gate-actions.ts';
 
 class BadRequest extends Error {}
@@ -227,6 +228,29 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         return store.createProject(b as never);
       },
     },
+    { method: 'GET', pattern: /^\/api\/repositories$/, handler: () => store.listRepositories() },
+    {
+      method: 'POST', pattern: /^\/api\/repositories$/, handler: async ({ body }) => {
+        const b = await body();
+        if (!isStr(b.path) || !isAbsolute(b.path as string)) bad('path must be an absolute path');
+        opt(b, 'name', isStr, 'a string');
+        let path: string;
+        try {
+          path = realpathSync(b.path as string);
+          // a bare repository has no main worktree, though `git worktree list` names its directory first
+          if (mainWorktreeRoot(path) !== path || git(path, ['rev-parse', '--is-bare-repository']) === 'true') throw new Error('not the main worktree');
+        } catch { return bad(`${b.path} is not the main worktree of a git repository`); }
+        const name = (b.name as string | undefined) ?? basename(path);
+        if (!REPO_NAME.test(name)) bad(`name must match ${REPO_NAME.source}`);
+        return store.createRepository({ name, path });
+      },
+    },
+    { method: 'DELETE', pattern: /^\/api\/repositories\/([^/]+)$/, handler: ({ m }) => {
+        let name: string;
+        try { name = decodeURIComponent(m[1]); } catch { return bad('malformed repository name'); }
+        store.deleteRepository(name);
+        return { ok: true };
+      } },
     {
       method: 'GET', pattern: /^\/api\/items$/, handler: ({ q }) => {
         const status = q.get('status') || undefined;

@@ -132,3 +132,32 @@ test('v8 migration allows decision changes, rewrites plan rejects, and keeps gat
   assert.equal(count(db, 'sqlite_temp_master'), 0);
   db.close();
 });
+
+test('v10 migration keeps every row of a schema-9 database and leaves both repository_id columns NULL', () => {
+  const path = join(tmp(), 'f.db');
+  const old = new DatabaseSync(path);
+  old.exec('PRAGMA foreign_keys=ON');
+  for (const m of MIGRATIONS.slice(0, 9)) old.exec(m);
+  old.exec(`INSERT INTO meta (key, value) VALUES ('schema_version', '9'), ('other', 'x');
+    INSERT INTO projects (key, name) VALUES ('FAC', 'Factory');
+    INSERT INTO work_items (id, title, project_key, project_seq, base_branch) VALUES (1, 'a', 'FAC', 1, 'feat/x'), (2, 'b', NULL, NULL, NULL);
+    INSERT INTO item_deps (item_id, depends_on_id) VALUES (2, 1);
+    INSERT INTO runs (id, item_id, template, attempt, base_branch) VALUES (1, 1, 'change', 1, 'feat/x');
+    INSERT INTO node_runs (id, run_id, node) VALUES (1, 1, 'build');
+    INSERT INTO gates (id, run_id, node, kind, question) VALUES (1, 1, 'merge_gate', 'merge', 'q');
+    INSERT INTO gate_artifacts (id, gate_id, name, mime, size, sha256) VALUES (1, 1, 'a.txt', 'text/plain', 1, 'abc');
+    INSERT INTO events (item_id, type) VALUES (1, 'item.created');
+    INSERT INTO retros (run_id) VALUES (1)`);
+  const tables = ['meta', 'projects', 'work_items', 'item_deps', 'runs', 'node_runs', 'gates', 'gate_artifacts', 'events', 'retros'];
+  const before = tables.map((t) => count(old, t));
+  assert.ok(before.every((n) => n > 0));
+  old.close();
+  const db = openDb(path);
+  assert.equal(schemaVersion(db), MIGRATIONS.length);
+  assert.deepEqual(tables.map((t) => count(db, t)), before);
+  assert.deepEqual(db.prepare('SELECT id, title, project_key, base_branch, repository_id FROM work_items ORDER BY id').all().map((r) => ({ ...r })),
+    [{ id: 1, title: 'a', project_key: 'FAC', base_branch: 'feat/x', repository_id: null }, { id: 2, title: 'b', project_key: null, base_branch: null, repository_id: null }]);
+  assert.deepEqual({ ...db.prepare('SELECT item_id, base_branch, repository_id FROM runs').get() }, { item_id: 1, base_branch: 'feat/x', repository_id: null });
+  assert.equal(count(db, 'repositories'), 0);
+  db.close();
+});

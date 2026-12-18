@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { test, before, after, beforeEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import type { DatabaseSync } from 'node:sqlite';
 import { createBus, type Bus } from '../daemon/bus.ts';
 import { openDb } from '../daemon/db.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
@@ -17,6 +18,7 @@ import type { MainHealth } from '../shared/types.ts';
 
 let server: http.Server;
 let store: Store;
+let db: DatabaseSync;
 let bus: Bus;
 let port: string;
 const umbrella = path.join(import.meta.dirname, '../../test/fixtures/prd/umbrella');
@@ -24,12 +26,13 @@ const umbrella = path.join(import.meta.dirname, '../../test/fixtures/prd/umbrell
 before(async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-cli-'));
   bus = createBus();
-  store = createStore(openDb(path.join(dir, 'f.db')), bus);
+  db = openDb(path.join(dir, 'f.db'));
+  store = createStore(db, bus);
   server = createApiServer({ store, bus, uiDir: path.join(dir, 'ui'), root: dir, maxParallel: 2, config: DEFAULT_CONFIG, artifactsDir: path.join(dir, 'artifacts'), mainDir: path.join(dir, 'main') });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   port = String((server.address() as AddressInfo).port);
 });
-after(() => server.close());
+after(() => { server.closeAllConnections(); server.close(); });
 // SSE connections the daemon has accepted; a command that has connected has finished its startup snapshot
 let connects = 0;
 before(() => { server.on('request', (req) => { if (req.url!.startsWith('/events')) connects++; }); });
@@ -1226,4 +1229,86 @@ test('edit changes the title or body of a draft or ready item, from a flag or a 
   assert.equal(await run('edit', String(id), '--title', 'Too late'), 1);
   assert.match(stderr, /is queued; an item's text can be edited only while it is draft or ready/);
   assert.equal(store.getItem(id).title, 'Ready title');
+});
+
+/** A PATH holding git and stub `gh` (logged in) and `omp`, so `init --check`'s required prerequisites pass. */
+function stubPath(): string {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'factory-cli-path-')));
+  const realGit = process.env.PATH!.split(path.delimiter).map((d) => path.join(d, 'git')).find((f) => fs.existsSync(f))!;
+  fs.symlinkSync(realGit, path.join(dir, 'git'));
+  fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/sh\ncase "$*" in api*) echo "[]";; esac\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, 'omp'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  return dir;
+}
+
+test('repo add registers a repository once and refuses one whose prerequisites fail; list; remove refuses while an item is open', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'factory-cli-repo-')));
+  const git = (...a: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: dir, stdio: 'ignore' });
+  git('init', '-q', '-b', 'main');
+  git('commit', '-q', '--allow-empty', '-m', 'init');
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-cli-plain-'));
+  const savedPath = process.env.PATH;
+  const savedCwd = process.cwd();
+  process.env.PATH = stubPath();
+  try {
+    // no origin: required checks fail, nothing is registered
+    assert.equal(await run('repo', 'add', dir), 1);
+    assert.match(stderr, /MISSING +origin/);
+    assert.equal(await run('repo', 'add', plain), 1);
+    assert.match(stderr, /MISSING +git repo/);
+    assert.deepEqual(store.listRepositories(), []);
+
+    git('remote', 'add', 'origin', 'https://github.com/o/r.git');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    assert.equal(await run('repo', 'add', dir, '--name', 'cli-repo'), 0, stderr);
+    assert.equal(stdout.trim(), `added cli-repo ${dir}`);
+    assert.equal(await run('repo', 'add', dir, '--name', 'again'), 1);
+    assert.match(stderr, /^conflict:/);
+    assert.equal(await run('repo', 'add', dir, '--name', 'cli-repo'), 1);
+    assert.equal(await run('repo', 'add', dir, '--name', 'bad name'), 1);
+    assert.match(stderr, /^bad_request:/);
+    assert.equal(store.listRepositories().length, 1);
+
+    process.chdir(dir); // no path: this repository, which is already registered
+    assert.equal(await run('repo', 'add'), 1);
+    assert.match(stderr, /already registered/);
+  } finally { process.chdir(savedCwd); process.env.PATH = savedPath; }
+
+  assert.equal(await run('repo', 'list'), 0, stderr);
+  assert.match(stdout, new RegExp(`^cli-repo ${dir}$`, 'm'));
+  assert.equal(await run('repo', 'list', '--json'), 0, stderr);
+  assert.deepEqual(JSON.parse(stdout).map((r: { name: string; path: string }) => [r.name, r.path]), [['cli-repo', dir]]);
+
+  const item = store.createItem({ title: 'open one' });
+  const repoId = store.getRepositoryByName('cli-repo').id;
+  db.prepare('UPDATE work_items SET repository_id = ? WHERE id = ?').run(repoId, item.id);
+  assert.equal(await run('repo', 'remove', 'cli-repo'), 1);
+  assert.match(stderr, new RegExp(`^conflict: .*#${item.id}`));
+  store.transitionItem(item.id, 'draft', 'cancelled');
+  assert.equal(await run('repo', 'remove', 'cli-repo'), 0, stderr);
+  assert.equal(stdout.trim(), 'removed cli-repo');
+  assert.equal(await run('repo', 'remove', 'cli-repo'), 1);
+  assert.match(stderr, /^not_found:/);
+  assert.equal(await run('repo', 'list'), 0);
+  assert.equal(stdout.trim(), 'no repositories');
+});
+
+test('repo usage errors exit 64', async () => {
+  for (const args of [['repo'], ['repo', 'bogus'], ['repo', 'add', 'a', 'b'], ['repo', 'list', 'x'], ['repo', 'remove'], ['repo', 'remove', 'a', 'b'], ['repo', 'list', '--name', 'x'], ['repo', 'add', '--json']]) {
+    assert.equal(await run(...args), 64, args.join(' '));
+  }
+});
+
+test('repo commands without --port use the port of the user config', async () => {
+  const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-cli-xdg-'));
+  fs.mkdirSync(path.join(cfg, 'corgeek.net/software-factory'), { recursive: true });
+  fs.writeFileSync(path.join(cfg, 'corgeek.net/software-factory/config.json'), JSON.stringify({ port: Number(port) }));
+  const saved = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = cfg;
+  try {
+    assert.equal(await cli(['repo', 'list', '--json']), 0, stderr);
+    assert.ok(Array.isArray(JSON.parse(stdout)));
+    assert.equal(await cli(['repo', 'remove', 'no-such-repo']), 1);
+    assert.match(stderr, /^not_found:/); // reached the daemon on the configured port
+  } finally { if (saved === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = saved; }
 });
