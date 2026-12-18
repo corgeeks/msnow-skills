@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.0.0](https://github.com/corgeeks/msnow-skills/compare/factory-v0.1.0...factory-v1.0.0) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* **factory:** #182 user config and state directory; repository configs keep only repository keys ([#146](https://github.com/corgeeks/msnow-skills/issues/146))
+* **factory:** #181 remove shared mode (git.commitState and the state committer) ([#144](https://github.com/corgeeks/msnow-skills/issues/144))
+
+### Features
+
+* **factory:** [#179](https://github.com/corgeeks/msnow-skills/issues/179) a research item ends at a research gate that shows its document, and Accept commits it without a PR ([#134](https://github.com/corgeeks/msnow-skills/issues/134)) ([bc4116d](https://github.com/corgeeks/msnow-skills/commit/bc4116d86a3241f93e7639308bae75df15f34497))
+* **factory:** [#180](https://github.com/corgeeks/msnow-skills/issues/180) edit an item's body in a Markdown editor instead of a textarea ([#139](https://github.com/corgeeks/msnow-skills/issues/139)) ([eed3721](https://github.com/corgeeks/msnow-skills/commit/eed37214dc8079d7ab408668cd9acc1f702557ff))
+* **factory:** [#181](https://github.com/corgeeks/msnow-skills/issues/181) remove shared mode (git.commitState and the state committer) ([#144](https://github.com/corgeeks/msnow-skills/issues/144)) ([1fc76de](https://github.com/corgeeks/msnow-skills/commit/1fc76de6824b492634d0a0de06606d191f873940))
+* **factory:** [#182](https://github.com/corgeeks/msnow-skills/issues/182) user config and state directory; repository configs keep only repository keys ([#146](https://github.com/corgeeks/msnow-skills/issues/146)) ([4601de3](https://github.com/corgeeks/msnow-skills/commit/4601de3a7abd434ac1cbc1830b2f8e931345a945))
+* **factory:** [#183](https://github.com/corgeeks/msnow-skills/issues/183) repository registry and factory repo add|list|remove ([#147](https://github.com/corgeeks/msnow-skills/issues/147)) ([ab9b6c4](https://github.com/corgeeks/msnow-skills/commit/ab9b6c4fb663a3749a2dd6658518bf6189e3fe3f))
+* **factory:** [#184](https://github.com/corgeeks/msnow-skills/issues/184) work items name the repository they land in ([#148](https://github.com/corgeeks/msnow-skills/issues/148)) ([eddca01](https://github.com/corgeeks/msnow-skills/commit/eddca01cddd4b825410ae5fa8296b50291047772))
+* **factory:** edit a draft or ready item's title and body, in the UI and the CLI ([#128](https://github.com/corgeeks/msnow-skills/issues/128)) ([acc6ba4](https://github.com/corgeeks/msnow-skills/commit/acc6ba49dcef1f3a355d369928cedb3e657135e7))
+* **factory:** factory link runs the factory on PATH from a checkout ([#129](https://github.com/corgeeks/msnow-skills/issues/129)) ([4d52d2c](https://github.com/corgeeks/msnow-skills/commit/4d52d2c24e2bc9b6d4537dbf3a622245bea8b0b0))
+
+
+### Bug Fixes
+
+* **factory:** [#178](https://github.com/corgeeks/msnow-skills/issues/178) a research run's nodes read research, document and review, not build and test ([#133](https://github.com/corgeeks/msnow-skills/issues/133)) ([918c937](https://github.com/corgeeks/msnow-skills/commit/918c937a220df46cfc7d07019c42e1b1fd2835b8))
+
 ## [0.1.0](https://github.com/corgeeks/msnow-skills/compare/factory-v0.0.1...factory-v0.1.0) (2026-12-13)
 
 
