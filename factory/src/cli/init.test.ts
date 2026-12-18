@@ -12,6 +12,7 @@ import { createStore } from '../daemon/store.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
 import { checkInit, planInit, testCommands, type InitReport } from './init.ts';
 import { main } from './main.ts';
+import { userConfigFile } from '../daemon/paths.ts';
 
 const tmp = (p: string) => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), p)));
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' });
@@ -35,6 +36,14 @@ function stubPath(withOmp: boolean, protection404 = 'Branch not protected'): str
   if (withOmp) script('omp', 'exit 0');
   return dir;
 }
+
+// The CLI reads the user config from XDG_CONFIG_HOME: point it at an empty directory so the real one is never read.
+process.env.XDG_CONFIG_HOME = tmp('factory-xdg-');
+const userConfig = (c: object) => {
+  const file = userConfigFile();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(c));
+};
 
 let stdout = '', stderr = '';
 /** Runs the CLI in `cwd` (and with `PATH`, when given), capturing its output. */
@@ -100,6 +109,16 @@ test('--check: omp missing from PATH exits 1; with it the same repo passes, and 
   assert.match((await check(dir, true, 'Not Found')).report.facts!.mainProtection, /^branch protection unknown \(gh: Not Found/);
 });
 
+test('init --check reports a repository config the daemon would refuse', async () => {
+  const dir = repo();
+  fs.mkdirSync(path.join(dir, '.factory'));
+  fs.writeFileSync(path.join(dir, '.factory/config.json'), JSON.stringify({ roles: {} }));
+  const { code, item } = await check(dir, true);
+  assert.equal(code, 1);
+  assert.equal(item('repository config').ok, false);
+  assert.match(item('repository config').detail, /roles is a machine setting.*user config/);
+});
+
 test('candidate test commands of a package.json repo, at the root and one level down; design docs', async () => {
   const dir = repo();
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
@@ -150,10 +169,9 @@ test('init on a feature branch with uncommitted work leaves git status as it was
   g('checkout', '-q', '-b', 'feat/x');
   fs.writeFileSync(path.join(dir, 'wip.txt'), 'work in progress\n');
   const before = g('status', '--short');
-  assert.equal(await cli(dir, ['init', '--test-cmd', 'npm test', '--no-architecture-doc', '--port', '7400']), 0, stderr);
-  assert.equal(g('status', '--short'), before); // config.json, .gitignore and config.local.json are all ignored
+  assert.equal(await cli(dir, ['init', '--test-cmd', 'npm test', '--no-architecture-doc']), 0, stderr);
+  assert.equal(g('status', '--short'), before); // config.json and .gitignore are ignored
   assert.equal(fs.readFileSync(path.join(dir, '.factory/.gitignore'), 'utf8'), '*\n');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '.factory/config.local.json'), 'utf8')).port, 7400);
   assert.equal(g('status', '--short', '--ignored', '--', '.factory').trim(), '!! .factory/');
 });
 
@@ -167,13 +185,17 @@ async function daemonFor(root: string) {
 
 const init = (dir: string, ...extra: string[]) => cli(dir, ['init', '--test-cmd', 'npm test', '--no-architecture-doc', ...extra]);
 
-test('--port goes to config.local.json and a client command reads it; a second init needs --force', async (t) => {
+test('init takes no --port; a client command reads the port from the user config; a second init needs --force', async (t) => {
   const dir = repo();
   const d = await daemonFor(dir);
   t.after(() => d.server.close());
-  assert.equal(await init(dir, '--port', d.port), 0, stderr);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, '.factory/config.local.json'), 'utf8')), { port: Number(d.port) });
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '.factory/config.json'), 'utf8')).port, undefined);
+  assert.equal(await init(dir, '--port', d.port), 64);
+  assert.match(stderr, /init takes no --port.*user config/);
+  assert.equal(fs.existsSync(path.join(dir, '.factory')), false);
+  assert.equal(await init(dir), 0, stderr);
+  assert.equal(fs.existsSync(path.join(dir, '.factory/config.local.json')), false);
+  userConfig({ port: Number(d.port) });
+  t.after(() => fs.rmSync(userConfigFile()));
   assert.equal(await cli(dir, ['status']), 0, stderr);
   assert.match(stdout, /no items/);
 
@@ -181,14 +203,14 @@ test('--port goes to config.local.json and a client command reads it; a second i
   assert.match(stderr, /config\.json already exists; pass --force/);
   assert.equal(await init(dir, '--force', '--test-cmd', 'make test'), 0, stderr);
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '.factory/config.json'), 'utf8')).defaultTestCmd, 'make test');
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, '.factory/config.local.json'), 'utf8')), { port: Number(d.port) }, 'no --port leaves the local port');
 });
 
 test('a client whose configured port answers for another repo is refused with exit 1', async (t) => {
   const dir = repo();
   const d = await daemonFor(repo());
   t.after(() => d.server.close());
-  assert.equal(await init(dir, '--port', d.port), 0, stderr);
+  userConfig({ port: Number(d.port) });
+  t.after(() => fs.rmSync(userConfigFile()));
   assert.equal(await cli(dir, ['status']), 1);
   assert.match(stderr, new RegExp(`daemon on port ${d.port} serves .*, not ${dir}\\.`));
   assert.equal(await cli(dir, ['status', '--port', d.port]), 0, 'an explicit --port names the daemon');
@@ -196,14 +218,15 @@ test('a client whose configured port answers for another repo is refused with ex
 
 test('without --port, an argument error is still exit 64 when no daemon listens', async () => {
   const dir = repo();
-  fs.mkdirSync(path.join(dir, '.factory'));
-  fs.writeFileSync(path.join(dir, '.factory/config.json'), JSON.stringify({ port: 1 })); // nothing listens on port 1
-  assert.equal(await cli(dir, ['add']), 64);
-  assert.match(stderr, /add requires --title/);
-  assert.equal(await cli(dir, ['status']), 2);
+  userConfig({ port: 1 }); // nothing listens on port 1
+  try {
+    assert.equal(await cli(dir, ['add']), 64);
+    assert.match(stderr, /add requires --title/);
+    assert.equal(await cli(dir, ['status']), 2);
+  } finally { fs.rmSync(userConfigFile()); }
 });
 
-test('init refuses symlinked targets and a port git would not ignore', async () => {
+test('init refuses symlinked targets', async () => {
   const outside = tmp('factory-outside-');
   fs.writeFileSync(path.join(outside, 'ignore'), 'mine\n');
   const linked = repo();
@@ -220,14 +243,6 @@ test('init refuses symlinked targets and a port git would not ignore', async () 
   assert.equal(await init(dangling), 1);
   assert.match(stderr, /config\.json is a symlink/);
   assert.equal(fs.existsSync(path.join(outside, 'absent.json')), false);
-
-  const negated = repo();
-  fs.mkdirSync(path.join(negated, '.factory'));
-  fs.writeFileSync(path.join(negated, '.factory/.gitignore'), '*.local.*\n!config.local.json\n');
-  assert.equal(await init(negated, '--port', '7318'), 1);
-  assert.match(stderr, /git does not ignore .*config\.local\.json, so the port was not written/);
-  assert.equal(fs.existsSync(path.join(negated, '.factory/config.local.json')), false);
-  assert.match(stdout, /created \.factory\/config\.json/);
 });
 
 test('--base-branch: the check looks at that branch of origin, and init writes it to the config unless it is main', async () => {
@@ -237,7 +252,7 @@ test('--base-branch: the check looks at that branch of origin, and init writes i
   assert.deepEqual(cfg('feat/mvp-3').git, { baseBranch: 'feat/mvp-3' });
   assert.deepEqual(cfg('main').git, undefined);
   assert.deepEqual(cfg().git, undefined);
-  const r = await checkInit(dir, process.env, undefined, 'feat/mvp-3');
+  const r = await checkInit(dir, process.env, 'feat/mvp-3');
   const c = r.checks.find((x) => x.name === 'origin/feat/mvp-3')!;
   assert.equal(c.ok, false);
   assert.match(c.fix!, /git push -u origin feat\/mvp-3/);

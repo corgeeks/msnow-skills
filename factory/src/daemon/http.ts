@@ -237,14 +237,20 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         let path: string;
         try {
           path = realpathSync(b.path as string);
-          if (mainWorktreeRoot(path) !== path) throw new Error('not the main worktree');
+          // a bare repository has no main worktree, though `git worktree list` names its directory first
+          if (mainWorktreeRoot(path) !== path || git(path, ['rev-parse', '--is-bare-repository']) === 'true') throw new Error('not the main worktree');
         } catch { return bad(`${b.path} is not the main worktree of a git repository`); }
         const name = (b.name as string | undefined) ?? basename(path);
         if (!REPO_NAME.test(name)) bad(`name must match ${REPO_NAME.source}`);
         return store.createRepository({ name, path });
       },
     },
-    { method: 'DELETE', pattern: /^\/api\/repositories\/([^/]+)$/, handler: ({ m }) => { store.deleteRepository(decodeURIComponent(m[1])); return { ok: true }; } },
+    { method: 'DELETE', pattern: /^\/api\/repositories\/([^/]+)$/, handler: ({ m }) => {
+        let name: string;
+        try { name = decodeURIComponent(m[1]); } catch { return bad('malformed repository name'); }
+        store.deleteRepository(name);
+        return { ok: true };
+      } },
     {
       method: 'GET', pattern: /^\/api\/items$/, handler: ({ q }) => {
         const status = q.get('status') || undefined;

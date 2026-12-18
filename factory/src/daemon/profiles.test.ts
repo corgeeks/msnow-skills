@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { resolveProfiles } from './profiles.ts';
-import { DEFAULT_CONFIG, loadConfig, parseConfig } from '../shared/config.ts';
+import { DEFAULT_CONFIG, loadRepoConfig, parseRepoConfig } from '../shared/config.ts';
 import type { SessionProfile } from '../shared/types.ts';
 
 const at = { node: 'build', type: 'task', project_key: 'FAC' as string | null };
@@ -40,7 +40,7 @@ test('committed and local sessions concatenate, committed first; both resolve in
   const dir = mkdtempSync(join(tmpdir(), 'factory-profiles-'));
   writeFileSync(join(dir, 'config.json'), JSON.stringify({ sessions: [{ name: 'repo', match: {}, skills: ['a'] }, { name: 'repo2', match: {}, skills: ['b'] }] }));
   writeFileSync(join(dir, 'config.local.json'), JSON.stringify({ sessions: [{ name: 'me', match: {}, skills: ['b', 'c'] }] }));
-  const r = resolveProfiles(loadConfig(join(dir, 'config.json'), join(dir, 'config.local.json')), at);
+  const r = resolveProfiles(loadRepoConfig(join(dir, 'config.json'), join(dir, 'config.local.json')), at);
   assert.deepEqual(r.profiles.map((p) => p.name), ['repo', 'repo2', 'me']);
   assert.deepEqual(r.skills, ['a', 'b', 'c']);
 });
@@ -50,10 +50,10 @@ test('no profiles resolves to nothing', () => {
 });
 
 test('config validation: defaults, unique names, known fields, strings only', () => {
-  assert.deepEqual(parseConfig({}).sessions, []);
+  assert.deepEqual(parseRepoConfig({}).sessions, []);
   const ok = { name: 'a', match: { nodes: ['build'] }, skills: ['s'], extensions: ['e.ts'], append: ['p.md'] };
-  assert.deepEqual(parseConfig({ sessions: [ok] }).sessions, [ok]);
-  const bad = (sessions: unknown, re: RegExp) => assert.throws(() => parseConfig({ sessions }), re);
+  assert.deepEqual(parseRepoConfig({ sessions: [ok] }).sessions, [ok]);
+  const bad = (sessions: unknown, re: RegExp) => assert.throws(() => parseRepoConfig({ sessions }), re);
   bad({}, /sessions must be an array/);
   bad([{ name: 'a', match: {} }, { name: 'a', match: {} }], /sessions\[1\]\.name 'a' is not unique/);
   bad([{ name: '', match: {} }], /sessions\[0\]\.name/);

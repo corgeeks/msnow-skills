@@ -2,8 +2,8 @@ import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, globSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { delimiter, join } from 'node:path';
-import { DEFAULT_CONFIG, loadConfig } from '../shared/config.ts';
-import { mainWorktreeRoot, resolvePaths } from '../daemon/paths.ts';
+import { DEFAULT_CONFIG, loadRepoConfig, loadUserConfig } from '../shared/config.ts';
+import { mainWorktreeRoot, resolvePaths, userConfigFile } from '../daemon/paths.ts';
 
 type Env = NodeJS.ProcessEnv;
 
@@ -20,7 +20,7 @@ export interface Facts {
   currentBranch: string;
   /** Protection and rulesets on the base branch, as `gh api` reports them, or why they were not read. */
   mainProtection: string;
-  port: { port: number; source: 'flag' | 'config' | 'default'; free: boolean; health: { root: string | null } | null; error?: string };
+  port: { port: number; source: 'config' | 'default'; free: boolean; health: { root: string | null } | null; error?: string };
   firstFreePort: number;
   testCommands: string[];
   architectureDocs: string[];
@@ -117,15 +117,18 @@ function mainProtection(repo: string | null, ghReady: boolean, root: string, env
 }
 
 /** `factory init --check`: reads only. Missing required checks mean the repo is not ready; nothing is worked around. */
-export async function checkInit(cwd: string, env: Env = process.env, portFlag?: number, baseFlag?: string): Promise<InitReport> {
+export async function checkInit(cwd: string, env: Env = process.env, baseFlag?: string): Promise<InitReport> {
   const checks: Check[] = [nodeCheck()];
   let root: string | null = null;
   try { root = mainWorktreeRoot(cwd, env); } catch { /* not a repo */ }
   let base = baseFlag ?? DEFAULT_CONFIG.git.baseBranch;
-  if (root && baseFlag === undefined) { try { const p = resolvePaths(root); base = loadConfig(p.configFile, p.localConfig).git.baseBranch; } catch { /* a broken config is reported with the port */ } }
+  let repoConfigError: string | null = null;
+  if (root) { try { const p = resolvePaths(root); const c = loadRepoConfig(p.configFile, p.localConfig); if (baseFlag === undefined) base = c.git.baseBranch; } catch (e) { repoConfigError = (e as Error).message; } }
   checks.push(root
     ? { name: 'git repo', ok: true, detail: root }
     : { name: 'git repo', ok: false, detail: `${cwd} is not inside a git repository`, fix: 'cd into the target repository (or git init, then add a GitHub origin)' });
+
+  if (repoConfigError) checks.push({ name: 'repository config', ok: false, detail: repoConfigError, fix: 'fix or remove that key; the daemon refuses to start with this file' });
 
   let repo: string | null = null;
   if (root) {
@@ -160,13 +163,12 @@ export async function checkInit(cwd: string, env: Env = process.env, portFlag?: 
     .filter((f) => existsSync(join(p.factoryDir, f)));
   let port: Facts['port'];
   try {
-    const configured = loadConfig(p.configFile, p.localConfig).port;
-    const n = portFlag ?? configured;
-    const source = portFlag !== undefined ? 'flag' : existsSync(p.configFile) || existsSync(p.localConfig) ? 'config' : 'default';
-    port = { port: n, source, free: await isFree(n), health: await health(n) };
+    const userConfig = userConfigFile(env);
+    const n = loadUserConfig(userConfig).port;
+    port = { port: n, source: existsSync(userConfig) ? 'config' : 'default', free: await isFree(n), health: await health(n) };
   } catch (e) {
-    const n = portFlag ?? DEFAULT_CONFIG.port;
-    port = { port: n, source: portFlag !== undefined ? 'flag' : 'default', free: await isFree(n), health: await health(n), error: (e as Error).message };
+    const n = DEFAULT_CONFIG.port;
+    port = { port: n, source: 'default', free: await isFree(n), health: await health(n), error: (e as Error).message };
   }
   let firstFreePort = DEFAULT_CONFIG.port;
   while (firstFreePort < 65535 && !(await isFree(firstFreePort))) firstFreePort++;
@@ -208,7 +210,7 @@ export function formatReport(r: InitReport): string {
 
 export const IGNORES = ['main/', 'live/', 'worktrees/', 'sessions/', 'artifacts/', '*.local.*'];
 
-export interface InitOptions { testCmd: string; architectureDoc: string | null; port?: number; force: boolean; baseBranch?: string }
+export interface InitOptions { testCmd: string; architectureDoc: string | null; force: boolean; baseBranch?: string }
 export interface FileChange { path: string; content: string; created: boolean }
 export class InitRefused extends Error {}
 
@@ -220,7 +222,7 @@ export function planInit(root: string, o: InitOptions): FileChange[] {
   const p = resolvePaths(root);
   const ignorePath = join(p.factoryDir, '.gitignore');
   // A symlink (dangling or not) would send the write, or the existence check, somewhere else.
-  for (const f of [p.factoryDir, p.configFile, ignorePath, p.localConfig]) {
+  for (const f of [p.factoryDir, p.configFile, ignorePath]) {
     let link = false;
     try { link = lstatSync(f).isSymbolicLink(); } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
     if (link) throw new InitRefused(`${f} is a symlink; init writes only regular files inside the repository. Replace it with a regular file or directory, then run init again.`);
@@ -241,27 +243,13 @@ export function planInit(root: string, o: InitOptions): FileChange[] {
   const kept = (ignore ?? '').split('\n').filter((l, i, a) => !(i === a.length - 1 && l === ''));
   const missing = want.filter((l) => !kept.some((k) => k.trimEnd() === l));
   if (missing.length) put(ignorePath, [...kept, ...missing].join('\n') + '\n', ignore);
-
-  const local = readOrNull(p.localConfig);
-  let cur: Record<string, any> | null;
-  try { cur = local === null ? null : JSON.parse(local); } catch (e) { throw new InitRefused(`${p.localConfig}: ${(e as Error).message}`); }
-  if (o.port !== undefined && (o.port !== DEFAULT_CONFIG.port || cur?.port !== undefined)) put(p.localConfig, json({ ...cur, port: o.port }), local);
   return changes;
 }
 
-/** Writes the planned files; a file planned as new is created exclusively. The machine-local config is written last, and only once git ignores it. */
-export function applyInit(root: string, changes: FileChange[]): void {
-  const localConfig = resolvePaths(root).localConfig;
-  const write = (c: FileChange) => {
+/** Writes the planned files; a file planned as new is created exclusively. */
+export function applyInit(changes: FileChange[]): void {
+  for (const c of changes) {
     mkdirSync(join(c.path, '..'), { recursive: true });
     writeFileSync(c.path, c.content, { flag: c.created ? 'wx' : 'w' });
-  };
-  changes.filter((c) => c.path !== localConfig).forEach(write);
-  const local = changes.find((c) => c.path === localConfig);
-  if (!local) return;
-  // The effective rules decide (a later `!config.local.json`, a tracked copy), not whether init's own lines are present.
-  if (spawnSync('git', ['check-ignore', '-q', localConfig], { cwd: root }).status !== 0) {
-    throw new InitRefused(`git does not ignore ${localConfig}, so the port was not written there. Remove the rule that negates '*.local.*' (or 'git rm --cached' a tracked copy), then run init again.`);
   }
-  write(local);
 }

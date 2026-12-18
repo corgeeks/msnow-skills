@@ -1298,3 +1298,17 @@ test('repo usage errors exit 64', async () => {
     assert.equal(await run(...args), 64, args.join(' '));
   }
 });
+
+test('repo commands without --port use the port of the user config', async () => {
+  const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-cli-xdg-'));
+  fs.mkdirSync(path.join(cfg, 'corgeek.net/software-factory'), { recursive: true });
+  fs.writeFileSync(path.join(cfg, 'corgeek.net/software-factory/config.json'), JSON.stringify({ port: Number(port) }));
+  const saved = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_CONFIG_HOME = cfg;
+  try {
+    assert.equal(await cli(['repo', 'list', '--json']), 0, stderr);
+    assert.ok(Array.isArray(JSON.parse(stdout)));
+    assert.equal(await cli(['repo', 'remove', 'no-such-repo']), 1);
+    assert.match(stderr, /^not_found:/); // reached the daemon on the configured port
+  } finally { if (saved === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = saved; }
+});

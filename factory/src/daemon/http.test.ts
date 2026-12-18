@@ -696,7 +696,9 @@ test('repositories: register the main worktree by realpath, default name, list, 
   const plain = mkdtempSync(join(tmpdir(), 'factory-reg-plain-'));
   mkdirSync(join(dir, 'sub'));
   git('worktree', 'add', '-q', join(dir, '..', `${basename(dir)}-wt`));
-  for (const path of ['rel/path', 42, join(dir, 'missing'), plain, join(dir, 'sub'), join(dir, '..', `${basename(dir)}-wt`)]) {
+  const bare = mkdtempSync(join(tmpdir(), 'factory-reg-bare-'));
+  execFileSync('git', ['init', '-q', '--bare', bare]);
+  for (const path of ['rel/path', 42, join(dir, 'missing'), plain, bare, join(dir, 'sub'), join(dir, '..', `${basename(dir)}-wt`)]) {
     const r = await call('POST', '/api/repositories', { path });
     assert.deepEqual([r.status, r.json.error.code], [400, 'bad_request'], String(path));
   }
@@ -715,6 +717,7 @@ test('repositories: register the main worktree by realpath, default name, list, 
   const named = await call('POST', '/api/repositories', { path: other, name: 'second.repo' });
   assert.deepEqual([named.status, named.json.name], [200, 'second.repo']);
   assert.deepEqual((await call('GET', '/api/repositories')).json.map((r: any) => r.path).sort(), [dir, other].sort());
+  assert.equal((await call('DELETE', '/api/repositories/%E0%A4%A')).status, 400);
   assert.deepEqual([(await call('DELETE', '/api/repositories/nope')).status, (await call('DELETE', '/api/repositories/second.repo')).status], [404, 200]);
   assert.equal((await call('GET', '/api/repositories')).json.length, 1);
 });

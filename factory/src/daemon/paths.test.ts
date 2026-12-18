@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
 import { git } from './git.ts';
-import { resolvePaths, unignoredLocalConfig } from './paths.ts';
+import { resolvePaths, stateDir, unignoredLocalConfig, userConfigFile } from './paths.ts';
 
 test('uiDir and packageDir come from the factory package, not the target repo', (t) => {
   const repo = mkdtempSync(join(tmpdir(), 'factory-paths-'));
@@ -71,4 +71,14 @@ test('a tracked local config is refused even when an ignore rule matches; a nega
   assert.match(unignoredLocalConfig(r.root, p.localConfig)!, /git rm --cached/); // staged
   git(r.root, ['rm', '-q', '--cached', p.localConfig]);
   assert.equal(unignoredLocalConfig(r.root, p.localConfig), null);
+});
+
+test('stateDir and userConfigFile honour an absolute XDG variable and fall back to ~ when it is unset, empty or relative', () => {
+  const app = join('corgeek.net', 'software-factory');
+  assert.equal(stateDir({ XDG_STATE_HOME: '/x/state' }), join('/x/state', app));
+  assert.equal(userConfigFile({ XDG_CONFIG_HOME: '/x/cfg' }), join('/x/cfg', app, 'config.json'));
+  for (const v of [undefined, '', 'rel/state']) {
+    assert.equal(stateDir({ XDG_STATE_HOME: v }), join(homedir(), '.local/state', app));
+    assert.equal(userConfigFile({ XDG_CONFIG_HOME: v }), join(homedir(), '.config', app, 'config.json'));
+  }
 });

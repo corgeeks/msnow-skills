@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { decide, type PolicyContext, type Role } from './policy.ts';
 
 const ctx: PolicyContext = {
-  worktree: '/repo/.factory/worktrees/9-1', artifactsDir: '/repo/.factory/artifacts/runs/7', repoRoot: '/repo', port: 7317, home: '/home/u',
+  worktree: '/repo/.factory/worktrees/9-1', artifactsDir: '/repo/.factory/artifacts/runs/7', repoRoot: '/repo', userDirs: ['/home/u/.config/corgeek.net/software-factory', '/home/u/.local/state/corgeek.net/software-factory'], port: 7317, home: '/home/u',
 };
 const ROLES: Record<'all' | 'build' | 'ro' | 'stage' | 'nostage', Role[]> = {
   all: ['build', 'review', 'plan', 'propose', 'challenge'],
@@ -32,6 +32,7 @@ const PR_RO = /pull request; report it in your final message\.$/;
 const GH_API = /^Refused: a `gh api` write .*read with GET/;
 const CRED = /^Refused: reading .*, a credential file\. Sessions work without credentials/;
 const FACTORY_DIR = /^Refused: .*: it writes .*, in or around \.factory\/ .*Put review material in \/repo\/\.factory\/artifacts\/runs\/7/;
+const USER_DIR = /^Refused: .*: it writes .*, in or around the factory's user config or state directory/;
 const UNKNOWN_READ = /^Refused: .* reads a path known only at run time, so the policy cannot rule out a credential file\. Spell the path out literally/;
 const UNKNOWN = /^Refused: .* writes to a path known only at run time.*Spell the path out literally/;
 const RO = /^Refused: .*session is read-only.*; report it in your final message instead/;
@@ -134,6 +135,9 @@ const TABLE: Row[] = [
   ['build', ['write', { path: '/repo/.factory/live/factory.db', content: '' }], FACTORY_DIR],
   ['build', ['write', { path: '/repo/.factory/worktrees/3-1/src/a.ts', content: '' }], FACTORY_DIR],
   ['build', ['write', { path: '/repo/.factory/artifacts/runs/8/x.md', content: '' }], FACTORY_DIR],
+  ['build', ['write', { path: '/home/u/.config/corgeek.net/software-factory/config.json', content: '{}' }], USER_DIR],
+  ['build', ['write', { path: '/home/u/.local/state/corgeek.net/software-factory/factory.db', content: '' }], USER_DIR],
+  ['build', 'echo {} > /home/u/.config/corgeek.net/software-factory/config.json', USER_DIR],
   ['build', ['write', { path: '/repo/.factory/artifacts/runs/7/plan.md', content: '# plan' }], 'allow'],
   ['stage', ['write', { path: '/repo/.factory/artifacts/runs/7/plan.md', content: '# plan' }], 'allow'],
   ['nostage', ['write', { path: '/repo/.factory/artifacts/runs/7/plan.md', content: '# plan' }], RO_ONLY],

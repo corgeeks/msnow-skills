@@ -1,16 +1,17 @@
 import { mkdirSync, realpathSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { parseArgs } from 'node:util';
-import { loadConfig } from '../shared/config.ts';
+import { loadRepoConfig, loadUserConfig } from '../shared/config.ts';
+import type { Config } from '../shared/types.ts';
 import { createBus } from './bus.ts';
 import { openDb } from './db.ts';
 import { createForge } from './forge.ts';
-import { createEngine, validateReviewerMapping } from './engine.ts';
+import { createEngine } from './engine.ts';
 import { createQueue } from './git.ts';
 import { createApiServer } from './http.ts';
 import { acquireInstanceLock, installSignalHandlers, onShutdown } from './lifecycle.ts';
 import { killAllSessions, runSession } from './omp.ts';
-import { mainWorktreeRoot, resolvePaths, unignoredLocalConfig } from './paths.ts';
+import { mainWorktreeRoot, resolvePaths, unignoredLocalConfig, userConfigFile } from './paths.ts';
 import { createStore } from './store.ts';
 import * as worktrees from './worktrees.ts';
 
@@ -27,7 +28,14 @@ if (unignored) {
   console.error(unignored);
   process.exit(1);
 }
-const config = loadConfig(paths.configFile, paths.localConfig);
+// The user config (port, roles, caps, loop) and the repository's own settings (D-175).
+let config: Config;
+try {
+  config = { ...loadUserConfig(userConfigFile()), ...loadRepoConfig(paths.configFile, paths.localConfig) };
+} catch (e) {
+  console.error(`factory: ${(e as Error).message}`);
+  process.exit(1);
+}
 const port = values.port !== undefined ? Number(values.port) : config.port;
 
 mkdirSync(paths.liveDir, { recursive: true });
@@ -43,15 +51,6 @@ try {
   await acquireInstanceLock(server, port);
 } catch (e) {
   console.error((e as Error).message);
-  db.close();
-  process.exit(1);
-}
-
-try {
-  validateReviewerMapping(config);
-} catch (e) {
-  console.error((e as Error).message);
-  server.close();
   db.close();
   process.exit(1);
 }

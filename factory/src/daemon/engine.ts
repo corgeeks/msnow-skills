@@ -6,7 +6,7 @@ import { runPlan } from './template-plan.ts';
 import { runLearn } from './template-learn.ts';
 import { releaseItem } from './run-kit.ts';
 import type * as Worktrees from './worktrees.ts';
-import type { Config, FactoryEvent, ItemStatus, MainHealth, Template } from '../shared/types.ts';
+import type { FactoryEvent, ItemStatus, MainHealth, Template } from '../shared/types.ts';
 
 export type Runner = (ctx: ChangeContext) => Promise<void>;
 
@@ -27,15 +27,6 @@ export type EngineDeps = Omit<ChangeContext, 'runId' | 'stopped'> & {
   /** Monotonic clock (ms) for the fetch interval; tests inject one. Wall time is only used for `checked_at`. */
   clock?: () => number;
 };
-
-export function validateReviewerMapping(config: Config): void {
-  for (const model of Object.values(config.roles.executor)) {
-    const f = model.split('/')[0];
-    const reviewer = config.roles.reviewer[f];
-    if (!reviewer) throw new Error(`config error: roles.reviewer has no entry for family "${f}" (executor ${model})`);
-    if (reviewer.split('/')[0] === f) throw new Error(`config error: roles.reviewer["${f}"] is ${reviewer}, of the same family as executor ${model}`);
-  }
-}
 
 const now = () => new Date().toISOString();
 const log = (msg: string, e?: unknown) => console.error(`engine: ${msg}${e ? `: ${(e as Error).message ?? e}` : ''}`);
