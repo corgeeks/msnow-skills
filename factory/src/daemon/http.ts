@@ -64,6 +64,15 @@ function withRepositoryId(store: Store, b: Body): Body {
   const { repository, ...rest } = b;
   return repository === undefined ? rest : { ...rest, repository_id: repository === null ? null : store.getRepositoryByName(repository as string).id };
 }
+/** Starting (D-175): a queued leaf lands in a repository, so it needs one; a container may have none. Throws a 400 naming the item, so a caller's transaction rolls back. */
+function requireRepository(store: Store, ids: number[]): void {
+  for (const id of ids) {
+    const it = store.getItem(id);
+    if (it.status === 'queued' && it.repository_id === null && !store.getChildren(id).length) {
+      bad(`item #${id} ${it.title} has no repository; set one with factory repo ${id} --name NAME`);
+    }
+  }
+}
 function intParam(q: URLSearchParams, k: string): number | undefined {
   const v = q.get(k);
   if (v === null || v === '') return undefined;
@@ -277,7 +286,11 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         itemFields(b);
         opt(b, 'parent_id', isInt, 'an integer', true);
         opt(b, 'depends_on', isArr(isInt), 'an array of integers');
-        return store.createItem(withRepositoryId(store, b) as never);
+        return store.atomic(() => {
+          const item = store.createItem(withRepositoryId(store, b) as never);
+          requireRepository(store, [item.id]);
+          return item;
+        });
       },
     },
     {
@@ -292,7 +305,11 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
           opt(o, 'parent_ref', isStr, 'a string');
           opt(o, 'depends_on_refs', isArr(isStr), 'an array of strings');
         }
-        return store.createItemsBatch((b.items as Body[]).map((it) => withRepositoryId(store, it)) as never);
+        return store.atomic(() => {
+          const r = store.createItemsBatch((b.items as Body[]).map((it) => withRepositoryId(store, it)) as never);
+          requireRepository(store, r.created.map((ref) => r.ids[ref]));
+          return r;
+        });
       },
     },
     {
@@ -315,16 +332,13 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
           if (!isIn(ITEM_STATUSES)(from)) bad('status change requires a valid from');
         }
         const patch = withRepositoryId(store, rest);
-        // Starting (D-175): a leaf lands in a repository, so it needs one; a container may have none.
-        if (status === 'queued') {
-          const it = store.getItem(itemId);
-          if ((patch.repository_id === undefined ? it.repository_id : patch.repository_id) === null && !store.getChildren(itemId).length) {
-            bad(`item #${itemId} ${it.title} has no repository; set one with factory repo ${itemId} --name NAME`);
-          }
-        }
-        let item = Object.keys(patch).length ? store.updateItem(itemId, patch) : store.getItem(itemId);
-        if (status !== undefined) item = store.transitionItem(itemId, from as never, status as never);
-        return item;
+        // One transaction: a refused status change (or a leaf that cannot start) leaves the other fields as they were.
+        return store.atomic(() => {
+          let item = Object.keys(patch).length ? store.updateItem(itemId, patch) : store.getItem(itemId);
+          if (status !== undefined) item = store.transitionItem(itemId, from as never, status as never);
+          requireRepository(store, [itemId]);
+          return item;
+        });
       },
     },
     {

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { isBranchName, loadUserConfig } from '../shared/config.ts';
 import { installDirs, link, LinkRefused, unlink } from './link.ts';
-import { mainWorktreeRoot, resolvePaths, userConfigFile } from '../daemon/paths.ts';
+import { mainWorktreeRoot, userConfigFile } from '../daemon/paths.ts';
 import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type Gate, type GateView, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type Repository, type RunDetail, type WorkItem } from '../shared/types.ts';
 import { takenAction } from '../shared/gate-actions.ts';
 import { nodeLabel } from '../shared/node-labels.ts';
@@ -136,7 +136,7 @@ export async function main(argv: string[]): Promise<number> {
     if (cmd === 'init') return await init(v, port, pos);
     if (cmd === 'repo') return await repo(v, port, pos);
     // Without --port, the port comes from the user config, which may be the default another repo's daemon holds: the first request checks whose daemon answers.
-    const api = port !== undefined ? createClient(port) : rootChecked(mainWorktreeRoot());
+    const api = port !== undefined ? createClient(port) : rootChecked(here());
     if (cmd === 'link' || cmd === 'unlink') {
       if (pos.length > (cmd === 'link' ? 1 : 0)) throw new UsageError(cmd === 'link' ? 'link takes at most one checkout path' : 'unlink takes no arguments');
       if (cmd === 'link' && !pos.length && version() !== 'dev') throw new UsageError('link needs the path of a msnow-skills checkout (this factory is an installed release, not a checkout)');
@@ -273,10 +273,12 @@ export async function main(argv: string[]): Promise<number> {
       }
       case 'import': {
         const dir = one('prd-dir');
+        // Spec paths are relative to the repository the items land in, which is where a run reads them.
+        const repository = v['dry-run'] ? undefined : await repoName(api, v.repo);
+        const target = repository === undefined ? undefined : ((await api.get('/api/repositories')) as Repository[]).find((r) => r.name === repository);
         let items: BatchItem[];
-        try { items = buildImportBatch(dir, resolvePaths().root); } catch (e) { err((e as Error).message); return 1; }
+        try { items = buildImportBatch(dir, target?.path ?? here() ?? process.cwd()); } catch (e) { err((e as Error).message); return 1; }
         if (v['dry-run']) { printTree(items); return 0; }
-        const repository = await repoName(api, v.repo);
         const r: BatchResult = await api.post('/api/items/batch', { items: items.map((i) => ({ ...i, repository })) });
         out(`created ${r.created.length}, skipped ${r.skipped.length}`);
         return 0;
@@ -748,12 +750,18 @@ async function start(api: Client, all: boolean, pos: string[]): Promise<number> 
   return 0;
 }
 
+/** The main worktree of the current directory's repository; undefined outside one. */
+function here(): string | undefined {
+  try { return mainWorktreeRoot(); } catch { return undefined; }
+}
+
 /** `--repo NAME`, else the registered repository whose path is this directory's main worktree (D-175); undefined outside any. */
 async function repoName(api: Client, flag: unknown): Promise<string | undefined> {
   if (flag !== undefined) return flag as string;
-  let here: string;
-  try { here = realpathSync(mainWorktreeRoot()); } catch { return undefined; } // not in a repository
-  return ((await api.get('/api/repositories')) as Repository[]).find((r) => r.path === here)?.name;
+  const root = here();
+  if (root === undefined) return undefined;
+  const real = realpathSync(root);
+  return ((await api.get('/api/repositories')) as Repository[]).find((r) => r.path === real)?.name;
 }
 
 function printTree(items: BatchItem[]): void {
@@ -776,12 +784,12 @@ function sameDir(a: string, b: string): boolean {
  * fails with exit 1 when the daemon there serves another repository; a health without `root` (a daemon from before D-173) is not checked.
  * Lazy, so argument errors are still reported without a daemon.
  */
-function rootChecked(root: string): Client {
+function rootChecked(root: string | undefined): Client {
   const port = loadUserConfig(userConfigFile()).port;
   const api = createClient(port);
   let checked: Promise<void> | undefined;
   const check = () => (checked ??= api.get('/api/health').then(({ root: theirs }) => {
-    if (typeof theirs === 'string' && !sameDir(theirs, root)) {
+    if (root !== undefined && typeof theirs === 'string' && !sameDir(theirs, root)) { // outside any repository there is nothing to compare
       throw new ApiError(409, 'wrong_daemon', `the daemon on port ${port} serves ${theirs}, not ${root}. Start this repository's daemon, or pass --port to talk to the other daemon on purpose.`);
     }
   }, (e) => { checked = undefined; throw e; })); // unreachable is retried by callers that retry

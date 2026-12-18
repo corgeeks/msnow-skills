@@ -757,6 +757,19 @@ test('items name a repository: create, batch, filter, PATCH rules, start needs o
   assert.equal((await call('PATCH', `/api/items/${leaf.json.id}`, { repository: 'nope' })).status, 404);
 });
 
+test('a leaf cannot start without a repository through create either, and a refused PATCH changes nothing', async (t) => {
+  const { call, store } = await setup(t);
+  store.createRepository({ name: 'lib', path: '/w/lib' });
+  const before = store.listItems().length;
+  assert.equal((await call('POST', '/api/items', { title: 'q', status: 'queued' })).status, 400);
+  assert.equal((await call('POST', '/api/items/batch', { items: [{ ref: 'a', title: 'a' }, { ref: 'b', title: 'b', status: 'queued' }] })).status, 400);
+  assert.equal(store.listItems().length, before); // rolled back
+  assert.equal((await call('POST', '/api/items', { title: 'q', status: 'queued', repository: 'lib' })).status, 200);
+  const d = await call('POST', '/api/items', { title: 'd' }); // draft: from 'ready' loses the CAS
+  assert.equal((await call('PATCH', `/api/items/${d.json.id}`, { repository: 'lib', status: 'queued', from: 'ready' })).status, 409);
+  assert.equal(store.getItem(d.json.id).repository, null);
+});
+
 test('DELETE /api/repositories/:name is 409 while an item of the repository is open', async (t) => {
   const { call, db, store } = await setup(t);
   const repo = store.createRepository({ name: 'a', path: '/r/a' });
