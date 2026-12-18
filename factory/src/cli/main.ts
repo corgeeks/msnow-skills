@@ -36,6 +36,7 @@ commands:
   add --title T [--type task] [--parent id] [--project KEY] [--body B] [--spec path]
       [--tier heavy|standard|light] [--template change|plan|learn|research|decision|design] [--test-cmd c] [--depends-on 1,2] [--ready]
       [--base-branch B]                   build the item and its descendants from origin/B and merge them into B, not the repository's base branch
+      [--repo NAME]                       the registered repository it lands in (default: the repository of this directory if registered, else none; with --parent, the parent's)
   edit <id> [--title T] [--body B | --body-file PATH]
                                           change a draft or ready item's title or body (also on its page in the UI)
   base <id> --branch B | --none           set or clear an existing item's base branch (its descendants follow; you create the branch and merge it yourself)
@@ -45,9 +46,11 @@ commands:
   repo add [path] [--name N]              register a repository (default: this one; its main worktree, with the factory init --check prerequisites met; name: its directory name)
   repo list [--json]                      registered repositories: name, path
   repo remove <name>                      unregister a repository; refused while it has an item that is not done or cancelled
+  repo <id> --name N | --none             set or clear an item's repository (only while it is draft or ready; a leaf needs one to start)
   move <id> --project KEY | --none        put an item in a project, move it to another, or take it out of any; only that item moves (its children keep theirs)
   undep <id> <depends-on-id>              remove a dependency
-  import <prd-dir> [--dry-run]            import a PRD directory
+  import <prd-dir> [--repo NAME] [--dry-run]
+                                          import a PRD directory (--repo: as for add, for the whole batch)
   start <id...> | --all                   queue ready leaves (ready -> queued)
   forward <gate-id> [--note N]            accept the gate and move on (merge, accept research, open the PR as-is, keep spending, create children)
   back <gate-id> [--note N]               do more work on the item (request changes, revise, rework, re-plan; a note is required on merge, research and plan gates)
@@ -85,16 +88,16 @@ const COMMANDS: Record<string, Opts> = {
   add: {
     title: { type: 'string' }, type: { type: 'string' }, parent: { type: 'string' }, body: { type: 'string' },
     spec: { type: 'string' }, tier: { type: 'string' }, template: { type: 'string' }, 'test-cmd': { type: 'string' },
-    'depends-on': { type: 'string' }, ready: { type: 'boolean' }, project: { type: 'string' }, 'base-branch': { type: 'string' },
+    'depends-on': { type: 'string' }, ready: { type: 'boolean' }, project: { type: 'string' }, 'base-branch': { type: 'string' }, repo: { type: 'string' },
   },
   project: { name: { type: 'string' }, description: { type: 'string' } },
   projects: {},
-  repo: { name: { type: 'string' }, json: { type: 'boolean' } },
+  repo: { name: { type: 'string' }, json: { type: 'boolean' }, none: { type: 'boolean' } },
   move: { project: { type: 'string' }, none: { type: 'boolean' } },
   base: { branch: { type: 'string' }, none: { type: 'boolean' } },
   edit: { title: { type: 'string' }, body: { type: 'string' }, 'body-file': { type: 'string' } },
   undep: {},
-  import: { 'dry-run': { type: 'boolean' } },
+  import: { 'dry-run': { type: 'boolean' }, repo: { type: 'string' } },
   upgrade: { version: { type: 'string' } },
   start: { all: { type: 'boolean' } },
   forward: { note: { type: 'string' } },
@@ -163,7 +166,7 @@ export async function main(argv: string[]): Promise<number> {
         const it = d.item;
         out(`${ref(it)} ${it.type} ${it.title} [${it.status}]`);
         out(`  parent: ${it.parent_id ?? '-'}  tier: ${it.tier ?? '-'}  template: ${it.template}  priority: ${it.priority}  source: ${it.source_ref ?? '-'}`);
-        out(`  closed: ${it.closed_at ?? '-'}`);
+        out(`  closed: ${it.closed_at ?? '-'}  repository: ${it.repository ?? '-'}`);
         if (d.base && d.base.from !== 'repository') out(`  base branch: ${d.base.branch} (${d.base.from === 'own' ? 'set on this item' : 'from an ancestor'}); built from and merged into it, not the repository's base`);
         out(`  spent: $${runs.flatMap((r) => r.node_runs).reduce((sum, n) => sum + n.cost_usd, 0).toFixed(2)}`);
         if (it.spec_path) out(`  spec: ${it.spec_path}`);
@@ -194,10 +197,12 @@ export async function main(argv: string[]): Promise<number> {
         if (v.tier !== undefined && !(TIERS as readonly unknown[]).includes(v.tier)) throw new UsageError(`--tier must be ${TIERS.join('|')}`);
         if (v.template !== undefined && !(TEMPLATES as readonly unknown[]).includes(v.template)) throw new UsageError(`--template must be ${TEMPLATES.join('|')}`);
         const deps = typeof v['depends-on'] === 'string' ? v['depends-on'].split(',').map((s) => int(s.trim(), '--depends-on')) : undefined;
+        // A child with no --repo inherits its parent's; only a top-level item takes the repository of this directory.
+        const repository = v.parent === undefined ? await repoName(api, v.repo) : (v.repo as string | undefined);
         const item = await api.post('/api/items', {
           title: v.title, type: v.type, body: v.body, spec_path: v.spec, tier: v.tier, template: v.template, test_cmd: v['test-cmd'],
           parent_id: v.parent === undefined ? undefined : int(v.parent as string, '--parent'),
-          depends_on: deps, status: v.ready ? 'ready' : 'draft', project_key: v.project, base_branch: branchArg(v['base-branch'], '--base-branch'),
+          depends_on: deps, status: v.ready ? 'ready' : 'draft', project_key: v.project, base_branch: branchArg(v['base-branch'], '--base-branch'), repository,
         });
         out(String(item.id));
         return 0;
@@ -271,7 +276,8 @@ export async function main(argv: string[]): Promise<number> {
         let items: BatchItem[];
         try { items = buildImportBatch(dir, resolvePaths().root); } catch (e) { err((e as Error).message); return 1; }
         if (v['dry-run']) { printTree(items); return 0; }
-        const r: BatchResult = await api.post('/api/items/batch', { items });
+        const repository = await repoName(api, v.repo);
+        const r: BatchResult = await api.post('/api/items/batch', { items: items.map((i) => ({ ...i, repository })) });
         out(`created ${r.created.length}, skipped ${r.skipped.length}`);
         return 0;
       }
@@ -735,9 +741,19 @@ async function start(api: Client, all: boolean, pos: string[]): Promise<number> 
     else if (it.status !== 'ready') throw new ApiError(409, 'conflict', `item ${id} is ${it.status}`);
     else targets.add(it);
   }
+  const homeless = [...targets].find((t) => t.repository_id === null);
+  if (homeless) throw new ApiError(400, 'bad_request', `item #${homeless.id} ${homeless.title} has no repository; set one with factory repo ${homeless.id} --name NAME`);
   for (const t of targets) await api.patch(`/api/items/${t.id}`, { status: 'queued', from: 'ready' });
   out(`queued ${targets.size}`);
   return 0;
+}
+
+/** `--repo NAME`, else the registered repository whose path is this directory's main worktree (D-175); undefined outside any. */
+async function repoName(api: Client, flag: unknown): Promise<string | undefined> {
+  if (flag !== undefined) return flag as string;
+  let here: string;
+  try { here = realpathSync(mainWorktreeRoot()); } catch { return undefined; } // not in a repository
+  return ((await api.get('/api/repositories')) as Repository[]).find((r) => r.path === here)?.name;
 }
 
 function printTree(items: BatchItem[]): void {
@@ -819,7 +835,15 @@ async function init(v: Record<string, string | boolean | undefined>, port: numbe
 /** The registry is the daemon's, not a repository's: no root check; the port is --port or the user config's. */
 async function repo(v: Record<string, string | boolean | undefined>, port: number | undefined, pos: string[]): Promise<number> {
   const [sub, ...args] = pos;
-  if (sub !== 'add' && sub !== 'list' && sub !== 'remove') throw new UsageError('usage: repo add [path] [--name N] | repo list [--json] | repo remove <name>');
+  if (sub !== undefined && /^\d+$/.test(sub)) {
+    if (args.length || (v.name === undefined) === (v.none !== true) || v.json !== undefined) throw new UsageError('repo <id> takes exactly one of --name N or --none');
+    const name = v.none === true ? null : v.name as string;
+    await createClient(port ?? loadUserConfig(userConfigFile()).port).patch(`/api/items/${sub}`, { repository: name });
+    out(name === null ? `#${sub}: no repository` : `#${sub}: repository ${name}`);
+    return 0;
+  }
+  if (sub !== 'add' && sub !== 'list' && sub !== 'remove') throw new UsageError('usage: repo add [path] [--name N] | repo list [--json] | repo remove <name> | repo <id> --name N | --none');
+  if (v.none !== undefined) throw new UsageError('--none goes with repo <id>');
   if (sub === 'add' ? args.length > 1 : sub === 'list' ? args.length > 0 : args.length !== 1) throw new UsageError(`repo ${sub} takes ${sub === 'add' ? 'at most one path' : sub === 'list' ? 'no arguments' : 'exactly one name'}`);
   if (v.name !== undefined && sub !== 'add') throw new UsageError('--name goes with repo add');
   if (v.json !== undefined && sub !== 'list') throw new UsageError('--json goes with repo list');

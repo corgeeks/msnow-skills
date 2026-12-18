@@ -22,6 +22,9 @@ let db: DatabaseSync;
 let bus: Bus;
 let port: string;
 const umbrella = path.join(import.meta.dirname, '../../test/fixtures/prd/umbrella');
+const ordinary = path.join(import.meta.dirname, '../../test/fixtures/prd/ordinary');
+/** Tests share one database: drop the registry (and what points at it) so a test that registers repositories leaves none behind. */
+const dropRepositories = () => { for (const t of ['work_items', 'runs']) db.prepare(`UPDATE ${t} SET repository_id = NULL`).run(); db.prepare('DELETE FROM repositories').run(); };
 
 before(async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-cli-'));
@@ -83,11 +86,12 @@ test('import dry-run, real, repeat', async () => {
 });
 
 test('start leaf, container, --all, draft conflict', async () => {
-  const leaf = await add('--title', 'L', '--ready');
+  store.createRepository({ name: 'startrepo', path: '/tmp/startrepo' });
+  const leaf = await add('--title', 'L', '--ready', '--repo', 'startrepo');
   assert.equal(await run('start', String(leaf)), 0);
   assert.equal(store.getItem(leaf).status, 'queued');
 
-  const box = await add('--title', 'Box', '--type', 'group', '--ready');
+  const box = await add('--title', 'Box', '--type', 'group', '--ready', '--repo', 'startrepo');
   const sub = await add('--title', 'Sub', '--type', 'group', '--parent', String(box), '--ready');
   const r1 = await add('--title', 'r1', '--parent', String(sub), '--ready');
   const d1 = await add('--title', 'd1', '--parent', String(box));
@@ -103,11 +107,19 @@ test('start leaf, container, --all, draft conflict', async () => {
   assert.equal(stderr.trim(), `conflict: item ${d1} is draft`);
 
   const r2 = await add('--title', 'r2', '--parent', String(box), '--ready');
+  const homeless = await add('--title', 'homeless', '--ready'); // no repository: --all refuses it by name and queues nothing
+  stderr = '';
+  assert.equal(await run('start', '--all'), 1);
+  assert.match(stderr, /has no repository/);
+  assert.equal(store.getItem(r2).status, 'ready');
+  db.prepare("UPDATE work_items SET repository_id = ? WHERE status = 'ready' AND repository_id IS NULL").run(store.getRepositoryByName('startrepo').id);
   assert.equal(await run('start', '--all'), 0);
   assert.equal(store.getItem(r2).status, 'queued');
   assert.equal(store.listItems({ status: 'ready' }).filter((i) => store.listItems({ parent_id: i.id }).length === 0).length, 0);
   assert.equal(store.getItem(box).status, 'ready');
   assert.equal(store.getItem(sub).status, 'ready');
+  assert.equal(store.getItem(homeless).status, 'queued');
+  dropRepositories();
 });
 
 const openGate = async (title: string, node: string, kind: string, question = 'ok?') => {
@@ -1293,8 +1305,59 @@ test('repo add registers a repository once and refuses one whose prerequisites f
   assert.equal(stdout.trim(), 'no repositories');
 });
 
+test('items take a repository: add --repo, the default from the directory, a child inherits; repo <id> --name|--none; show; import --repo; start needs one for a leaf', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'factory-cli-here-')));
+  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+  const sub = path.join(dir, 'sub');
+  fs.mkdirSync(sub);
+  store.createRepository({ name: 'here', path: dir });
+  store.createRepository({ name: 'elsewhere', path: path.join(dir, 'nowhere') });
+  const repo = (id: number) => store.getItem(id).repository;
+  const savedCwd = process.cwd();
+  try {
+    assert.equal(repo(await add('--title', 'outside any repository')), null);
+    process.chdir(sub); // a subdirectory of a registered repository's main worktree
+    const top = await add('--title', 'top');
+    assert.equal(repo(top), 'here');
+    assert.equal(repo(await add('--title', 'explicit', '--repo', 'elsewhere')), 'elsewhere');
+    assert.equal(repo(await add('--title', 'kid', '--parent', String(top))), 'here');
+    const other = await add('--title', 'other', '--repo', 'elsewhere');
+    assert.equal(repo(await add('--title', 'kid2', '--parent', String(other))), 'elsewhere'); // the default never overrides the parent's
+    assert.equal(await run('add', '--title', 'x', '--repo', 'nope'), 1);
+    assert.match(stderr, /^not_found:/);
+
+    // import: --repo or the directory's repository for the batch
+    assert.equal(await run('import', ordinary, '--repo', 'elsewhere'), 0, stderr);
+    const imported = store.listItems().filter((i) => i.source_ref?.startsWith('prd:ordinary'));
+    assert.ok(imported.length > 1 && imported.every((i) => i.repository === 'elsewhere'));
+
+    // repo <id> --name | --none, and show
+    const id = await add('--title', 'movable', '--ready', '--repo', 'elsewhere');
+    assert.equal(await run('repo', String(id), '--name', 'here'), 0, stderr);
+    assert.equal(stdout.trim(), `#${id}: repository here`);
+    assert.equal(repo(id), 'here');
+    assert.equal(await run('show', String(id)), 0);
+    assert.match(stdout, /repository: here/);
+    assert.equal(await run('repo', String(id), '--none'), 0, stderr);
+    assert.equal(stdout.trim(), `#${id}: no repository`);
+    assert.equal(repo(id), null);
+
+    // a leaf without one is refused by start, naming it, and nothing is queued
+    assert.equal(await run('start', String(id)), 1);
+    assert.match(stderr, new RegExp(`^bad_request: item #${id} movable has no repository`));
+    assert.equal(store.getItem(id).status, 'ready');
+    assert.equal(await run('repo', String(id), '--name', 'nope'), 1);
+    assert.match(stderr, /^not_found:/);
+    assert.equal(await run('repo', String(id), '--name', 'here'), 0);
+    assert.equal(await run('start', String(id)), 0, stderr);
+    assert.equal(await run('repo', String(id), '--name', 'elsewhere'), 1);
+    assert.match(stderr, /^conflict: .*queued/);
+    assert.equal(repo(id), 'here');
+  } finally { process.chdir(savedCwd); dropRepositories(); }
+});
+
 test('repo usage errors exit 64', async () => {
-  for (const args of [['repo'], ['repo', 'bogus'], ['repo', 'add', 'a', 'b'], ['repo', 'list', 'x'], ['repo', 'remove'], ['repo', 'remove', 'a', 'b'], ['repo', 'list', '--name', 'x'], ['repo', 'add', '--json']]) {
+  for (const args of [['repo', '5'], ['repo', '5', '--name', 'a', '--none'], ['repo', '5', 'x', '--none'], ['repo', 'list', '--none'], ['repo'], ['repo', 'bogus'], ['repo', 'add', 'a', 'b'], ['repo', 'list', 'x'], ['repo', 'remove'], ['repo', 'remove', 'a', 'b'], ['repo', 'list', '--name', 'x'], ['repo', 'add', '--json']]) {
     assert.equal(await run(...args), 64, args.join(' '));
   }
 });

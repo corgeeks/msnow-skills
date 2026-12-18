@@ -48,7 +48,7 @@ test('reviewer (D-162): one opinion for the human, without a veto and without se
 });
 
 test('architecture doc: configured path appears in all three prompts; null omits every reference', () => {
-  const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', sibling_outputs: '', previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/tmp/art' };
+  const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', sibling_outputs: '', previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/tmp/art', repositories: '', repository: '' };
   const withDoc = [buildExecutorPrompt({ ...exec, architecture_doc: 'notes/arch.md' }), buildReviewerPrompt({ ...rev, architecture_doc: 'notes/arch.md' }), buildPlannerPrompt({ ...plan, architecture_doc: 'notes/arch.md' })];
   for (const out of withDoc) assert.ok(out.includes('notes/arch.md') && !out.includes('docs/factory/architecture.md') && !/\{\{/.test(out));
   const without = [buildExecutorPrompt({ ...exec, architecture_doc: null }), buildReviewerPrompt({ ...rev, architecture_doc: null }), buildPlannerPrompt({ ...plan, architecture_doc: null })];
@@ -97,7 +97,7 @@ test('executor: a note from a closed learn gate is tagged with its action label'
 
 test('## Finished sibling outputs renders in the executor, reviewer and planner prompts only when non-empty', () => {
   const sib = '- #3 Survey (template change) — PR none';
-  const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', architecture_doc: null, previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/a' };
+  const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', architecture_doc: null, previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/a', repositories: '', repository: '' };
   for (const build of [(v: string) => buildExecutorPrompt({ ...exec, sibling_outputs: v }), (v: string) => buildReviewerPrompt({ ...rev, sibling_outputs: v }), (v: string) => buildPlannerPrompt({ ...plan, sibling_outputs: v })]) {
     assert.match(build(sib), /\n## Finished sibling outputs\n\nThese siblings are merged[^\n]*\n\n- #3 Survey \(template change\) — PR none\n/);
     assert.doesNotMatch(build(''), /\n## Finished sibling outputs\n/);
@@ -107,8 +107,18 @@ test('## Finished sibling outputs renders in the executor, reviewer and planner 
   assert.match(buildExecutorPrompt(exec), /committed instead, in `docs\/factory\/artifacts\/7-do-thing\/`/);
 });
 
+test('planner prompt lists the registered repositories and says where a child without repo lands', () => {
+  const v = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', sibling_outputs: '', architecture_doc: null, previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/a' };
+  const none = buildPlannerPrompt({ ...v, repositories: '', repository: '' });
+  assert.doesNotMatch(none, /## Repositories/);
+  const some = buildPlannerPrompt({ ...v, repositories: '- app: /w/app\n- lib: /w/lib', repository: 'app' });
+  assert.match(some, /\n## Repositories\n\nEach child lands in one registered repository:\n\n- app: \/w\/app\n- lib: \/w\/lib\n\n/);
+  assert.match(some, /A child without `repo` lands in this item's repository \(`app`\)\./);
+  assert.match(buildPlannerPrompt({ ...v, repositories: '- lib: /w/lib', repository: '' }), /lands in this item's repository\./);
+});
+
 test('planner prompt lists every template, so a new one cannot be left out of the guidance', () => {
-  const plan = buildPlannerPrompt({ item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', sibling_outputs: '', architecture_doc: null, previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/a' });
+  const plan = buildPlannerPrompt({ item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', sibling_outputs: '', architecture_doc: null, previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/a', repositories: '', repository: '' });
   for (const t of TEMPLATES) assert.ok(plan.includes(`\n- \`${t}\`:`), t);
   assert.match(plan, /\n## Composing\n/);
 });

@@ -12,11 +12,13 @@ export interface ReviewerVars {
 }
 /**
  * ancestors: rendered ancestor titles/bodies, root first; human_notes: closed gates' notes across all of the item's runs;
+ * repositories: the registered repositories as `- name: path` lines, '' if none; repository: the item's own repository's name, '' if none;
  * sibling_outputs: `siblingOutputs`, '' if none; previous_*: the latest earlier proposal (markdown, its attempt, its gate decision and note); '' on a first plan.
  */
 export interface PlannerVars {
   item_id: number; title: string; body: string; ancestors: string; human_notes: string; sibling_outputs: string; architecture_doc: string | null;
   previous_proposal: string; previous_attempt: number; previous_decision: string; artifacts_dir: string;
+  repositories: string; repository: string;
 }
 /** question: the item body (or a general-review instruction); digest: `renderLearnDigest` of the recent terminal runs. */
 export interface LearnerVars {

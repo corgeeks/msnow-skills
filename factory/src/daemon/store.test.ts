@@ -197,6 +197,55 @@ test('closed_at is set at creation when the initial status is done or cancelled,
   assert.equal(store.getItem(res.ids.r).closed_at, null);
 });
 
+test('repository: a child copies its parent\'s at creation, in a batch too; a change is allowed only while draft or ready; runs record it; deps cross repositories', () => {
+  const { store } = setup();
+  const app = store.createRepository({ name: 'app', path: '/w/app' });
+  const lib = store.createRepository({ name: 'lib', path: '/w/lib' });
+  const repo = (id: number) => store.getItem(id).repository;
+
+  const a = store.createItem({ title: 'a', repository_id: app.id });
+  assert.deepEqual([a.repository_id, a.repository], [app.id, 'app']);
+  assert.equal(repo(store.createItem({ title: 'kid', parent_id: a.id }).id), 'app');
+  assert.equal(repo(store.createItem({ title: 'own', parent_id: a.id, repository_id: lib.id }).id), 'lib');
+  assert.equal(repo(store.createItem({ title: 'none' }).id), null);
+
+  // kid's parent comes later in the list; 'own' overrides; un-parented items take parentId's repository
+  const r = store.createItemsBatch([
+    { ref: 'kid', title: 'kid', parent_ref: 'epic' },
+    { ref: 'epic', title: 'epic', repository_id: lib.id },
+    { ref: 'own', title: 'own', parent_ref: 'epic', repository_id: app.id },
+    { ref: 'grand', title: 'grand', parent_ref: 'kid' },
+    { ref: 'top', title: 'top' },
+  ], a.id);
+  assert.deepEqual(['kid', 'epic', 'own', 'grand', 'top'].map((ref) => repo(r.ids[ref])), ['lib', 'lib', 'app', 'lib', 'app']);
+  assert.deepEqual(store.listItems({ repository: 'lib' }).map((i) => i.id).includes(r.ids.epic), true);
+  assert.deepEqual(store.listItems({ repository: 'nope' }), []);
+  assert.equal(store.listItems().find((i) => i.id === a.id)!.repository, 'app');
+
+  // set or clear while draft or ready; after that it is a conflict
+  assert.equal(store.updateItem(a.id, { repository_id: lib.id }).repository, 'lib');
+  assert.equal(store.updateItem(a.id, { repository_id: null }).repository, null);
+  store.transitionItem(a.id, 'draft', 'ready');
+  assert.equal(store.updateItem(a.id, { repository_id: app.id }).repository, 'app');
+  store.transitionItem(a.id, 'ready', 'queued');
+  assert.throws(() => store.updateItem(a.id, { repository_id: lib.id }), ConflictError);
+  assert.equal(repo(a.id), 'app');
+
+  // a run records its item's repository
+  const run = store.createRun({ item_id: a.id, template: 'change' });
+  assert.deepEqual([run.repository_id, run.repository], [app.id, 'app']);
+  assert.equal(store.listRuns({ item_id: a.id })[0].repository, 'app');
+  assert.equal(store.getItemDetail(a.id).runs[0].repository, 'app');
+
+  // a dependency on an item in another repository is met when that item is done
+  const dep = store.createItem({ title: 'dep', repository_id: lib.id, status: 'ready' });
+  const user = store.createItem({ title: 'user', repository_id: app.id, status: 'ready', depends_on: [dep.id] });
+  store.transitionItem(user.id, 'ready', 'queued');
+  assert.deepEqual(store.dispatchableItems().map((i) => i.id), [a.id]); // a only: user waits on dep
+  store.transitionItem(dep.id, 'ready', 'done');
+  assert.deepEqual(store.dispatchableItems().map((i) => [i.id, i.repository]), [[a.id, 'app'], [user.id, 'app']]);
+});
+
 test('project_seq is 1-based per project; children and batch items inherit; a move takes the next seq', () => {
   const { store, seen } = setup();
   store.createProject({ key: 'FAC', name: 'Factory' });

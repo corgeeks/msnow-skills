@@ -722,6 +722,41 @@ test('repositories: register the main worktree by realpath, default name, list, 
   assert.equal((await call('GET', '/api/repositories')).json.length, 1);
 });
 
+test('items name a repository: create, batch, filter, PATCH rules, start needs one for a leaf', async (t) => {
+  const { call, store } = await setup(t);
+  store.createRepository({ name: 'app', path: '/w/app' });
+  store.createRepository({ name: 'lib', path: '/w/lib' });
+
+  const a = await call('POST', '/api/items', { title: 'a', repository: 'app', status: 'ready' });
+  assert.equal(a.json.repository, 'app');
+  assert.equal((await call('POST', '/api/items', { title: 'x', repository: 'nope' })).status, 404);
+  assert.equal((await call('POST', '/api/items', { title: 'x', repository: 3 })).status, 400);
+  const kid = await call('POST', '/api/items', { title: 'kid', parent_id: a.json.id });
+  assert.equal(kid.json.repository, 'app');
+  const b = await call('POST', '/api/items/batch', { items: [{ ref: 'p', title: 'p', repository: 'lib' }, { ref: 'c', title: 'c', parent_ref: 'p' }] });
+  assert.equal((await call('POST', '/api/items/batch', { items: [{ ref: 'z', title: 'z', repository: 'nope' }] })).status, 404);
+
+  assert.equal((await call('GET', `/api/items/${a.json.id}`)).json.item.repository, 'app');
+  assert.deepEqual((await call('GET', '/api/items?repository=lib')).json.map((i: any) => i.id), [b.json.ids.p, b.json.ids.c]);
+  assert.deepEqual((await call('GET', '/api/items?repository=app')).json.map((i: any) => [i.id, i.repository]), [[a.json.id, 'app'], [kid.json.id, 'app']]);
+
+  // PATCH by name: set, clear, unknown 404; after queued, 409
+  assert.equal((await call('PATCH', `/api/items/${a.json.id}`, { repository: 'lib' })).json.repository, 'lib');
+  assert.equal((await call('PATCH', `/api/items/${a.json.id}`, { repository: null })).json.repository, null);
+  assert.equal((await call('PATCH', `/api/items/${a.json.id}`, { repository: 'nope' })).status, 404);
+
+  // start: a leaf needs a repository (400 names the item); a container may have none
+  const leaf = await call('POST', '/api/items', { title: 'Loner', status: 'ready' });
+  const refused = await call('PATCH', `/api/items/${leaf.json.id}`, { status: 'queued', from: 'ready' });
+  assert.equal(refused.status, 400);
+  assert.match(refused.json.error.message, new RegExp(`item #${leaf.json.id} Loner has no repository`));
+  assert.equal(store.getItem(leaf.json.id).status, 'ready');
+  assert.equal((await call('PATCH', `/api/items/${a.json.id}`, { status: 'queued', from: 'ready' })).status, 200); // a has a child and no repository of its own
+  assert.equal((await call('PATCH', `/api/items/${leaf.json.id}`, { repository: 'app', status: 'queued', from: 'ready' })).json.status, 'queued'); // set in the same request
+  assert.equal((await call('PATCH', `/api/items/${leaf.json.id}`, { repository: 'lib' })).status, 409);
+  assert.equal((await call('PATCH', `/api/items/${leaf.json.id}`, { repository: 'nope' })).status, 404);
+});
+
 test('DELETE /api/repositories/:name is 409 while an item of the repository is open', async (t) => {
   const { call, db, store } = await setup(t);
   const repo = store.createRepository({ name: 'a', path: '/r/a' });

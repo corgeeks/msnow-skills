@@ -19,7 +19,7 @@ export class NotFoundError extends Error { readonly code = 'not_found'; }
 export type NewItem = Omit<BatchItem, 'ref' | 'parent_ref' | 'depends_on_refs'> & {
   parent_id?: number | null; depends_on?: number[];
 };
-export type ItemPatch = Partial<Pick<WorkItem, 'type' | 'title' | 'body' | 'spec_path' | 'tier' | 'test_cmd' | 'priority' | 'template' | 'project_key' | 'base_branch'>>;
+export type ItemPatch = Partial<Pick<WorkItem, 'type' | 'title' | 'body' | 'spec_path' | 'tier' | 'test_cmd' | 'priority' | 'template' | 'project_key' | 'base_branch' | 'repository_id'>>;
 export interface NewProject { key: string; name: string; description?: string }
 export interface NewRun { item_id: number; template: string; attempt?: number; base_branch?: string | null }
 export type RunPatch = Partial<Pick<Run, 'branch' | 'worktree' | 'pr_number' | 'pr_url' | 'head_sha' | 'cost_usd' | 'started_at' | 'ended_at'>>;
@@ -32,7 +32,10 @@ export interface NewGate {
 
 const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 const CLOSED: Record<ItemStatus, boolean> = { draft: false, ready: false, queued: false, active: false, blocked: false, done: true, cancelled: true };
-const ITEM_COLS = ['type', 'title', 'body', 'spec_path', 'tier', 'test_cmd', 'priority', 'template', 'base_branch'] as const;
+const ITEM_COLS = ['type', 'title', 'body', 'spec_path', 'tier', 'test_cmd', 'priority', 'template', 'base_branch', 'repository_id'] as const;
+// Items and runs are read with their repository's name (D-175): `repository` is what the API shows, `repository_id` what the store writes.
+const ITEM_SELECT = `SELECT w.*, (SELECT name FROM repositories WHERE id = w.repository_id) AS repository FROM work_items w`;
+const RUN_SELECT = `SELECT r.*, (SELECT name FROM repositories WHERE id = r.repository_id) AS repository FROM runs r`;
 const RUN_COLS = ['branch', 'worktree', 'pr_number', 'pr_url', 'head_sha', 'cost_usd', 'started_at', 'ended_at'] as const;
 const NODE_COLS = ['model', 'session_file', 'cost_usd', 'output', 'profiles', 'started_at', 'ended_at'] as const;
 
@@ -116,20 +119,23 @@ export function createStore(db: DatabaseSync, bus: Bus) {
   const projectOf = (id: number | null | undefined): string | null =>
     id == null ? null : one<{ project_key: string | null }>(`SELECT project_key FROM work_items WHERE id = ?`, id)?.project_key ?? null;
 
-  /** `i.project_key` is final here; callers resolve inheritance from the parent. */
+  const repositoryOf = (id: number | null | undefined): number | null =>
+    id == null ? null : one<{ repository_id: number | null }>(`SELECT repository_id FROM work_items WHERE id = ?`, id)?.repository_id ?? null;
+
+  /** `i.project_key` and `i.repository_id` are final here; callers resolve inheritance from the parent. */
   function insertItem(i: NewItem): number {
     const key = i.project_key ?? null;
     const row = one<{ id: number }>(
-      `INSERT INTO work_items (parent_id, type, title, body, spec_path, tier, test_cmd, priority, template, status, source_ref, project_key, project_seq, base_branch, closed_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${i.status === 'done' || i.status === 'cancelled' ? NOW : 'NULL'}) RETURNING id`,
+      `INSERT INTO work_items (parent_id, type, title, body, spec_path, tier, test_cmd, priority, template, status, source_ref, project_key, project_seq, base_branch, repository_id, closed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${i.status === 'done' || i.status === 'cancelled' ? NOW : 'NULL'}) RETURNING id`,
       i.parent_id ?? null, i.type ?? 'task', i.title, i.body ?? '', i.spec_path ?? null, i.tier ?? null,
       i.test_cmd ?? null, i.priority ?? 0, i.template ?? 'change', i.status ?? 'draft', i.source_ref ?? null,
-      key, key === null ? null : nextSeq(key), i.base_branch ?? null)!;
+      key, key === null ? null : nextSeq(key), i.base_branch ?? null, i.repository_id ?? null)!;
     return row.id;
   }
 
-  const getItem = (id: number): WorkItem => must(one<WorkItem>(`SELECT * FROM work_items WHERE id = ?`, id), `item ${id}`);
-  const getRun = (id: number): Run => must(one<Run>(`SELECT * FROM runs WHERE id = ?`, id), `run ${id}`);
+  const getItem = (id: number): WorkItem => must(one<WorkItem>(`${ITEM_SELECT} WHERE w.id = ?`, id), `item ${id}`);
+  const getRun = (id: number): Run => must(one<Run>(`${RUN_SELECT} WHERE r.id = ?`, id), `run ${id}`);
   const getNodeRun = (id: number): NodeRun => must(one<NodeRun>(`SELECT * FROM node_runs WHERE id = ?`, id), `node run ${id}`);
   const getArtifact = (id: number): GateArtifact => must(one<GateArtifact>(`SELECT * FROM gate_artifacts WHERE id = ?`, id), `artifact ${id}`);
   const getGate = (id: number): Gate => must(one<Gate>(`SELECT * FROM gates WHERE id = ?`, id), `gate ${id}`);
@@ -162,10 +168,10 @@ export function createStore(db: DatabaseSync, bus: Bus) {
     atomic: mutate,
 
     // ── items ──
-    /** Without `project_key` the item takes its parent's project. */
+    /** Without `project_key` or `repository_id` the item takes its parent's. */
     createItem(i: NewItem): WorkItem {
       return mutate(() => {
-        const id = insertItem({ ...i, project_key: i.project_key ?? projectOf(i.parent_id) });
+        const id = insertItem({ ...i, project_key: i.project_key ?? projectOf(i.parent_id), repository_id: i.repository_id ?? repositoryOf(i.parent_id) });
         for (const d of i.depends_on ?? []) insertDep(id, d);
         return emitCreated(id, i.depends_on ?? []);
       });
@@ -174,7 +180,7 @@ export function createStore(db: DatabaseSync, bus: Bus) {
     /**
      * One transaction; refs resolve within the batch; `source_ref`s already in the DB or earlier in the batch are skipped
      * (mapped to that item's id). Items without `parent_ref` go under `parentId`.
-     * Items with `project_key` null or absent take their parent's (`parent_ref`, else `parentId`).
+     * Items with `project_key` or `repository_id` null or absent take their parent's (`parent_ref`, else `parentId`).
      */
     createItemsBatch(items: BatchItem[], parentId: number | null = null): BatchResult {
       return mutate(() => {
@@ -193,31 +199,34 @@ export function createStore(db: DatabaseSync, bus: Bus) {
           const existing = one<{ id: number }>(`SELECT id FROM work_items WHERE source_ref = ?`, b.source_ref);
           if (existing) { res.ids[b.ref] = existing.id; res.skipped.push(b.ref); }
         }
-        const rootKey = projectOf(parentId);
-        const keys = new Map<string, string | null>();
-        // Iterative walk up parent_ref with a cache: any order, any depth, each ref resolved once.
-        const keyOf = (ref: string): string | null => {
-          const path = new Set<string>();
-          let key: string | null = null;
-          for (let r: string | undefined = ref; r !== undefined && !path.has(r);) { // a parent_ref cycle has no root: null
-            if (keys.has(r)) { key = keys.get(r)!; break; }
-            path.add(r);
-            const b = byRef.get(r);
-            if (!b) break; // unknown ref fails in resolve below
-            if (Object.hasOwn(res.ids, r)) { key = projectOf(res.ids[r]); break; } // already in the DB
-            if (alias.has(r)) { r = alias.get(r); continue; }
-            if (b.project_key != null) { key = b.project_key; break; }
-            if (b.parent_ref === undefined) { key = rootKey; break; }
-            r = b.parent_ref;
-          }
-          for (const r of path) keys.set(r, key);
-          return key;
+        // What a ref inherits (project, repository): its own value, else its parent's. Iterative walk up parent_ref with a cache: any order, any depth, each ref resolved once.
+        const inheritor = <T extends string | number>(own: (b: BatchItem) => T | null | undefined, stored: (id: number) => T | null, root: T | null) => {
+          const cache = new Map<string, T | null>();
+          return (ref: string): T | null => {
+            const path = new Set<string>();
+            let v: T | null = null;
+            for (let r: string | undefined = ref; r !== undefined && !path.has(r);) { // a parent_ref cycle has no root: null
+              if (cache.has(r)) { v = cache.get(r)!; break; }
+              path.add(r);
+              const b = byRef.get(r);
+              if (!b) break; // unknown ref fails in resolve below
+              if (Object.hasOwn(res.ids, r)) { v = stored(res.ids[r]); break; } // already in the DB
+              if (alias.has(r)) { r = alias.get(r); continue; }
+              if (own(b) != null) { v = own(b)!; break; }
+              if (b.parent_ref === undefined) { v = root; break; }
+              r = b.parent_ref;
+            }
+            for (const r of path) cache.set(r, v);
+            return v;
+          };
         };
+        const keyOf = inheritor((b) => b.project_key, projectOf, projectOf(parentId));
+        const repoOf = inheritor((b) => b.repository_id, repositoryOf, repositoryOf(parentId));
         for (const b of items) {
           if (Object.hasOwn(res.ids, b.ref)) continue;
           const first = alias.get(b.ref);
           if (first !== undefined) { res.ids[b.ref] = res.ids[first]; continue; }
-          res.ids[b.ref] = insertItem({ ...b, parent_id: parentId, project_key: keyOf(b.ref) });
+          res.ids[b.ref] = insertItem({ ...b, parent_id: parentId, project_key: keyOf(b.ref), repository_id: repoOf(b.ref) });
           res.created.push(b.ref);
         }
         const resolve = (ref: string) => must(Object.hasOwn(res.ids, ref) ? res.ids[ref] : undefined, `batch ref '${ref}'`);
@@ -237,29 +246,36 @@ export function createStore(db: DatabaseSync, bus: Bus) {
 
     getItem,
 
-    listItems(f: { status?: ItemStatus; parent_id?: number; type?: string } = {}): ItemSummary[] {
+    /** `repository`: a registered repository's name; an unknown name matches nothing. */
+    listItems(f: { status?: ItemStatus; parent_id?: number; type?: string; repository?: string } = {}): ItemSummary[] {
       return all<ItemSummary>(
-        `SELECT w.*, (SELECT count(*) FROM item_deps d JOIN work_items x ON x.id = d.depends_on_id
-                      WHERE d.item_id = w.id AND x.status <> 'done') AS open_deps
+        `SELECT w.*, (SELECT name FROM repositories WHERE id = w.repository_id) AS repository,
+                (SELECT count(*) FROM item_deps d JOIN work_items x ON x.id = d.depends_on_id
+                  WHERE d.item_id = w.id AND x.status <> 'done') AS open_deps
          FROM work_items w
          WHERE (?1 IS NULL OR w.status = ?1) AND (?2 IS NULL OR w.parent_id = ?2) AND (?3 IS NULL OR w.type = ?3)
+           AND (?4 IS NULL OR w.repository_id = (SELECT id FROM repositories WHERE name = ?4))
          ORDER BY w.id`,
-        f.status ?? null, f.parent_id ?? null, f.type ?? null);
+        f.status ?? null, f.parent_id ?? null, f.type ?? null, f.repository ?? null);
     },
 
     getItemDetail(id: number): Omit<ItemDetail, 'outputs'> {
       return {
         item: getItem(id),
-        deps: all<WorkItem>(`SELECT w.* FROM item_deps d JOIN work_items w ON w.id = d.depends_on_id WHERE d.item_id = ? ORDER BY w.id`, id),
-        dependents: all<WorkItem>(`SELECT w.* FROM item_deps d JOIN work_items w ON w.id = d.item_id WHERE d.depends_on_id = ? ORDER BY w.id`, id),
-        children: all<WorkItem>(`SELECT * FROM work_items WHERE parent_id = ? ORDER BY id`, id),
-        runs: all<Run>(`SELECT * FROM runs WHERE item_id = ? ORDER BY id`, id),
+        deps: all<WorkItem>(`${ITEM_SELECT} JOIN item_deps d ON d.depends_on_id = w.id WHERE d.item_id = ? ORDER BY w.id`, id),
+        dependents: all<WorkItem>(`${ITEM_SELECT} JOIN item_deps d ON d.item_id = w.id WHERE d.depends_on_id = ? ORDER BY w.id`, id),
+        children: all<WorkItem>(`${ITEM_SELECT} WHERE w.parent_id = ? ORDER BY w.id`, id),
+        runs: all<Run>(`${RUN_SELECT} WHERE r.item_id = ? ORDER BY r.id`, id),
       };
     },
 
-    /** A different `project_key` assigns that project's next seq; null clears both. */
+    /** A different `project_key` assigns that project's next seq; null clears both. `repository_id` changes only while the item is draft or ready (409 otherwise). */
     updateItem(id: number, p: ItemPatch): WorkItem {
       return mutate(() => {
+        if (p.repository_id !== undefined) {
+          const { status } = getItem(id);
+          if (status !== 'draft' && status !== 'ready') throw new ConflictError(`item ${id} is ${status}; its repository can change only while it is draft or ready`);
+        }
         const changed = patch('work_items', id, ITEM_COLS, p, true);
         if (p.project_key !== undefined && p.project_key !== getItem(id).project_key) {
           const seq = p.project_key === null ? null : nextSeq(p.project_key);
@@ -338,14 +354,14 @@ export function createStore(db: DatabaseSync, bus: Bus) {
         emit('item.updated', { item_id: itemId }, { depends_on: dependsOnId, removed: true });
       });
     },
-    getDeps: (id: number) => all<WorkItem>(`SELECT w.* FROM item_deps d JOIN work_items w ON w.id = d.depends_on_id WHERE d.item_id = ? ORDER BY w.id`, id),
-    getDependents: (id: number) => all<WorkItem>(`SELECT w.* FROM item_deps d JOIN work_items w ON w.id = d.item_id WHERE d.depends_on_id = ? ORDER BY w.id`, id),
-    getChildren: (id: number) => all<WorkItem>(`SELECT * FROM work_items WHERE parent_id = ? ORDER BY id`, id),
+    getDeps: (id: number) => all<WorkItem>(`${ITEM_SELECT} JOIN item_deps d ON d.depends_on_id = w.id WHERE d.item_id = ? ORDER BY w.id`, id),
+    getDependents: (id: number) => all<WorkItem>(`${ITEM_SELECT} JOIN item_deps d ON d.item_id = w.id WHERE d.depends_on_id = ? ORDER BY w.id`, id),
+    getChildren: (id: number) => all<WorkItem>(`${ITEM_SELECT} WHERE w.parent_id = ? ORDER BY w.id`, id),
 
-    /** Queued items whose deps are all done, highest priority first. */
+    /** Queued items whose deps are all done (in any repository), highest priority first. */
     dispatchableItems(): WorkItem[] {
       return all<WorkItem>(
-        `SELECT w.* FROM work_items w
+        `${ITEM_SELECT}
          WHERE w.status = 'queued' AND NOT EXISTS (
            SELECT 1 FROM item_deps d JOIN work_items x ON x.id = d.depends_on_id
            WHERE d.item_id = w.id AND x.status <> 'done')
@@ -366,19 +382,21 @@ export function createStore(db: DatabaseSync, bus: Bus) {
       return mutate(() => {
         const attempt = r.attempt
           ?? one<{ n: number }>(`SELECT coalesce(max(attempt), 0) + 1 AS n FROM runs WHERE item_id = ?`, r.item_id)!.n;
-        const run = one<Run>(`INSERT INTO runs (item_id, template, attempt, base_branch) VALUES (?, ?, ?, ?) RETURNING *`,
+        const { id } = one<{ id: number }>(
+          `INSERT INTO runs (item_id, template, attempt, base_branch, repository_id) VALUES (?1, ?2, ?3, ?4, (SELECT repository_id FROM work_items WHERE id = ?1)) RETURNING id`,
           r.item_id, r.template, attempt, r.base_branch ?? null)!;
+        const run = getRun(id);
         emit('run.created', { item_id: run.item_id, run_id: run.id }, { ...run });
         return run;
       });
     },
     getRun,
     listRuns(f: { item_id?: number } = {}): Run[] {
-      return all<Run>(`SELECT * FROM runs WHERE (?1 IS NULL OR item_id = ?1) ORDER BY id`, f.item_id ?? null);
+      return all<Run>(`${RUN_SELECT} WHERE (?1 IS NULL OR r.item_id = ?1) ORDER BY r.id`, f.item_id ?? null);
     },
     /** Every pending/running/paused run with its nodes, gates and item, oldest first. */
     listActiveRuns(): ActiveRun[] {
-      return all<Run>(`SELECT * FROM runs WHERE status IN ('pending', 'running', 'paused') ORDER BY id`).map((run) => ({
+      return all<Run>(`${RUN_SELECT} WHERE r.status IN ('pending', 'running', 'paused') ORDER BY r.id`).map((run) => ({
         run, node_runs: listNodeRuns(run.id), gates: listGates({ run_id: run.id }), item: getItem(run.item_id),
       }));
     },

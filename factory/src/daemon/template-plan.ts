@@ -3,11 +3,12 @@ import { buildPlannerPrompt } from './prompts.ts';
 import { costGate, drive, actionLabel, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
 import type { Store } from './store.ts';
-import { TIERS, isCostGate, type Gate, type NodeRun, type Run, type Tier } from '../shared/types.ts';
+import { TIERS, isCostGate, type Gate, type NodeRun, type Run, type Tier, type WorkItem } from '../shared/types.ts';
 
 /** The templates a planner may give its children; `learn` items are added by hand. */
 const PLAN_TEMPLATES = ['change', 'plan', 'research', 'decision', 'design', 'external'] as const;
-export interface PlanChild { title: string; body: string; tier: Tier; template: (typeof PLAN_TEMPLATES)[number]; test_cmd?: string; depends_on: number[] }
+/** `repo`: a registered repository's name (D-175); absent, the child lands in the parent's repository. */
+export interface PlanChild { title: string; body: string; tier: Tier; template: (typeof PLAN_TEMPLATES)[number]; test_cmd?: string; depends_on: number[]; repo?: string }
 export interface Plan { summary: string; children: PlanChild[] }
 
 export type Step =
@@ -17,8 +18,8 @@ export type Step =
   | { kind: 'revive'; row: NodeRun } // interrupted plan_gate row: back to running, then re-derive
   | { kind: 'wait' | 'approve' | 'changes' | 'reject' | 'stop' | 'retro' | 'done' };
 
-/** Pure: validates the planner's final text. It must hold one JSON plan (the last fenced `json` block, else the outermost braces). Throws on anything invalid. */
-export function parsePlan(text: string): Plan {
+/** Pure: validates the planner's final text. It must hold one JSON plan (the last fenced `json` block, else the outermost braces); a child's `repo` must be one of `repos`, the registered names. Throws on anything invalid. */
+export function parsePlan(text: string, repos: readonly string[] = []): Plan {
   const fenced = [...text.matchAll(/^```json[ \t]*\r?\n([\s\S]*?)^```[ \t]*$/gim)].at(-1)?.[1];
   let j: unknown;
   try { j = JSON.parse(fenced ?? text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { throw new Error('plan: no parseable JSON object'); }
@@ -36,6 +37,7 @@ export function parsePlan(text: string): Plan {
     if (!(TIERS as readonly unknown[]).includes(c.tier)) bad(`${at}: unknown tier ${JSON.stringify(c.tier)}`);
     if (!(PLAN_TEMPLATES as readonly unknown[]).includes(c.template)) bad(`${at}: unknown template ${JSON.stringify(c.template)}`);
     if (c.test_cmd !== undefined && (typeof c.test_cmd !== 'string' || !c.test_cmd.trim())) bad(`${at}: test_cmd must be a non-empty string`);
+    if (c.repo !== undefined && !repos.includes(c.repo as string)) bad(`${at}: unknown repository ${JSON.stringify(c.repo)}`);
     const deps = c.depends_on;
     if (!Array.isArray(deps)) bad(`${at}: depends_on must be an array`);
     for (const d of deps as unknown[]) {
@@ -45,6 +47,7 @@ export function parsePlan(text: string): Plan {
     return {
       title: (c.title as string).trim(), body: c.body as string, tier: c.tier as Tier, template: c.template as PlanChild['template'],
       ...(c.test_cmd !== undefined && { test_cmd: c.test_cmd as string }), depends_on: [...new Set(deps as number[])],
+      ...(c.repo !== undefined && { repo: c.repo as string }),
     };
   });
   // Cycle check: depth-first, 1 = on the current path, 2 = finished.
@@ -60,13 +63,14 @@ export function parsePlan(text: string): Plan {
   return { summary: o.summary as string, children };
 }
 
-/** Markdown for the plan gate: the summary, then each child with tier, template, deps (1-based, as listed), and full body. */
-export function planMarkdown(p: Plan): string {
+/** Markdown for the plan gate: the summary, then each child with tier, template, repository (its own, else `parentRepo`), deps (1-based, as listed), and full body. */
+export function planMarkdown(p: Plan, parentRepo: string | null = null): string {
   const indent = (s: string, w: number) => s.split('\n').map((l) => (l ? `${' '.repeat(w)}${l}` : l)).join('\n');
   return [p.summary, ...p.children.map((c, i) => {
     const deps = c.depends_on.length ? c.depends_on.map((d) => d + 1).join(', ') : 'none';
     const test = c.test_cmd ? `, test: \`${c.test_cmd}\`` : '';
-    return `${i + 1}. **${c.title}** (tier: ${c.tier}, template: ${c.template}, depends on: ${deps}${test})\n\n${indent(c.body, `${i + 1}. `.length)}`;
+    const repo = c.repo ?? parentRepo;
+    return `${i + 1}. **${c.title}** (tier: ${c.tier}, template: ${c.template}${repo ? `, repository: ${repo}` : ''}, depends on: ${deps}${test})\n\n${indent(c.body, `${i + 1}. `.length)}`;
   })].join('\n\n');
 }
 
@@ -103,7 +107,7 @@ export function lastProposal(store: Store, itemId: number, beforeRunId = Infinit
   for (const run of store.listRuns({ item_id: itemId }).filter((r) => r.id < beforeRunId).reverse()) {
     const rows = store.listNodeRuns(run.id);
     const p = rows.findLast((n) => n.node === 'plan' && n.status === 'completed');
-    if (p) return { run, markdown: planMarkdown(JSON.parse(p.output!)), gate: latest(store.listRunGates(run.id).filter((g) => g.node === 'plan_gate')) };
+    if (p) return { run, markdown: planMarkdown(JSON.parse(p.output!), store.getItem(itemId).repository), gate: latest(store.listRunGates(run.id).filter((g) => g.node === 'plan_gate')) };
   }
 }
 
@@ -114,11 +118,14 @@ const quote = (note: string) => note.split('\n').map((l) => (l ? `> ${l}` : '>')
 /** Drives one `plan` run: planner session → plan gate → children on approve. Re-entrant: state lives in the store. */
 export async function runPlan(ctx: ChangeContext): Promise<void> {
   const { store, config, paths, worktrees: wt, runId } = ctx;
-  /** The plan gate's last paragraph: where the children merge, and how to change that before approving. */
-  const landing = (itemId: number, children: number): string => {
+  /** The plan gate's last paragraph: where the children merge (branch and repositories), and how to change the branch before approving. */
+  const landing = (i: WorkItem, plan: Plan): string => {
+    const itemId = i.id, children = plan.children.length;
+    const repos = [...new Set(plan.children.map((c) => c.repo ?? i.repository).filter((r) => r !== null))].map((r) => `\`${r}\``).join(', ');
+    const inRepos = repos ? ` in ${repos}` : '';
     const set = store.baseBranchOf(itemId);
-    if (set && set !== config.git.baseBranch) return `**Where this lands:** the children are built from \`origin/${set}\` and merged into \`${set}\`. Merging \`${set}\` into \`${config.git.baseBranch}\` is yours to do when the feature is ready. \`factory base ${itemId} --none\` before you approve sends them to \`${config.git.baseBranch}\` instead.`;
-    return `**Where this lands:** each child merges into \`${config.git.baseBranch}\` on its own${children > 1 ? `, so \`${config.git.baseBranch}\` holds a part-built feature until the last of the ${children} is in` : ''}. To keep them together on a feature branch, create and push the branch, then run \`factory base ${itemId} --branch <name>\` before you approve; you merge that branch yourself when the feature is ready.`;
+    if (set && set !== config.git.baseBranch) return `**Where this lands:** the children are built from \`origin/${set}\` and merged into \`${set}\`${inRepos}. Merging \`${set}\` into \`${config.git.baseBranch}\` is yours to do when the feature is ready. \`factory base ${itemId} --none\` before you approve sends them to \`${config.git.baseBranch}\` instead.`;
+    return `**Where this lands:** each child merges into \`${config.git.baseBranch}\`${inRepos} on its own${children > 1 ? `, so \`${config.git.baseBranch}\` holds a part-built feature until the last of the ${children} is in` : ''}. To keep them together on a feature branch, create and push the branch, then run \`factory base ${itemId} --branch <name>\` before you approve; you merge that branch yourself when the feature is ready.`;
   };
   const k = runKit(ctx);
   // Runs AFTER the terminal transaction, best-effort: the human's decision is already recorded, so a failing
@@ -156,11 +163,12 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
           previous_proposal: prev?.markdown ?? '', previous_attempt: prev?.run.attempt ?? 0,
           previous_decision: prev?.gate?.decision ? `${actionLabel(prev.gate)}${prev.gate.note ? `: ${prev.gate.note}` : ''}` : 'no decision recorded',
           artifacts_dir: k.stage(),
+          repositories: store.listRepositories().map((r) => `- ${r.name}: ${r.path}`).join('\n'), repository: i.repository ?? '',
         });
         const o = await k.session(i, 'plan', prompt, model, w);
         if (k.contain(w, pre)) reverted = true;
         if (o.status !== 'completed') throw new Error(`planner session ${o.status}${o.error ? `: ${o.error}` : ''}`);
-        const plan = parsePlan(o.finalText);
+        const plan = parsePlan(o.finalText, store.listRepositories().map((r) => r.name));
         k.end('completed', { output: JSON.stringify(reverted ? { ...plan, reverted } : plan) });
         return;
       }
@@ -174,7 +182,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
           store.openGate({
             run_id: runId, node: 'plan_gate', kind: 'plan',
             question: `Plan for #${i.id} ${i.title}: ${plan.children.length} children.`,
-            ...k.attach(planMarkdown(plan) + (plan.reverted ? '\n\nNote: the planner modified the worktree; its changes were reverted.' : '') + `\n\n${landing(i.id, plan.children.length)}`, { markdown: true }),
+            ...k.attach(planMarkdown(plan, i.repository) + (plan.reverted ? '\n\nNote: the planner modified the worktree; its changes were reverted.' : '') + `\n\n${landing(i, plan)}`, { markdown: true }),
           });
           k.setRun('running', 'paused');
         });
@@ -202,7 +210,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
           if (pg?.status === 'running') k.end('completed');
           store.createItemsBatch(plan.children.map((c, n) => ({
             ref: String(n), title: c.title, body: note ? `## Note from the plan gate\n\n${quote(note)}\n\n${c.body}` : c.body,
-            tier: c.tier, template: c.template, test_cmd: c.test_cmd ?? null,
+            tier: c.tier, template: c.template, test_cmd: c.test_cmd ?? null, repository_id: c.repo === undefined ? null : store.getRepositoryByName(c.repo).id,
             depends_on_refs: c.depends_on.map(String), status: 'ready',
           })), i.id);
           k.setItem('blocked', 'ready'); // now a container: roll-up takes over
