@@ -168,18 +168,23 @@ export function loadUserConfig(path: string): MachineConfig {
   return raw === undefined ? structuredClone(MACHINE_DEFAULTS) : named(path, () => parseUserConfig(raw));
 }
 
-/** Repository config contents over the defaults. Keys, types and the base branch are checked; a machine key is an error. */
-export function parseRepoConfig(raw: unknown): RepoConfig {
+/** Keys and types of one repository file (no value checks, so a local file can still fix a committed value); a machine key is an error. */
+function repoShape(raw: unknown): RepoConfig {
   misplaced(raw, MACHINE_KEYS, () => `is a machine setting; move it to the user config ${userConfigFile()}`);
-  const c = merge(REPO_DEFAULTS, raw, '') as RepoConfig;
+  return merge(REPO_DEFAULTS, raw, '') as RepoConfig;
+}
+
+/** Repository config contents over the defaults: shape, then the base branch. */
+export function parseRepoConfig(raw: unknown): RepoConfig {
+  const c = repoShape(raw);
   if (!isBranchName(c.git.baseBranch)) throw new Error(`config: git.baseBranch must be a branch name such as main or feat/big-thing, not ${JSON.stringify(c.git.baseBranch)}`);
   return c;
 }
 
-/** One repository file, checked alone. The error names the file. */
+/** One repository file, checked alone for keys and types. The error names the file. */
 function readRepoFile(path: string): unknown {
   const raw = readJson(path);
-  if (raw !== undefined) named(path, () => parseRepoConfig(raw));
+  if (raw !== undefined) named(path, () => repoShape(raw));
   return raw;
 }
 
@@ -190,5 +195,12 @@ export function loadRepoConfig(path: string, localPath?: string): RepoConfig {
   if (base === undefined && local === undefined) return structuredClone(REPO_DEFAULTS);
   const merged = base === undefined ? local : local === undefined ? base : overlay(base, local);
   // Each file passed alone, so only a session name used by both can fail here: the local file added the second one.
-  return named(localPath ?? path, () => parseRepoConfig(merged));
+  try {
+    return parseRepoConfig(merged);
+  } catch (e) {
+    // Shapes passed per file, so only the base branch of the effective value, or a session name used by both files, can fail here:
+    // name the file that supplied it (the local one adds the second profile name).
+    const fromLocal = localPath !== undefined && ((local as RepoConfig | undefined)?.git?.baseBranch !== undefined || !/baseBranch/.test((e as Error).message));
+    throw new Error(`${fromLocal ? localPath : path}: ${(e as Error).message}`);
+  }
 }

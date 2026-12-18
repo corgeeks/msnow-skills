@@ -109,6 +109,16 @@ test('--check: omp missing from PATH exits 1; with it the same repo passes, and 
   assert.match((await check(dir, true, 'Not Found')).report.facts!.mainProtection, /^branch protection unknown \(gh: Not Found/);
 });
 
+test('init --check reports a repository config the daemon would refuse', async () => {
+  const dir = repo();
+  fs.mkdirSync(path.join(dir, '.factory'));
+  fs.writeFileSync(path.join(dir, '.factory/config.json'), JSON.stringify({ roles: {} }));
+  const { code, item } = await check(dir, true);
+  assert.equal(code, 1);
+  assert.equal(item('repository config').ok, false);
+  assert.match(item('repository config').detail, /roles is a machine setting.*user config/);
+});
+
 test('candidate test commands of a package.json repo, at the root and one level down; design docs', async () => {
   const dir = repo();
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));

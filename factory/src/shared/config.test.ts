@@ -186,6 +186,20 @@ test('local overlay: a dangling local symlink is an error naming the overlay, no
   assert.throws(() => loadRepoConfig(base, local), (e: Error) => e.message.startsWith(local) && /ENOENT/.test(e.message));
 });
 
+test('git.baseBranch is checked on the effective value: a valid local branch replaces an invalid committed one; the bad one is attributed to its file', () => {
+  const dir = tmp();
+  const base = join(dir, 'config.json'), local = join(dir, 'config.local.json');
+  writeFileSync(base, JSON.stringify({ git: { baseBranch: '-x' } }));
+  writeFileSync(local, JSON.stringify({ git: { baseBranch: 'feat/y' } }));
+  assert.equal(loadRepoConfig(base, local).git.baseBranch, 'feat/y');
+  for (const args of [[base], [base, join(dir, 'nope.json')]] as const) {
+    assert.throws(() => loadRepoConfig(args[0], args[1]), (e: Error) => e.message.startsWith(base) && /git\.baseBranch/.test(e.message));
+  }
+  writeFileSync(base, '{}');
+  writeFileSync(local, JSON.stringify({ git: { baseBranch: '-x' } }));
+  assert.throws(() => loadRepoConfig(base, local), (e: Error) => e.message.startsWith(local) && /git\.baseBranch/.test(e.message));
+});
+
 test('git.baseBranch defaults to main and must be a plain branch name', () => {
   assert.equal(parseRepoConfig({}).git.baseBranch, 'main');
   assert.equal(parseRepoConfig({ git: { baseBranch: 'feat/mvp-3' } }).git.baseBranch, 'feat/mvp-3');

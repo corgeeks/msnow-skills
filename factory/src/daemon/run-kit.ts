@@ -2,7 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { accessSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { stateDir, userConfigFile } from './paths.ts';
 import { ingest, symlinked, type Generated } from './artifacts.ts';
 import { git } from './git.ts';
 import { resolveProfiles } from './profiles.ts';
@@ -254,7 +255,7 @@ export function runKit(ctx: ChangeContext) {
         };
         const out = await ctx.runSession(text ? `${PROFILE_OPEN}${text}${PROFILE_CLOSE}${prompt}` : prompt, {
           cwd, model, sessionDir: paths.sessionsDir, extensions, ...(resume !== undefined && { resume }),
-          safety: { role: node, ctx: { worktree: cwd, artifactsDir: stagingDir, repoRoot: paths.root, port: config.port } },
+          safety: { role: node, ctx: { worktree: cwd, artifactsDir: stagingDir, repoRoot: paths.root, userDirs: [dirname(userConfigFile()), stateDir()], port: config.port } },
           timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
           onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
           onDenial: (d) => { try { record(d); } catch { /* the store is closing; the end of the session records it */ } },

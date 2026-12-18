@@ -122,10 +122,13 @@ export async function checkInit(cwd: string, env: Env = process.env, baseFlag?: 
   let root: string | null = null;
   try { root = mainWorktreeRoot(cwd, env); } catch { /* not a repo */ }
   let base = baseFlag ?? DEFAULT_CONFIG.git.baseBranch;
-  if (root && baseFlag === undefined) { try { const p = resolvePaths(root); base = loadRepoConfig(p.configFile, p.localConfig).git.baseBranch; } catch { /* a broken config is reported with the port */ } }
+  let repoConfigError: string | null = null;
+  if (root) { try { const p = resolvePaths(root); const c = loadRepoConfig(p.configFile, p.localConfig); if (baseFlag === undefined) base = c.git.baseBranch; } catch (e) { repoConfigError = (e as Error).message; } }
   checks.push(root
     ? { name: 'git repo', ok: true, detail: root }
     : { name: 'git repo', ok: false, detail: `${cwd} is not inside a git repository`, fix: 'cd into the target repository (or git init, then add a GitHub origin)' });
+
+  if (repoConfigError) checks.push({ name: 'repository config', ok: false, detail: repoConfigError, fix: 'fix or remove that key; the daemon refuses to start with this file' });
 
   let repo: string | null = null;
   if (root) {

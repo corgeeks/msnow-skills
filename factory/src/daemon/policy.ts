@@ -10,6 +10,7 @@ export interface PolicyContext {
   worktree: string;      // the session's cwd
   artifactsDir: string;  // the run's staging dir (D-112), the one place under .factory/ a session may write
   repoRoot: string;
+  userDirs: string[];    // the user config's directory and the state directory (D-182): machine settings and the database, never a session's to write
   port: number;          // daemon port
   home: string;          // for `~` and `$HOME`; passed in so the function stays pure
 }
@@ -43,6 +44,7 @@ const R = {
   credential: (p: string) => `Refused: reading ${p}, a credential file. Sessions work without credentials; if the task needs one, ${FINAL}.`,
   unknownRead: (what: string) => `Refused: ${what} reads a path known only at run time, so the policy cannot rule out a credential file. Spell the path out literally.`,
   factoryDir: (what: string, p: string, art: string) => `Refused: ${what}: it writes ${p}, in or around .factory/ (the factory's state and config). Put review material in ${art}; the daemon owns the rest.`,
+  userDir: (what: string, p: string, art: string) => `Refused: ${what}: it writes ${p}, in or around the factory's user config or state directory (spending caps, model choices, the database). Put review material in ${art}; the daemon owns the rest.`,
   unknownTarget: (what: string) => `Refused: ${what} writes to a path known only at run time, so the policy cannot check it. Spell the path out literally.`,
   readOnlyWrite: (role: Role, what: string) => `Refused: ${what}. The ${role} session is read-only; ${FINAL} instead.`,
   readOnlyGit: (role: Role, sub: string) => `Refused: \`git ${sub}\`. The ${role} session does not commit or change the repository (changes are reverted); ${FINAL} instead.`,
@@ -158,6 +160,7 @@ function writeRefusal(p: string | null, glob: boolean, recursive: boolean, what:
   // The worktree itself usually lives under <repo>/.factory/worktrees/; only its own .factory/ is protected there.
   if (overlaps(p, resolve(ctx.worktree, '.factory'), glob, recursive)
     || (overlaps(p, resolve(ctx.repoRoot, '.factory'), glob, recursive) && !within(p, ctx.worktree))) return R.factoryDir(what, p, ctx.artifactsDir);
+  if (ctx.userDirs.some((d) => overlaps(p, d, glob, recursive))) return R.userDir(what, p, ctx.artifactsDir);
   return null;
 }
 

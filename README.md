@@ -339,7 +339,7 @@ factory start --all       # queue every ready leaf
 **Commands** (`factory --help` has the full usage):
 
 - `daemon [--port n]` — run the daemon in the foreground.
-- `init --check [--json] [--port n]` — check the repository's prerequisites (Node, GitHub `origin`, `origin/main`, `omp`, `gh` login; `yq`/`jq` optional) and print each missing one with its fix; also lists existing `.factory/` files, protection on `main`, the port and who answers on it, the first free port, and candidate test commands and design docs. Writes nothing; exit 1 if a prerequisite is missing.
+- `init --check [--json]` — check the repository's prerequisites (Node, GitHub `origin`, `origin/main`, `omp`, `gh` login; `yq`/`jq` optional) and print each missing one with its fix; also lists existing `.factory/` files, protection on `main`, the port and who answers on it, the first free port, and candidate test commands and design docs. Writes nothing; exit 1 if a prerequisite is missing.
 - `init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) [--dry-run] [--force]` — write `.factory/config.json` (only those keys) and `.factory/.gitignore`. Refuses to overwrite an existing config without `--force`, and refuses symlinked `.factory` files; `--dry-run` prints the files and writes nothing. Does not commit, push or start the daemon (D-173). Run it, and the daemon, from the repository's main checkout, not a linked worktree.
 - `status [--json]` — counts, active items, open gates, waiting items.
 - `show <id> [--json]` — item detail with runs and gates.

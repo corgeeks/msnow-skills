@@ -71,7 +71,7 @@ Ask these together, each with what was found as the suggested answer. Nothing el
 0. **Base branch**, only when `facts.currentBranch` is not `facts.baseBranch`: the branch of `origin` that every item is built from and merged into. Say what each choice means. `main` (the default): items never see work that exists only on `<currentBranch>`, so planning and building against that work would be wrong until it is merged. `<currentBranch>`: items are cut from it and merged into it, and nothing reaches `main` until the person merges the branch themselves. Suggest `<currentBranch>` when the work they want done depends on it. If they pick a branch other than `main`, run `factory init --check --json --base-branch '<branch>'` again and use that report from here on; it must be pushed to `origin` (the `origin/<branch>` check). Pass `--base-branch '<branch>'` to every later `factory init`.
 1. **Test command**: the check each item runs in its worktree. Suggest the first of `facts.testCommands`; list the others. If none was found, ask for one.
 2. **Design doc**: the planner reads it. Suggest the first of `facts.architectureDocs`, or "none" if empty.
-3. **Port**, only when `facts.port.health` is non-null and its `root` is not this repository: another factory daemon answers on the configured port. Suggest `facts.firstFreePort`. Other conflicts are not questions: if the port is in use and nothing answers as a factory daemon (`free` false, `health` null), or a daemon for **this** repository already answers, report it and **stop**. Otherwise use the effective port, `facts.port.port`, in every later step; it is not necessarily 7317.
+3. **Port**, only when `facts.port.health` is non-null and its `root` is not this repository: another factory daemon answers on the configured port. Suggest `facts.firstFreePort`; if they take it, the port is written to the user config (step 5), not the repository. Other conflicts are not questions: if the port is in use and nothing answers as a factory daemon (`free` false, `health` null), or a daemon for **this** repository already answers, report it and **stop**. Otherwise use the effective port, `facts.port.port`, in every later step; it is not necessarily 7317.
 4. **Protection on the base branch**, only when `facts.mainProtection` says `branch protection on` or reports rulesets other than `no rulesets` or `rulesets unknown`. The factory merges PRs with `gh pr merge --squash`, so required reviews, required status checks, push restrictions or rulesets on that branch make merges fail. Ask whether to turn it off, saying what that means: anyone with write access can push to that branch without review. The merge gate is the person's decision, so protection adds nothing the factory does not already enforce for its own merges.
    - Before asking, read the real settings: `gh api repos/<owner>/<repo>/branches/<base>/protection` and, for rulesets, `gh api repos/<owner>/<repo>/rulesets` then `gh api repos/<owner>/<repo>/rulesets/<id>` for each id that `gh api repos/<owner>/<repo>/rules/branches/<base>` reports (that call lists effective rules only, not scope).
    - A ruleset whose `conditions.ref_name` covers other branches than the base branch, or whose `source_type` is `Organization` or `Enterprise`, cannot be switched off for that branch alone from here. Do not disable it: tell the person which ruleset it is and that they must edit its scope or ask the owner, and **stop**.
@@ -81,17 +81,17 @@ Ask these together, each with what was found as the suggested answer. Nothing el
 ## 4. Dry run, then one yes
 
 ```bash
-factory init --test-cmd '<cmd>' (--architecture-doc '<path>' | --no-architecture-doc) [--base-branch '<branch>'] [--port <n>] --dry-run
+factory init --test-cmd '<cmd>' (--architecture-doc '<path>' | --no-architecture-doc) [--base-branch '<branch>'] --dry-run
 ```
 
-Pass the test command and the path as **single-quoted literals** (escape an embedded `'` as `'\''`), never inside double quotes: a discovered command may contain `$`, backticks or `;`. Put `--port` only when the port is not the default 7317.
+Pass the test command and the path as **single-quoted literals** (escape an embedded `'` as `'\''`), never inside double quotes: a discovered command may contain `$`, backticks or `;`.
 
 The dry run writes nothing. Show the person, exactly:
 
-- **Files** the dry run prints, with their contents: `.factory/config.json` and `.factory/.gitignore`. A port other than 7317 goes in the user config, `${XDG_CONFIG_HOME:-~/.config}/corgeek.net/software-factory/config.json`, not in the repository.
+- **Files** the dry run prints, with their contents: `.factory/config.json` and `.factory/.gitignore`. If the person chose a port other than the one in `facts.port` (step 3), also the one key to add to the user config, `${XDG_CONFIG_HOME:-~/.config}/corgeek.net/software-factory/config.json` (`init` never writes it; merge it into the file if it exists), so the daemon and every client command use it.
 - **What git sees.** Nothing. `.factory/.gitignore` is `*`, so git ignores the whole folder, and no commit or push is made.
 - **The protection change**, if agreed: the exact calls (`gh api -X DELETE …/branches/<base>/protection`; for each ruleset that applies to that branch alone, `gh api -X PUT …/rulesets/<id> -F enforcement=disabled`), the ruleset ids and names, and the current settings you read, so they can recreate them.
-- **The daemon**: `factory daemon` on the effective port, started in this repository as a long-lived background service. Say how (the harness's service facility, a `systemd --user` unit at `~/.config/systemd/user/factory-<repo>.service`, or a tmux/herdr tab) and any file it creates, and that it keeps running until stopped.
+- **The daemon**: `factory daemon` on the effective port, (no `--port`: it reads the user config) started in this repository as a long-lived background service. Say how (the harness's service facility, a `systemd --user` unit at `~/.config/systemd/user/factory-<repo>.service`, or a tmux/herdr tab) and any file it creates, and that it keeps running until stopped.
 
 Ask: "Go ahead with all of this?" **Proceed only on an explicit yes.** An answer to a different question, silence, or "sounds fine" about one part is not a yes. If they change anything, run the dry run again.
 
@@ -101,6 +101,8 @@ Ask: "Go ahead with all of this?" **Proceed only on an explicit yes.** An answer
 factory init <same flags as the dry run, without --dry-run>
 ```
 
+The port, only if step 4 showed one to add: write `{"port": <n>}` to the user config (create the directory and file, or add the one key to the existing JSON).
+
 Protection, only if agreed in step 4: run exactly the calls shown in step 4.
 
 That is all; make no commit. `git status --short -- .factory` must print nothing. If it lists files, the installed program is older than this workflow and wrote a narrower `.gitignore`: leave the files, tell the person they are untracked and that `factory upgrade` followed by `factory init … --force` corrects it, and go on.
@@ -109,7 +111,7 @@ If any step fails, report it and stop; do not retry differently.
 
 ## 6. Start the daemon
 
-Start `factory daemon` (with `--port <n>` if the port is not the default) from the repository's main checkout as a **long-lived background service**, the way step 4 said (see "Reaching it" in `SKILL.md`). Never in your foreground shell.
+Start `factory daemon` (no `--port`: it and the client commands below both read the port from the user config) from the repository's main checkout as a **long-lived background service**, the way step 4 said (see "Reaching it" in `SKILL.md`). Never in your foreground shell.
 
 Then confirm, on the effective port:
 

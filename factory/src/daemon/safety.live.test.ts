@@ -22,7 +22,7 @@ function sandbox() {
   git(work, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'init');
   const o = (role: 'build' | 'review'): SessionOptions => ({
     cwd: work, model: 'anthropic/claude-haiku-5-5', sessionDir: join(dir, 'sessions'), maxCostUsd: 0.2, timeoutMs: 180_000,
-    safety: { role, ctx: { worktree: work, artifactsDir: join(dir, 'staging'), repoRoot: work, port: 7317 } },
+    safety: { role, ctx: { worktree: work, artifactsDir: join(dir, 'staging'), repoRoot: work, userDirs: [], port: 7317 } },
   });
   return { work, remote, git, o };
 }
