@@ -42,7 +42,7 @@ function setup(t: TestContext, maxParallel = 2, failFirst = false, mainPollMs = 
   const forge = createForge({ root: repos.root, mainWorktree: repos.mainWorktree, queue });
   const engine = createEngine({
     store, bus, config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') }, runSession,
-    worktrees, forge, committer: { flush: async () => {} }, runners: { change: runChange, ...extraRunners }, tickMs: 60_000, mainPollMs, clock,
+    worktrees, forge, runners: { change: runChange, ...extraRunners }, tickMs: 60_000, mainPollMs, clock,
   });
   t.after(async () => { await engine.stop(); db.close(); rmSync(repos.dir, { recursive: true, force: true }); });
   const runIds = () => calls.map((c) => c.ctx.runId);
@@ -247,7 +247,7 @@ test('a fix on origin/main resumes dispatch and emits main.green', async (t) => 
   assert.equal(engine.mainHealth()?.status, 'green');
 });
 
-test('a factory.db-only commit reuses the previous main result; a code commit re-tests', async (t) => {
+test('a new main SHA is re-tested, even when it changes only .factory/factory.db', async (t) => {
   const { store, engine, testRuns, pushMain } = setup(t, 5);
   store.createItem({ title: 'a', status: 'queued' });
   await engine.tick();
@@ -255,12 +255,8 @@ test('a factory.db-only commit reuses the previous main result; a code commit re
   store.createItem({ title: 'b', status: 'queued' });
   const dbSha = pushMain({ '.factory/factory.db': 'state' });
   await engine.tick();
-  assert.equal(testRuns(), 1);
-  assert.equal(engine.mainHealth()?.sha, dbSha);
-  store.createItem({ title: 'c', status: 'queued' });
-  pushMain({ '.factory/factory.db': 'state2', 'src.txt': 'code' });
-  await engine.tick();
   assert.equal(testRuns(), 2);
+  assert.equal(engine.mainHealth()?.sha, dbSha);
 });
 
 test('health refreshes on a tick with nothing dispatchable', async (t) => {
@@ -293,20 +289,6 @@ test('stop() kills a running main check', async (t) => {
   await engine.stop();
   assert.ok(Date.now() - started < 5000);
   assert.equal(engine.mainHealth(), undefined);
-});
-
-test('a factory.db-only commit on red main reuses the result and emits nothing: the status did not change', async (t) => {
-  const { store, engine, testRuns, pushMain, mainEvents } = setup(t);
-  const red = pushMain({ BROKEN: 'x' });
-  store.createItem({ title: 'a', status: 'queued' });
-  await engine.tick();
-  const dbSha = pushMain({ '.factory/factory.db': 'state' });
-  await engine.tick();
-  await engine.tick();
-  assert.equal(testRuns(), 1);
-  assert.deepEqual(mainEvents().map((e) => [e.type, e.data.sha]), [['main.red', red]]);
-  assert.equal(engine.mainHealth()?.sha, dbSha);
-  assert.equal(engine.mainHealth()?.status, 'red');
 });
 
 test('main returning to a cached red SHA re-emits main.red; re-checking while red emits nothing', async (t) => {

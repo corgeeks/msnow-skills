@@ -123,7 +123,7 @@ function setup(t: TestContext, vars: (n: number) => string[]) {
     store.transitionRun(run.id, 'pending', 'running');
     const ctx: ChangeContext = {
       runId: run.id, stopped: () => false, store, bus: createBus(), config, paths,
-      worktrees: wt_api, forge, committer: { flush: async () => {} }, runSession: session,
+      worktrees: wt_api, forge, runSession: session,
     };
     return { wt, runId: run.id, run: () => RUNNERS.plan(ctx) };
   };
@@ -133,7 +133,7 @@ function setup(t: TestContext, vars: (n: number) => string[]) {
   const dispatch = async (done: () => boolean) => {
     git(repos.root, ['worktree', 'add', '--detach', repos.mainWorktree, 'origin/main']);
     const engine = createEngine({
-      store, bus, config, paths, runSession: session, worktrees, committer: { flush: async () => {} }, tickMs: 60_000,
+      store, bus, config, paths, runSession: session, worktrees, tickMs: 60_000,
       forge: createForge({ root: repos.root, mainWorktree: repos.mainWorktree, queue: createQueue() }),
     });
     try {

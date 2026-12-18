@@ -80,7 +80,7 @@ function setup(t: TestContext) {
     runId: run.id, stopped: () => false, store, bus, config: { ...structuredClone(DEFAULT_CONFIG), defaultTestCmd: 'true' },
     paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') },
     runSession: () => { throw new Error('an external run starts no model session'); },
-    worktrees, forge, committer: { flush: async () => {} },
+    worktrees, forge,
   };
   const dir = artifactDir(item);
   return {

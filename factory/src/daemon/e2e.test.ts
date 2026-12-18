@@ -48,7 +48,6 @@ test('e2e', { concurrency: 1 }, async (t) => {
     assert.equal(retro.rework_count, 0);
     assert.deepEqual(retro.failures, []);
     assert.equal(retro.notes, RESTART_HINT);
-    await waitFor(() => /^factory: state/m.test(f.git(['log', '--format=%s', 'origin/main'])) || (f.git(['fetch', '-q', 'origin']), false));
     assert.equal(f.gh().prs['1'].state, 'MERGED');
   });
 
@@ -63,7 +62,6 @@ test('e2e', { concurrency: 1 }, async (t) => {
     await waitFor(() => f.store.getItem(item.id).status === 'done' && f.store.getRetro(run.id));
     f.git(['fetch', '-q', 'origin']);
     assert.match(f.git(['ls-tree', '-r', '--name-only', 'origin/feat/big']), /^big\.txt$[\s\S]*^factory\/feature-1\.txt$/m);
-    await waitFor(() => /^factory: state/m.test(f.git(['log', '--format=%s', 'origin/feat/big'])) || (f.git(['fetch', '-q', 'origin']), false)); // state commits follow the base
     assert.equal(f.git(['rev-parse', 'origin/main']), main);
   });
 

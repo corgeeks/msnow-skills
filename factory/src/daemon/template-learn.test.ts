@@ -364,7 +364,7 @@ function setup(t: TestContext, text = proposals, ignore = true, challenge?: stri
   const ctx: ChangeContext = {
     runId: run.id, stopped: () => stopped, store, bus: createBus(), config,
     paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') },
-    worktrees, forge: {} as Forge, committer: { flush: async () => {} },
+    worktrees, forge: {} as Forge,
     runSession: (prompt: string, opts: SessionOptions) => {
       models.push(opts.model);
       prompts.push(prompt);

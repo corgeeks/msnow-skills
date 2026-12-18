@@ -307,11 +307,10 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null; a
     commitDir: rec('commitDir'),
     deleteRemoteBranch: rec('deleteRemoteBranch'),
   } as unknown as Forge;
-  const flushes: (string | undefined)[] = [];
   const prompts: { role: string; n: number; prompt: string }[] = [];
   const counts = { build: 0, review: 0 };
   const f = {
-    ...repos, store, bus, item, wt, runId: run.id, calls, flushes, prompts, stop: false,
+    ...repos, store, bus, item, wt, runId: run.id, calls, prompts, stop: false,
     resumes: [] as (SessionOptions['resume'])[], // `--resume` of each build session launch, in order
     ctx: undefined as unknown as ChangeContext,
     rows: () => store.listNodeRuns(run.id),
@@ -320,7 +319,7 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null; a
   };
   f.ctx = {
     runId: run.id, stopped: () => f.stop, store, bus, config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') },
-    worktrees, forge, committer: { flush: async (reason) => { flushes.push(reason); } },
+    worktrees, forge,
     runSession: (prompt: string, opts: SessionOptions) => {
       const role = opts.model === config.roles.executor.standard ? 'build' : 'review';
       const n = ++counts[role];
@@ -473,7 +472,6 @@ test('happy path: merge gate, approve, merge, retro', async (t) => {
   assert.equal(done.status, 'completed');
   assert.ok(done.ended_at);
   assert.equal(existsSync(f.wt.path), false);
-  assert.deepEqual(f.flushes, [`merged #${f.item.id}`]);
   assert.deepEqual(JSON.parse(f.row('merge', 1)!.output!), { touches_factory: true });
   assert.deepEqual(f.rows().map((n) => `${n.node}:${n.status}`),
     ['build:completed', 'test:completed', 'review:completed', 'pr:completed', 'merge_gate:completed', 'merge:completed', 'retro:completed']);
@@ -624,7 +622,6 @@ test('research (D-179): the round ends at a research gate with no PR or push; Ac
   assert.equal(f.store.getRun(f.runId).status, 'completed');
   assert.equal(existsSync(f.wt.path), false);
   assert.throws(() => git(f.root, ['rev-parse', '--verify', `refs/heads/${f.wt.branch}`]));
-  assert.deepEqual(f.flushes, [`accepted #${f.item.id}`]);
   assert.deepEqual(f.rows().map((n) => `${n.node}:${n.status}`),
     ['build:completed', 'test:completed', 'review:completed', 'research_gate:completed', 'accept:completed', 'retro:completed']);
 });
@@ -952,17 +949,6 @@ test('a resumed run with no reviewer mapping records a failed review node', asyn
   f.ctx.config = { ...config, roles: { ...config.roles, reviewer: {} } };
   await runChange(f.ctx);
   failed(f, 'review', "no reviewer mapped for model family 'anthropic'");
-});
-
-test('stop during the state flush starts no destructive cleanup', async (t) => {
-  const f = setup(t);
-  await runChange(f.ctx);
-  f.decide('approve');
-  f.ctx.committer.flush = async () => { f.stop = true; };
-  await runChange(f.ctx);
-  assert.equal(f.store.getRun(f.runId).status, 'completed');
-  assert.equal(f.calls.filter((c) => c[0] === 'deleteRemoteBranch').length, 0);
-  assert.ok(existsSync(f.wt.path));
 });
 
 test('merge reject records its retro with the cancellation; a stop during remote deletion keeps the worktree, and the relaunch repeats nothing', async (t) => {

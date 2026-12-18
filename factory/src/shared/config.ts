@@ -10,7 +10,7 @@ export const DEFAULT_CONFIG: Config = {
   },
   caps: { sessionMinutes: 30, sessionCostUsd: 5, itemCostUsd: { heavy: 8, standard: 3, light: 1 } },
   loop: { maxBuildAttempts: 3, maxParallel: 2 },
-  git: { stateCommitPrefix: 'factory: state', stateCommitDebounceSec: 60, commitState: false, baseBranch: 'main' },
+  git: { baseBranch: 'main' },
   defaultTestCmd: 'npm ci --prefix factory --prefer-offline --no-audit --no-fund && npm test --prefix factory && npm run typecheck --prefix factory',
   architectureDoc: 'docs/factory/architecture.md',
   sessions: [],
@@ -22,6 +22,9 @@ export const isBranchName = (b: unknown): b is string =>
 
 // Maps whose keys are open (any string key, string value).
 const OPEN_MAPS = new Set(['roles.reviewer']);
+
+/** The keys of shared mode, removed by D-175, all begin with `commit` or `state`; `git.baseBranch` is the only key left under `git`. */
+const isRemovedKey = (path: string) => /^git\.(commit|state)/.test(path);
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -69,7 +72,7 @@ function merge(def: unknown, raw: unknown, path: string): unknown {
         if (typeof v !== 'string') throw new Error(`config: ${p} must be a string`);
         put(out, k, v);
       } else if (!Object.hasOwn(def, k)) {
-        throw new Error(`config: unknown key ${p}`);
+        throw new Error(`config: unknown key ${p}${isRemovedKey(p) ? ' (shared mode was removed, D-175: the database is personal, so this key does nothing; delete it)' : ''}`);
       } else {
         out[k] = merge(def[k], v, p);
       }

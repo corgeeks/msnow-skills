@@ -13,7 +13,6 @@ export function resolvePaths(root?: string) {
     factoryDir,
     configFile: join(factoryDir, 'config.json'),
     localConfig: join(factoryDir, 'config.local.json'),
-    committedDb: join(factoryDir, 'factory.db'),
     liveDir,
     liveDb: join(liveDir, 'factory.db'),
     mainWorktree: join(factoryDir, 'main'),

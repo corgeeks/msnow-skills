@@ -39,18 +39,17 @@ test('caps.itemCostUsd is a per-tier map: defaults, partial override, each tier 
   assert.throws(() => parseConfig({ caps: { itemCostUsd: 2 } }), /caps\.itemCostUsd/);
 });
 
-test('git.commitState defaults to false (personal mode) and accepts only a boolean', () => {
-  assert.equal(DEFAULT_CONFIG.git.commitState, false);
-  assert.equal(parseConfig({}).git.commitState, false);
-  assert.equal(parseConfig({ git: { stateCommitDebounceSec: 5 } }).git.commitState, false);
-  assert.equal(parseConfig({ git: { commitState: true } }).git.commitState, true);
-  assert.equal(parseConfig({ git: { commitState: false } }).git.stateCommitPrefix, DEFAULT_CONFIG.git.stateCommitPrefix);
-  for (const v of ['false', 0, null]) assert.throws(() => parseConfig({ git: { commitState: v } }), /git\.commitState/);
+test('git keeps only baseBranch; a shared-mode key is rejected and the error says why (D-175)', () => {
+  assert.deepEqual(DEFAULT_CONFIG.git, { baseBranch: 'main' });
+  for (const k of [['commit', 'State'], ['state', 'CommitPrefix'], ['state', 'CommitDebounceSec']].map((p) => p.join(''))) { // split: the repository no longer greps for them
+    assert.throws(() => parseConfig({ git: { [k]: true } }), new RegExp(`unknown key git\\.${k} \\(shared mode was removed, D-175`));
+  }
+  assert.throws(() => parseConfig({ git: { nope: 1 } }), (e: Error) => /unknown key git\.nope$/.test(e.message));
 });
 
 test('committed .factory/config.json parses (user settings may differ from defaults)', () => {
   const path = join(import.meta.dirname, '../../../.factory/config.json');
-  assert.equal(loadConfig(path).git.commitState, true);
+  assert.equal(loadConfig(path).git.baseBranch, 'main');
 });
 
 test('architectureDoc: default, non-empty string or null accepted; anything else rejected', () => {

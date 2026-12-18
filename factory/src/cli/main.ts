@@ -25,7 +25,7 @@ commands:
   unlink                                  go back to the newest installed release
   init --check [--json] [--port n] [--base-branch B]
                                           check this repository's prerequisites (writes nothing; exit 1 if any is missing)
-  init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) --state personal|shared [--base-branch B] [--port n] [--dry-run] [--force]
+  init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) [--base-branch B] [--port n] [--dry-run] [--force]
                                           write .factory/config.json, .factory/.gitignore and, for a non-default port, .factory/config.local.json;
                                           personal: git ignores all of .factory/ and nothing is committed; shared: commit the two files to the base branch
                                           --base-branch: the branch of origin that items are built from and merged into (default main)
@@ -73,7 +73,7 @@ const COMMANDS: Record<string, Opts> = {
   daemon: {},
   init: {
     check: { type: 'boolean' }, json: { type: 'boolean' }, 'test-cmd': { type: 'string' }, 'architecture-doc': { type: 'string' },
-    'no-architecture-doc': { type: 'boolean' }, state: { type: 'string' }, 'base-branch': { type: 'string' }, 'dry-run': { type: 'boolean' }, force: { type: 'boolean' },
+    'no-architecture-doc': { type: 'boolean' }, 'base-branch': { type: 'string' }, 'dry-run': { type: 'boolean' }, force: { type: 'boolean' },
   },
   status: { json: { type: 'boolean' } },
   show: { json: { type: 'boolean' } },
@@ -778,7 +778,7 @@ async function init(v: Record<string, string | boolean | undefined>, port: numbe
   if (pos.length) throw new UsageError('init takes no positional arguments');
   const base = v['base-branch'] as string | undefined;
   if (base !== undefined && !isBranchName(base)) throw new UsageError('--base-branch must be a branch name such as main or feat/big-thing');
-  const writes = ['test-cmd', 'architecture-doc', 'no-architecture-doc', 'state', 'dry-run', 'force'].filter((k) => v[k] !== undefined);
+  const writes = ['test-cmd', 'architecture-doc', 'no-architecture-doc', 'dry-run', 'force'].filter((k) => v[k] !== undefined);
   if (v.check) {
     if (writes.length) throw new UsageError(`init --check takes no --${writes.join(', --')}`);
     const report = await checkInit(process.cwd(), process.env, port, base);
@@ -789,14 +789,13 @@ async function init(v: Record<string, string | boolean | undefined>, port: numbe
   if (typeof v['test-cmd'] !== 'string' || !v['test-cmd'].trim()) throw new UsageError('init requires --test-cmd C (or --check)');
   if ((v['architecture-doc'] === undefined) === (v['no-architecture-doc'] !== true)) throw new UsageError('init takes exactly one of --architecture-doc PATH or --no-architecture-doc');
   if (v['architecture-doc'] === '') throw new UsageError('--architecture-doc must not be empty');
-  if (v.state !== 'personal' && v.state !== 'shared') throw new UsageError('init requires --state personal|shared');
   if (port === 0) throw new UsageError('--port must be at least 1');
   const root = mainWorktreeRoot();
   const rel = (p: string) => p.slice(root.length + 1);
   const written = (cs: FileChange[]) => { for (const c of cs) out(`${c.created ? 'created' : 'changed'} ${rel(c.path)}`); };
   let changes: FileChange[] = [];
   try {
-    changes = planInit(root, { testCmd: v['test-cmd'], architectureDoc: (v['architecture-doc'] as string | undefined) ?? null, state: v.state, port, force: v.force === true, baseBranch: base });
+    changes = planInit(root, { testCmd: v['test-cmd'], architectureDoc: (v['architecture-doc'] as string | undefined) ?? null, port, force: v.force === true, baseBranch: base });
     if (v['dry-run']) {
       for (const c of changes) out(`would ${c.created ? 'create' : 'change'} ${rel(c.path)}:\n${c.content}`);
     } else {

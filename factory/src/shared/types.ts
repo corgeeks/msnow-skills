@@ -112,8 +112,8 @@ export interface Config {
   };
   caps: { sessionMinutes: number; sessionCostUsd: number; itemCostUsd: Record<Tier, number> };
   loop: { maxBuildAttempts: number; maxParallel: number };
-  /** `baseBranch`: the branch of `origin` that runs are cut from, PRs are opened against and merged into, and (with `commitState`) state commits are pushed to. */
-  git: { stateCommitPrefix: string; stateCommitDebounceSec: number; commitState: boolean; baseBranch: string };
+  /** `baseBranch`: the branch of `origin` that runs are cut from, PRs are opened against and merged into. */
+  git: { baseBranch: string };
   defaultTestCmd: string;
   /** Repo-relative path of the architecture doc the prompts point agents at; null omits those references. */
   architectureDoc: string | null;

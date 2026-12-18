@@ -1,5 +1,4 @@
 import { ConflictError } from './store.ts';
-import { git } from './git.ts';
 import { computeRetro } from './retro.ts';
 import { runChange as realRunChange, runExternal, runTest, INTERRUPTED, type ChangeContext } from './template-change.ts';
 import { DECISION, DESIGN, RESEARCH } from './artifacts.ts';
@@ -71,14 +70,6 @@ export function createEngine(deps: EngineDeps) {
 
   const abort = new AbortController();
 
-  /** A commit that only touches the state DB cannot change test outcomes. `--no-renames` so a rename cannot hide a second path; an empty diff (same tree, other SHA) is not state-only. */
-  function stateOnly(cwd: string, from: string, to: string): boolean {
-    try {
-      const files = git(cwd, ['diff', '--name-only', '--no-renames', from, to]).split('\n').filter(Boolean);
-      return files.length === 1 && files[0] === '.factory/factory.db';
-    } catch { return false; }
-  }
-
   /**
    * Syncs `.factory/main` (in the forge queue) and tests it unless its SHA, or its code, was already tested.
    * Fetches at most once per `mainPollMs`; a green main is not re-fetched while nothing is dispatchable.
@@ -98,13 +89,9 @@ export function createEngine(deps: EngineDeps) {
     await forge.withMain(async ({ sha, path }) => {
       let r = mainResults.get(sha);
       if (!r) {
-        const prev = main && stateOnly(path, main.sha, sha) ? mainResults.get(main.sha) : undefined;
-        if (prev) r = prev;
-        else {
-          const t = await runTest(config.defaultTestCmd, path, abort.signal);
-          if (stopped) return; // killed by stop(): the result is meaningless
-          r = { status: t.code === 0 ? 'green' : 'red', checked_at: now(), exit_code: t.code, output: t.tail.split('\n').slice(-50).join('\n') };
-        }
+        const t = await runTest(config.defaultTestCmd, path, abort.signal);
+        if (stopped) return; // killed by stop(): the result is meaningless
+        r = { status: t.code === 0 ? 'green' : 'red', checked_at: now(), exit_code: t.code, output: t.tail.split('\n').slice(-50).join('\n') };
         mainResults.set(sha, r);
       }
       // Events fire on status transitions only; a cached result counts (main went back to a red SHA).

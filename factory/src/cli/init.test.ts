@@ -117,39 +117,35 @@ test('candidate test commands of a package.json repo, at the root and one level 
 
 test('--dry-run writes nothing and prints both files with their contents', async () => {
   const dir = repo();
-  assert.equal(await cli(dir, ['init', '--test-cmd', 'npm test', '--no-architecture-doc', '--state', 'personal', '--dry-run']), 0, stderr);
+  assert.equal(await cli(dir, ['init', '--test-cmd', 'npm test', '--no-architecture-doc', '--dry-run']), 0, stderr);
   assert.equal(fs.existsSync(path.join(dir, '.factory')), false);
-  assert.match(stdout, /would create \.factory\/config\.json:\n\{\n {2}"defaultTestCmd": "npm test",\n {2}"architectureDoc": null,/);
+  assert.match(stdout, /would create \.factory\/config\.json:\n\{\n {2}"defaultTestCmd": "npm test",\n {2}"architectureDoc": null\n\}\n/);
   assert.match(stdout, /would create \.factory\/\.gitignore:\n\*\n/);
   assert.doesNotMatch(stdout, /config\.local\.json/);
 });
 
-test('personal .gitignore ignores factory.db, shared does not; config holds only the chosen keys', () => {
+test('a new .gitignore is `*`; an existing one keeps its lines and gets the missing ones; config holds only the chosen keys', () => {
   const dir = repo();
   const opts = { testCmd: 'make test', architectureDoc: 'ARCHITECTURE.md', force: false };
-  const file = (state: 'personal' | 'shared', name: string) => planInit(dir, { ...opts, state }).find((c) => c.path.endsWith(name))!.content;
-  assert.equal(file('personal', '.gitignore'), '*\n'); // personal commits nothing: everything under .factory/ is ignored, the .gitignore included
-  assert.equal(file('shared', '.gitignore'), 'main/\nlive/\nworktrees/\nsessions/\nartifacts/\n*.local.*\n');
-  assert.deepEqual(JSON.parse(file('shared', 'config.json')), { defaultTestCmd: 'make test', architectureDoc: 'ARCHITECTURE.md', git: { commitState: true } });
-  // an existing .gitignore keeps its own lines; switching to shared drops factory.db so the snapshot can be committed
+  const file = (name: string) => planInit(dir, opts).find((c) => c.path.endsWith(name))!.content;
+  assert.equal(file('.gitignore'), '*\n'); // nothing under .factory/ is committed: everything is ignored, the .gitignore included
+  assert.deepEqual(JSON.parse(file('config.json')), { defaultTestCmd: 'make test', architectureDoc: 'ARCHITECTURE.md' });
+  // an existing .gitignore (it may be committed) keeps its own lines and gets the missing ones
   fs.mkdirSync(path.join(dir, '.factory'));
   fs.writeFileSync(path.join(dir, '.factory/.gitignore'), 'notes/\nfactory.db\nmain/\n');
-  assert.equal(file('shared', '.gitignore'), 'notes/\nmain/\nlive/\nworktrees/\nsessions/\nartifacts/\n*.local.*\n');
-  // personal with an existing .gitignore (it may be committed): its lines are kept and the missing ones added
-  assert.equal(file('personal', '.gitignore'), 'notes/\nfactory.db\nmain/\nlive/\nworktrees/\nsessions/\nartifacts/\n*.local.*\n');
-  // one that already ignores everything is left as it is; switching to shared drops the `*` so the files can be committed
+  assert.equal(file('.gitignore'), 'notes/\nfactory.db\nmain/\nlive/\nworktrees/\nsessions/\nartifacts/\n*.local.*\n');
+  // one that already ignores everything is left as it is
   fs.writeFileSync(path.join(dir, '.factory/.gitignore'), '*\n');
-  assert.equal(planInit(dir, { ...opts, state: 'personal' }).some((c) => c.path.endsWith('.gitignore')), false);
-  assert.equal(file('shared', '.gitignore'), 'main/\nlive/\nworktrees/\nsessions/\nartifacts/\n*.local.*\n');
+  assert.equal(planInit(dir, opts).some((c) => c.path.endsWith('.gitignore')), false);
 });
 
-test('personal init on a feature branch with uncommitted work leaves git status as it was', async () => {
+test('init on a feature branch with uncommitted work leaves git status as it was', async () => {
   const dir = repo();
   const g = (...a: string[]) => execFileSync('git', a, { cwd: dir, encoding: 'utf8' });
   g('checkout', '-q', '-b', 'feat/x');
   fs.writeFileSync(path.join(dir, 'wip.txt'), 'work in progress\n');
   const before = g('status', '--short');
-  assert.equal(await cli(dir, ['init', '--test-cmd', 'npm test', '--no-architecture-doc', '--state', 'personal', '--port', '7400']), 0, stderr);
+  assert.equal(await cli(dir, ['init', '--test-cmd', 'npm test', '--no-architecture-doc', '--port', '7400']), 0, stderr);
   assert.equal(g('status', '--short'), before); // config.json, .gitignore and config.local.json are all ignored
   assert.equal(fs.readFileSync(path.join(dir, '.factory/.gitignore'), 'utf8'), '*\n');
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '.factory/config.local.json'), 'utf8')).port, 7400);
@@ -164,7 +160,7 @@ async function daemonFor(root: string) {
   return { server, port: String((server.address() as AddressInfo).port) };
 }
 
-const init = (dir: string, ...extra: string[]) => cli(dir, ['init', '--test-cmd', 'npm test', '--no-architecture-doc', '--state', 'shared', ...extra]);
+const init = (dir: string, ...extra: string[]) => cli(dir, ['init', '--test-cmd', 'npm test', '--no-architecture-doc', ...extra]);
 
 test('--port goes to config.local.json and a client command reads it; a second init needs --force', async (t) => {
   const dir = repo();
@@ -202,7 +198,7 @@ test('without --port, an argument error is still exit 64 when no daemon listens'
   assert.equal(await cli(dir, ['status']), 2);
 });
 
-test('init refuses symlinked targets, a local commitState that contradicts --state, and a port git would not ignore', async () => {
+test('init refuses symlinked targets and a port git would not ignore', async () => {
   const outside = tmp('factory-outside-');
   fs.writeFileSync(path.join(outside, 'ignore'), 'mine\n');
   const linked = repo();
@@ -220,12 +216,6 @@ test('init refuses symlinked targets, a local commitState that contradicts --sta
   assert.match(stderr, /config\.json is a symlink/);
   assert.equal(fs.existsSync(path.join(outside, 'absent.json')), false);
 
-  const state = repo();
-  fs.mkdirSync(path.join(state, '.factory'));
-  fs.writeFileSync(path.join(state, '.factory/config.local.json'), JSON.stringify({ git: { commitState: false } }));
-  assert.equal(await init(state), 1, 'shared asked, personal in effect');
-  assert.match(stderr, /sets git\.commitState to false, which overrides --state shared/);
-
   const negated = repo();
   fs.mkdirSync(path.join(negated, '.factory'));
   fs.writeFileSync(path.join(negated, '.factory/.gitignore'), '*.local.*\n!config.local.json\n');
@@ -237,11 +227,11 @@ test('init refuses symlinked targets, a local commitState that contradicts --sta
 
 test('--base-branch: the check looks at that branch of origin, and init writes it to the config unless it is main', async () => {
   const dir = repo();
-  const opts = { testCmd: 'npm test', architectureDoc: null, force: false, state: 'personal' as const };
+  const opts = { testCmd: 'npm test', architectureDoc: null, force: false };
   const cfg = (baseBranch?: string) => JSON.parse(planInit(dir, { ...opts, baseBranch }).find((c) => c.path.endsWith('config.json'))!.content);
-  assert.deepEqual(cfg('feat/mvp-3').git, { commitState: false, baseBranch: 'feat/mvp-3' });
-  assert.deepEqual(cfg('main').git, { commitState: false });
-  assert.deepEqual(cfg().git, { commitState: false });
+  assert.deepEqual(cfg('feat/mvp-3').git, { baseBranch: 'feat/mvp-3' });
+  assert.deepEqual(cfg('main').git, undefined);
+  assert.deepEqual(cfg().git, undefined);
   const r = await checkInit(dir, process.env, undefined, 'feat/mvp-3');
   const c = r.checks.find((x) => x.name === 'origin/feat/mvp-3')!;
   assert.equal(c.ok, false);

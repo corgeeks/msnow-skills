@@ -208,7 +208,7 @@ export function formatReport(r: InitReport): string {
 
 export const IGNORES = ['main/', 'live/', 'worktrees/', 'sessions/', 'artifacts/', '*.local.*'];
 
-export interface InitOptions { testCmd: string; architectureDoc: string | null; state: 'personal' | 'shared'; port?: number; force: boolean; baseBranch?: string }
+export interface InitOptions { testCmd: string; architectureDoc: string | null; port?: number; force: boolean; baseBranch?: string }
 export interface FileChange { path: string; content: string; created: boolean }
 export class InitRefused extends Error {}
 
@@ -230,24 +230,20 @@ export function planInit(root: string, o: InitOptions): FileChange[] {
 
   const config = readOrNull(p.configFile);
   if (config !== null && !o.force) throw new InitRefused(`${p.configFile} already exists; pass --force to overwrite it`);
-  put(p.configFile, json({ defaultTestCmd: o.testCmd, architectureDoc: o.architectureDoc, git: { commitState: o.state === 'shared', ...(o.baseBranch !== undefined && o.baseBranch !== DEFAULT_CONFIG.git.baseBranch && { baseBranch: o.baseBranch }) } }), config);
+  put(p.configFile, json({ defaultTestCmd: o.testCmd, architectureDoc: o.architectureDoc, ...(o.baseBranch !== undefined && o.baseBranch !== DEFAULT_CONFIG.git.baseBranch && { git: { baseBranch: o.baseBranch } }) }), config);
 
-  // Personal mode commits nothing: a new .gitignore is `*`, which ignores everything under .factory/, itself included, so setup
-  // leaves the working tree clean on any branch. Shared mode commits config.json, .gitignore and factory.db, so it lists what to ignore.
-  // An existing .gitignore keeps its other lines (it may be committed); one that already ignores everything is left alone.
+  // The database is personal and nothing under .factory/ is committed (D-175): a new .gitignore is `*`, which ignores everything there,
+  // itself included, so setup leaves the working tree clean on any branch. An existing .gitignore keeps its lines (it may be committed)
+  // and gets the missing ones; one that already holds `*` is left alone.
   const ignore = readOrNull(ignorePath);
-  const all = o.state === 'personal' && (ignore === null || ignore.split('\n').some((l) => l.trim() === '*'));
-  const want = all ? ['*'] : [...IGNORES, ...(o.state === 'personal' ? ['factory.db'] : [])];
-  const kept = (ignore ?? '').split('\n').filter((l, i, a) => !(o.state === 'shared' && ['factory.db', '*'].includes(l.trim())) && !(i === a.length - 1 && l === ''));
+  const all = ignore === null || ignore.split('\n').some((l) => l.trim() === '*');
+  const want = all ? ['*'] : [...IGNORES, 'factory.db'];
+  const kept = (ignore ?? '').split('\n').filter((l, i, a) => !(i === a.length - 1 && l === ''));
   put(ignorePath, [...kept, ...want.filter((l) => !kept.some((k) => k.trim() === l))].join('\n') + '\n', ignore);
 
   const local = readOrNull(p.localConfig);
   let cur: Record<string, any> | null;
   try { cur = local === null ? null : JSON.parse(local); } catch (e) { throw new InitRefused(`${p.localConfig}: ${(e as Error).message}`); }
-  const localState = cur?.git?.commitState;
-  if (typeof localState === 'boolean' && localState !== (o.state === 'shared')) {
-    throw new InitRefused(`${p.localConfig} sets git.commitState to ${localState}, which overrides --state ${o.state}. Remove git.commitState from it, or choose --state ${localState ? 'shared' : 'personal'}.`);
-  }
   if (o.port !== undefined && (o.port !== DEFAULT_CONFIG.port || cur?.port !== undefined)) put(p.localConfig, json({ ...cur, port: o.port }), local);
   return changes;
 }
