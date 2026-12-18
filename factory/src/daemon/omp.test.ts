@@ -22,7 +22,7 @@ beforeEach(() => {
 
 function opts(extra: Partial<SessionOptions> = {}): SessionOptions {
   const dir = mkdtempSync(join(tmpdir(), 'omp-test-'));
-  const safety = { role: 'build' as const, ctx: { worktree: dir, artifactsDir: join(dir, 'staging'), repoRoot: dir, port: 7317 } };
+  const safety = { role: 'build' as const, ctx: { worktree: dir, artifactsDir: join(dir, 'staging'), repoRoot: dir, userDirs: [], port: 7317 } };
   return { cwd: dir, model: 'm/x', sessionDir: dir, maxCostUsd: 1.5, timeoutMs: 10_000, command: ['node', fake], safety, ...extra };
 }
 

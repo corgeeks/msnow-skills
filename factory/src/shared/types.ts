@@ -103,7 +103,8 @@ export interface SessionProfile {
   extensions?: string[];  // paths, repo-relative or absolute
   append?: string[];      // paths of persona/guidance markdown, repo-relative or absolute
 }
-export interface Config {
+/** Per user (D-175): the user config file. */
+export interface MachineConfig {
   port: number;
   roles: {
     planner: string;
@@ -112,6 +113,9 @@ export interface Config {
   };
   caps: { sessionMinutes: number; sessionCostUsd: number; itemCostUsd: Record<Tier, number> };
   loop: { maxBuildAttempts: number; maxParallel: number };
+}
+/** Per repository (D-175): `.factory/config.json`, overlaid by `config.local.json`. */
+export interface RepoConfig {
   /** `baseBranch`: the branch of `origin` that runs are cut from, PRs are opened against and merged into. */
   git: { baseBranch: string };
   defaultTestCmd: string;
@@ -120,3 +124,5 @@ export interface Config {
   /** Session profiles (D-129); the committed and local arrays are concatenated, committed first. */
   sessions: SessionProfile[];
 }
+/** What the daemon and its consumers use: the user config and the repository's config together. */
+export type Config = MachineConfig & RepoConfig;
