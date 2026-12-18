@@ -35,6 +35,8 @@ export interface WorkItem {
   project_key: string | null; project_seq: number | null;
   /** The branch of `origin` this item and its descendants are built from and merged into; null = the nearest ancestor's, else `config.git.baseBranch`. */
   base_branch: string | null;
+  /** The registered repository this item lands in (D-175); `repository` is its name. Both null when none is set. */
+  repository_id: number | null; repository: string | null;
 }
 export interface Run {
   id: number; item_id: number; template: string; attempt: number; status: RunStatus;
@@ -42,6 +44,8 @@ export interface Run {
   cost_usd: number; started_at: string | null; ended_at: string | null;
   /** The base branch the run was cut from, fixed at dispatch; null = `config.git.baseBranch`. */
   base_branch: string | null;
+  /** The item's repository, copied when the run is created. */
+  repository_id: number | null; repository: string | null;
 }
 export interface NodeRun {
   id: number; run_id: number; node: string; iteration: number; status: NodeStatus;
@@ -87,6 +91,7 @@ export interface BatchItem {          // POST /api/items/batch input (import + C
   test_cmd?: string | null; priority?: number; template?: Template; status?: ItemStatus; source_ref?: string | null;
   project_key?: string | null;   // absent/null: inherit the parent's project
   base_branch?: string | null;   // absent/null: the nearest ancestor's, else the repository's
+  repository_id?: number | null; // absent/null: inherit the parent's (the API takes `repository`, a name, and resolves it)
 }
 export interface BatchResult { ids: Record<string, number>; created: string[]; skipped: string[] }
 export interface ItemSummary extends WorkItem { open_deps: number }   // GET /api/items

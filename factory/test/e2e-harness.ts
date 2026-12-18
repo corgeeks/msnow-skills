@@ -90,6 +90,7 @@ export async function setupFactory(t: TestContext, opts: { script?: Script; base
   const db = openDb(paths.liveDb);
   const bus = createBus();
   const store = createStore(db, bus);
+  const repository = store.createRepository({ name: 'fixture', path: root }); // items start only in a repository (D-175)
   const queue = createQueue();
   const ghState = join(T, 'gh.json');
   const forge = createForge({
@@ -133,7 +134,7 @@ export async function setupFactory(t: TestContext, opts: { script?: Script; base
   };
 
   const f = {
-    T, root, origin, port, base, paths, db, store, bus, forge, config, prompts, engine: newEngine(), newEngine,
+    T, root, origin, port, base, paths, db, store, repository, bus, forge, config, prompts, engine: newEngine(), newEngine,
     sessionsSettled: () => counts.settled,
     waitFor,
     async decide(gateId: number, decision: 'approve' | 'reject' | 'override', note?: string) {
@@ -156,7 +157,7 @@ export async function setupFactory(t: TestContext, opts: { script?: Script; base
     nodes(runId: number) { return store.listNodeRuns(runId); },
     git: (args: string[]) => gitOut(root, args),
     queueItem(title = 'add feature', over: { base_branch?: string; parent_id?: number } = {}) {
-      const item = store.createItem({ title, body: 'b', ...over } as never);
+      const item = store.createItem({ title, body: 'b', repository_id: repository.id, ...over } as never);
       store.transitionItem(item.id, 'draft', 'ready');
       store.transitionItem(item.id, 'ready', 'queued');
       return item;

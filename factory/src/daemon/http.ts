@@ -57,6 +57,21 @@ function itemFields(b: Body): void {
   opt(b, 'source_ref', isStr, 'a string', true);
   opt(b, 'project_key', isStr, 'a string', true);
   opt(b, 'base_branch', isBranchName, 'a branch name', true);
+  opt(b, 'repository', isStr, 'a repository name', true);
+}
+/** A body's `repository` (a registered name) as the store's `repository_id`; an unknown name is a 404. Null or absent is left to inheritance. */
+function withRepositoryId(store: Store, b: Body): Body {
+  const { repository, ...rest } = b;
+  return repository === undefined ? rest : { ...rest, repository_id: repository === null ? null : store.getRepositoryByName(repository as string).id };
+}
+/** Starting (D-175): a queued leaf lands in a repository, so it needs one; a container may have none. Throws a 400 naming the item, so a caller's transaction rolls back. */
+function requireRepository(store: Store, ids: number[]): void {
+  for (const id of ids) {
+    const it = store.getItem(id);
+    if (it.status === 'queued' && it.repository_id === null && !store.getChildren(id).length) {
+      bad(`item #${id} ${it.title} has no repository; set one with factory repo ${id} --name NAME`);
+    }
+  }
 }
 function intParam(q: URLSearchParams, k: string): number | undefined {
   const v = q.get(k);
@@ -255,7 +270,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
       method: 'GET', pattern: /^\/api\/items$/, handler: ({ q }) => {
         const status = q.get('status') || undefined;
         if (status !== undefined && !isIn(ITEM_STATUSES)(status)) bad(`unknown status ${status}`);
-        return store.listItems({ status: status as never, parent_id: intParam(q, 'parent'), type: q.get('type') || undefined });
+        return store.listItems({ status: status as never, parent_id: intParam(q, 'parent'), type: q.get('type') || undefined, repository: q.get('repository') || undefined });
       },
     },
     { method: 'GET', pattern: /^\/api\/items\/(\d+)$/, handler: ({ m }) => {
@@ -271,7 +286,11 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         itemFields(b);
         opt(b, 'parent_id', isInt, 'an integer', true);
         opt(b, 'depends_on', isArr(isInt), 'an array of integers');
-        return store.createItem(b as never);
+        return store.atomic(() => {
+          const item = store.createItem(withRepositoryId(store, b) as never);
+          requireRepository(store, [item.id]);
+          return item;
+        });
       },
     },
     {
@@ -286,7 +305,11 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
           opt(o, 'parent_ref', isStr, 'a string');
           opt(o, 'depends_on_refs', isArr(isStr), 'an array of strings');
         }
-        return store.createItemsBatch(b.items as never);
+        return store.atomic(() => {
+          const r = store.createItemsBatch((b.items as Body[]).map((it) => withRepositoryId(store, it)) as never);
+          requireRepository(store, r.created.map((ref) => r.ids[ref]));
+          return r;
+        });
       },
     },
     {
@@ -301,15 +324,21 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         opt(rest, 'template', isIn(TEMPLATES), TEMPLATES.join('|'));
         opt(rest, 'project_key', isStr, 'a string', true);
         opt(rest, 'base_branch', isBranchName, 'a branch name', true);
-        const unknown = Object.keys(rest).filter((k) => !['title', 'body', 'tier', 'test_cmd', 'priority', 'template', 'project_key', 'base_branch'].includes(k));
+        opt(rest, 'repository', isStr, 'a repository name', true);
+        const unknown = Object.keys(rest).filter((k) => !['title', 'body', 'tier', 'test_cmd', 'priority', 'template', 'project_key', 'base_branch', 'repository'].includes(k));
         if (unknown.length) bad(`unknown fields: ${unknown.join(', ')}`);
         if (status !== undefined) {
           if (!isIn(ITEM_STATUSES)(status)) bad(`unknown status ${String(status)}`);
           if (!isIn(ITEM_STATUSES)(from)) bad('status change requires a valid from');
         }
-        let item = Object.keys(rest).length ? store.updateItem(itemId, rest) : store.getItem(itemId);
-        if (status !== undefined) item = store.transitionItem(itemId, from as never, status as never);
-        return item;
+        const patch = withRepositoryId(store, rest);
+        // One transaction: a refused status change (or a leaf that cannot start) leaves the other fields as they were.
+        return store.atomic(() => {
+          let item = Object.keys(patch).length ? store.updateItem(itemId, patch) : store.getItem(itemId);
+          if (status !== undefined) item = store.transitionItem(itemId, from as never, status as never);
+          requireRepository(store, [itemId]);
+          return item;
+        });
       },
     },
     {

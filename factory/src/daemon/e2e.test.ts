@@ -317,7 +317,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
       }
     };
     const f = await setupFactory(t, { script });
-    const parent = f.store.createItem({ title: 'compose', body: 'b', template: 'plan' });
+    const parent = f.store.createItem({ title: 'compose', body: 'b', template: 'plan', repository_id: f.repository.id });
     f.store.transitionItem(parent.id, 'draft', 'ready');
     f.store.transitionItem(parent.id, 'ready', 'queued');
     await f.decide((await openGate(f)).id, 'approve');

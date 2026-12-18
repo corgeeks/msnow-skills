@@ -344,12 +344,13 @@ factory start --all       # queue every ready leaf
 - `status [--json]` — counts, active items, open gates, waiting items.
 - `show <id> [--json]` — item detail with runs and gates.
 - `brief <id>` — markdown brief of an item (children, runs, gates, latest plan proposal, last retro).
-- `add --title T [--type TYPE] [--parent id] [--project KEY] [--body BODY] [--spec path] [--tier heavy|standard|light] [--template change|plan|learn] [--test-cmd c] [--depends-on 1,2] [--ready]` — create an item; prints its id.
+- `add --title T [--type TYPE] [--parent id] [--project KEY] [--body BODY] [--spec path] [--tier heavy|standard|light] [--template change|plan|learn] [--test-cmd c] [--depends-on 1,2] [--ready] [--repo NAME]` — create an item; prints its id. `--repo` names the registered repository it lands in; the default is the registered repository of the current directory (none outside one), and a child added with `--parent` takes its parent's.
+- `repo <id> (--name N | --none)` — set or clear an item's repository, only while it is draft or ready. `start` refuses a leaf that has none.
 - `project add KEY --name N [--description D]`, `projects` — create and list projects (KEY: A–Z, then up to 9 of A–Z or 0–9).
 - `move <id> (--project KEY | --none)` — put an item in a project, move it to another, or take it out of any. The item gets the next `KEY-n` in the target project (or none); its old label is retired and never reused, so moving back gives a new number. An unknown project exits 1 with `not_found`. **Only that item moves:** its children keep the project they have. Children take a parent's project only when created, so move each child you want to follow.
 - `edit <id> [--title T] [--body B | --body-file PATH]` — change the title or body of a draft or ready item. The item page in the UI has an **Edit** button for the same. Once an item is queued its text is fixed, because a run reads it at every step.
 - `base <id> (--branch B | --none)` — set or clear an item's base branch (see Base branch above); `add --base-branch B` sets it on a new item. Its descendants follow; runs already started keep their base.
-- `import <prd-dir> [--dry-run]` — import a PRD directory as a work-item tree (needs `yq`, `jq`).
+- `import <prd-dir> [--repo NAME] [--dry-run]` — import a PRD directory as a work-item tree (needs `yq`, `jq`); `--repo` and its default are as for `add`, for the whole batch.
 - `start <id...> | --all` — queue ready leaves (`ready` → `queued`).
 - `forward <gate-id> [--note N]` — accept and move on: Merge (`forward <merge-gate> --note ok`), Keep spending (`forward <cost-gate>`), Create children (`forward <plan-gate>`), Apply proposals (`forward <learn-gate> --note "route 2 skip"`); on a review failure gate opened before D-162, Open PR as-is when the latest test passed at the branch tip. Per gate kind: [Gate actions](docs/factory/architecture.md#5-the-change-loop).
 - `back <gate-id> [--note N]` — more work on the item: Request changes (`back <merge-gate> --note "rename x"`), Rework (`back <failure-gate>`), Re-plan (`back <plan-gate> --note "fewer children"`); a note is required on merge and plan gates.

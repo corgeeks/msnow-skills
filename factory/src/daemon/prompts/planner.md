@@ -36,6 +36,16 @@ Revise this proposal in light of the decision and notes instead of starting over
 
 {{previous_proposal}}
 {{/previous_proposal}}
+{{#repositories}}
+## Repositories
+
+Each child lands in one registered repository:
+
+{{repositories}}
+
+Give a child `"repo": "<name>"` to land it in another of these. A child without `repo` lands in this item's repository{{#repository}} (`{{repository}}`){{/repository}}. Set `repo` only on a child whose code lives elsewhere.
+
+{{/repositories}}
 ## Review material for the human
 
 Put material that helps the human review the plan in `{{artifacts_dir}}` (outside the worktree): screenshots, recordings as `.gif`/`.webm`/`.mp4`, mockups, single-file self-contained HTML prototypes, mermaid `.mmd` diagrams, markdown. Use plain file names (letters, digits, `.`, `_`, `-`), directly in that directory. Never commit it; it is attached to the next gate.
@@ -103,7 +113,7 @@ End your reply with exactly one fenced `json` block, and nothing after it:
 {
   "summary": "what the plan does and why it is split this way",
   "children": [
-    { "title": "...", "body": "**Do:** ...\n\n**Out of scope:** ...\n\n**Done when:** ...", "tier": "heavy" | "standard" | "light", "template": "change" | "plan" | "research" | "decision" | "design" | "external", "depends_on": [] }
+    { "title": "...", "body": "**Do:** ...\n\n**Out of scope:** ...\n\n**Done when:** ...", "tier": "heavy" | "standard" | "light", "template": "change" | "plan" | "research" | "decision" | "design" | "external", "depends_on": [], "repo": "<optional registered repository name>" }
   ]
 }
 ```

@@ -52,6 +52,22 @@ test('parsePlan: rejects cycles, bad indexes, unknown template or tier, empty fi
   assert.throws(() => parsePlan('no plan here'), /no parseable JSON/);
 });
 
+test('parsePlan: a child\'s repo must be a registered name', () => {
+  assert.equal(parsePlan(plan([child({ repo: 'lib' }), child()]), ['app', 'lib']).children[0].repo, 'lib');
+  assert.equal('repo' in parsePlan(plan([child()]), ['app']).children[0], false);
+  assert.throws(() => parsePlan(plan([child({ repo: 'nope' })]), ['app', 'lib']), /child 0: unknown repository "nope"/);
+  assert.throws(() => parsePlan(plan([child({ repo: 'app' })])), /unknown repository/); // none registered
+  assert.throws(() => parsePlan(plan([child({ repo: 7 })]), ['app']), /unknown repository 7/);
+});
+
+test('planMarkdown: each child shows its repository, its own or the parent\'s; none when neither has one', () => {
+  const p = { summary: 's', children: [child({ title: 'a', repo: 'lib' }), child({ title: 'b' })] as never };
+  const md = planMarkdown(p, 'app');
+  assert.match(md, /1\. \*\*a\*\* \(tier: standard, template: change, repository: lib, depends on: none\)/);
+  assert.match(md, /2\. \*\*b\*\* \(tier: standard, template: change, repository: app, depends on: none\)/);
+  assert.doesNotMatch(planMarkdown(p, null).split('\n\n')[2], /repository/);
+});
+
 test('planMarkdown: child bodies indent by their list-marker width', () => {
   const children = Array.from({ length: 10 }, (_, i) => ({ title: `c${i + 1}`, body: 'line one\n\nline two', tier: 'standard' as const, template: 'change' as const, depends_on: [] }));
   const md = planMarkdown({ summary: 's', children }).split('\n');
@@ -193,6 +209,35 @@ test('approve creates the children with mapped deps; item ready, run completed, 
   assert.throws(() => git(f.repos.root, ['rev-parse', '--verify', `refs/heads/${a.wt.branch}`]));
   assert.equal(existsSync(join(f.repos.dir, 'artifacts', 'runs', String(a.runId))), false);
   assert.equal(kids[0].body, '**Do:** a\n\n**Out of scope:** b\n\n**Done when:** c'); // no note: bodies as proposed
+});
+
+test('plan with repo per child: the prompt lists the registry, the gate shows and names the repositories, children are created there; the rest take the parent\'s', async (t) => {
+  const withRepo = plan([child({ title: 'first', repo: 'lib' }), child({ title: 'second' }), child({ title: 'third', repo: 'app' })]);
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${withRepo}`]);
+  const app = f.store.createRepository({ name: 'app', path: '/w/app' });
+  f.store.createRepository({ name: 'lib', path: '/w/lib' });
+  f.db.prepare('UPDATE work_items SET repository_id = ? WHERE id = ?').run(app.id, f.item.id);
+  const a = f.start(1);
+  await a.run();
+  assert.match(f.prompts[0], /## Repositories\n\nEach child lands in one registered repository:\n\n- app: \/w\/app\n- lib: \/w\/lib\n\n[^\n]*A child without `repo` lands in this item's repository \(`app`\)\./);
+  const [g] = f.store.listGates({ run_id: a.runId, open: true });
+  assert.match(g.recommendation!, /\*\*first\*\* \(tier: standard, template: change, repository: lib,/);
+  assert.match(g.recommendation!, /\*\*second\*\* \(tier: standard, template: change, repository: app,/);
+  assert.match(g.recommendation!, /\*\*Where this lands:\*\* each child merges into `main` in `lib`, `app` on its own/);
+
+  f.decide(a.runId, 'approve');
+  await a.run();
+  assert.deepEqual(f.store.getChildren(f.item.id).map((k) => [k.title, k.repository]), [['first', 'lib'], ['second', 'app'], ['third', 'app']]);
+});
+
+test('an unknown repo in the planner\'s answer fails the plan run before any gate opens', async (t) => {
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${plan([child({ repo: 'nope' })])}`]);
+  f.store.createRepository({ name: 'app', path: '/w/app' });
+  const a = f.start(1);
+  await a.run();
+  assert.equal(f.store.listGates({ run_id: a.runId }).length, 0);
+  assert.equal(f.store.getChildren(f.item.id).length, 0);
+  assert.match(f.store.listNodeRuns(a.runId).find((n) => n.node === 'plan')!.output ?? '', /unknown repository \\"nope\\"/);
 });
 
 test('approve with a note puts the note, quoted, before each child\'s body', async (t) => {
