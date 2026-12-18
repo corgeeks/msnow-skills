@@ -149,6 +149,10 @@ UPDATE gates SET decision = 'changes' WHERE kind = 'plan' AND decision = 'reject
   // D-174b: an item's own base branch (null = its nearest ancestor's, else config git.baseBranch), and the one a run was cut from.
   `ALTER TABLE work_items ADD COLUMN base_branch TEXT;
 ALTER TABLE runs ADD COLUMN base_branch TEXT;`,
+  // D-175: the repository registry; items and runs name a repository (both nullable, so a pre-D-175 database keeps its rows).
+  `CREATE TABLE repositories (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
+ALTER TABLE work_items ADD COLUMN repository_id INTEGER REFERENCES repositories(id);
+ALTER TABLE runs ADD COLUMN repository_id INTEGER REFERENCES repositories(id);`,
 ];
 
 export function schemaVersion(db: DatabaseSync): number {

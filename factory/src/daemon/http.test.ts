@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
 import { openDb } from './db.ts';
@@ -17,7 +17,8 @@ async function setup(t: { after: (fn: () => unknown) => void }, withIndex = true
   mkdirSync(uiDir);
   if (withIndex) writeFileSync(join(uiDir, 'index.html'), '<p>INDEX</p>');
   const bus = createBus();
-  const store = createStore(openDb(join(dir, 'f.db')), bus);
+  const db = openDb(join(dir, 'f.db'));
+  const store = createStore(db, bus);
   const server = createApiServer({ store, bus, uiDir, root: dir, maxParallel: 3, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts'), mainDir: join(dir, 'main') });
   assert.equal(server.listening, false);
   server.listen(0, '127.0.0.1');
@@ -28,7 +29,7 @@ async function setup(t: { after: (fn: () => unknown) => void }, withIndex = true
     const res = await fetch(base + path, { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: res.status, json: await res.json() as any };
   };
-  return { store, bus, base, call, dir };
+  return { store, db, bus, base, call, dir };
 }
 
 /** Reads SSE frames until `n` id'd frames arrived. */
@@ -679,4 +680,52 @@ test('GET /api/items/:id: outputs are not read through a symlinked artifacts roo
   mkdirSync(join(root, `${b.id}-fifo`), { recursive: true });
   execFileSync('mkfifo', [join(root, `${b.id}-fifo`, 'README.md')]);
   assert.equal((await call('GET', `/api/items/${b.id}`)).json.outputs.readme, null);
+});
+
+const gitRepo = () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'factory-reg-')));
+  const git = (...a: string[]) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { cwd: dir, stdio: 'ignore' });
+  git('init', '-q', '-b', 'main');
+  git('commit', '-q', '--allow-empty', '-m', 'init');
+  return { dir, git };
+};
+
+test('repositories: register the main worktree by realpath, default name, list, remove; bad path or name 400, duplicate 409, unknown 404', async (t) => {
+  const { call } = await setup(t);
+  const { dir, git } = gitRepo();
+  const plain = mkdtempSync(join(tmpdir(), 'factory-reg-plain-'));
+  mkdirSync(join(dir, 'sub'));
+  git('worktree', 'add', '-q', join(dir, '..', `${basename(dir)}-wt`));
+  for (const path of ['rel/path', 42, join(dir, 'missing'), plain, join(dir, 'sub'), join(dir, '..', `${basename(dir)}-wt`)]) {
+    const r = await call('POST', '/api/repositories', { path });
+    assert.deepEqual([r.status, r.json.error.code], [400, 'bad_request'], String(path));
+  }
+  for (const name of ['', '-x', '.x', 'a/b', 'a b', 'x'.repeat(65), 7]) {
+    const r = await call('POST', '/api/repositories', { path: dir, name });
+    assert.deepEqual([r.status, r.json.error.code], [400, 'bad_request'], String(name));
+  }
+  assert.deepEqual((await call('GET', '/api/repositories')).json, []);
+  const link = `${dir}-link`;
+  symlinkSync(dir, link);
+  const ok = await call('POST', '/api/repositories', { path: link });
+  assert.deepEqual([ok.status, ok.json.name, ok.json.path], [200, basename(dir), dir]);
+  assert.equal((await call('POST', '/api/repositories', { path: dir, name: 'other' })).status, 409);
+  const other = gitRepo().dir;
+  assert.equal((await call('POST', '/api/repositories', { path: other, name: basename(dir) })).status, 409);
+  const named = await call('POST', '/api/repositories', { path: other, name: 'second.repo' });
+  assert.deepEqual([named.status, named.json.name], [200, 'second.repo']);
+  assert.deepEqual((await call('GET', '/api/repositories')).json.map((r: any) => r.path).sort(), [dir, other].sort());
+  assert.deepEqual([(await call('DELETE', '/api/repositories/nope')).status, (await call('DELETE', '/api/repositories/second.repo')).status], [404, 200]);
+  assert.equal((await call('GET', '/api/repositories')).json.length, 1);
+});
+
+test('DELETE /api/repositories/:name is 409 while an item of the repository is open', async (t) => {
+  const { call, db, store } = await setup(t);
+  const repo = store.createRepository({ name: 'a', path: '/r/a' });
+  const item = store.createItem({ title: 't' });
+  db.prepare('UPDATE work_items SET repository_id = ? WHERE id = ?').run(repo.id, item.id);
+  const r = await call('DELETE', '/api/repositories/a');
+  assert.deepEqual([r.status, r.json.error.code], [409, 'conflict']);
+  store.transitionItem(item.id, 'draft', 'cancelled');
+  assert.equal((await call('DELETE', '/api/repositories/a')).status, 200);
 });
