@@ -137,6 +137,11 @@ test('a new .gitignore is `*`; an existing one keeps its lines and gets the miss
   // one that already ignores everything is left as it is
   fs.writeFileSync(path.join(dir, '.factory/.gitignore'), '*\n');
   assert.equal(planInit(dir, opts).some((c) => c.path.endsWith('.gitignore')), false);
+  fs.writeFileSync(path.join(dir, '.factory/.gitignore'), '*'); // no trailing newline: still left alone
+  assert.equal(planInit(dir, opts).some((c) => c.path.endsWith('.gitignore')), false);
+  // ` *` is a different pattern to git (the space is part of it): it is not a catch-all
+  fs.writeFileSync(path.join(dir, '.factory/.gitignore'), ' *\n');
+  assert.equal(file('.gitignore'), ' *\nmain/\nlive/\nworktrees/\nsessions/\nartifacts/\n*.local.*\nfactory.db\n');
 });
 
 test('init on a feature branch with uncommitted work leaves git status as it was', async () => {

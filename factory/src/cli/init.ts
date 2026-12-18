@@ -236,10 +236,11 @@ export function planInit(root: string, o: InitOptions): FileChange[] {
   // itself included, so setup leaves the working tree clean on any branch. An existing .gitignore keeps its lines (it may be committed)
   // and gets the missing ones; one that already holds `*` is left alone.
   const ignore = readOrNull(ignorePath);
-  const all = ignore === null || ignore.split('\n').some((l) => l.trim() === '*');
+  const all = ignore === null || ignore.split('\n').some((l) => l.trimEnd() === '*');
   const want = all ? ['*'] : [...IGNORES, 'factory.db'];
   const kept = (ignore ?? '').split('\n').filter((l, i, a) => !(i === a.length - 1 && l === ''));
-  put(ignorePath, [...kept, ...want.filter((l) => !kept.some((k) => k.trim() === l))].join('\n') + '\n', ignore);
+  const missing = want.filter((l) => !kept.some((k) => k.trimEnd() === l));
+  if (missing.length) put(ignorePath, [...kept, ...missing].join('\n') + '\n', ignore);
 
   const local = readOrNull(p.localConfig);
   let cur: Record<string, any> | null;

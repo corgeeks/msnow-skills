@@ -45,6 +45,7 @@ test('git keeps only baseBranch; a shared-mode key is rejected and the error say
     assert.throws(() => parseConfig({ git: { [k]: true } }), new RegExp(`unknown key git\\.${k} \\(shared mode was removed, D-175`));
   }
   assert.throws(() => parseConfig({ git: { nope: 1 } }), (e: Error) => /unknown key git\.nope$/.test(e.message));
+  assert.throws(() => parseConfig({ git: { commitMessage: 'x' } }), (e: Error) => /unknown key git\.commitMessage$/.test(e.message)); // only the three removed names get the hint
 });
 
 test('committed .factory/config.json parses (user settings may differ from defaults)', () => {

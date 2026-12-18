@@ -256,7 +256,75 @@ Children inherit it when they run, so setting it on the parent later covers the 
 
 *For the whole repository:* to run the factory inside a long-lived feature branch, set `"git": { "baseBranch": "feat/big-thing" }` (`factory init --base-branch feat/big-thing` writes it; it can also go in `config.local.json` for one clone). Items are then cut from `origin/feat/big-thing`, tested and reviewed against it, and merged into it; the health check follows it too. Nothing reaches `main` until you merge the feature branch yourself. The branch must exist on `origin`. Change the key only while no run is in progress, and restart the daemon.
 
-**The database is personal.** Nothing under `.factory/` is committed or pushed, neither the database nor the config; `.factory/live/factory.db` is the only copy, so back it up yourself. Shared mode, where the daemon committed the database to `main`, was removed (D-175): its `git` keys are rejected as unknown.
+**The database is personal.** The daemon commits and pushes nothing under `.factory/`; `.factory/live/factory.db` is the only copy, so back it up yourself. Files git already tracks stay tracked until you untrack them (this repository tracks `.factory/config.json` and an old `.factory/factory.db` snapshot). Shared mode, where the daemon committed the database to `main`, was removed (D-175): its three `git` keys (`commit…`/`state…`, named in the error) are rejected as unknown, so delete them from `config.json` and `config.local.json`.
+
+**GitHub access.** The daemon reaches GitHub over HTTPS with the `gh` token, never SSH: `git@github.com:owner/repo` remotes are rewritten to HTTPS for its own git calls only, and your remote URL is untouched (D-45). Use an HTTPS `origin` or that `git@github.com:` shorthand; an `ssh://git@github.com/...` origin is not rewritten and would use SSH. Run `gh auth login`, not an SSH agent setup.
+
+**Branch protection.** The daemon merges with `gh pr merge --squash`, and the merge gate is your decision (D-21). Turn off branch protection for `main`: no required reviews, no required status checks, no push restrictions, or merges fail.
+
+### 4. Run it
+
+The agent starts the daemon as a background service. By hand, from the target repository root:
+
+```bash
+factory daemon        # foreground; Ctrl-C stops it
+```
+
+Open <http://127.0.0.1:7317> (or your `port`) for the UI, where you decide gates. Gate decisions work only on the daemon-served UI, not the Vite dev server (D-54). In another shell, in the same repository:
+
+```bash
+factory status        # counts, active items, open gates, waiting items
+```
+
+`--port n` goes after the command (`factory status --port 7318`) and overrides `port` in config. Without it, client commands (`status`, `add`, `start`, `forward`, ...) read `port` from `config.local.json` laid over `config.json`, and refuse (exit 1) when the daemon on that port serves another repository; that is what lets two repositories on one machine each run a daemon. To keep the daemon running, use a systemd `--user` unit (`~/.config/systemd/user/factory.service`):
+
+```ini
+[Unit]
+Description=Software factory daemon
+
+[Service]
+Type=simple
+WorkingDirectory=/path/to/target-repo
+ExecStart=%h/.local/bin/factory daemon
+KillMode=control-group
+TimeoutStopSec=15s
+
+[Install]
+WantedBy=default.target
+```
+
+`ExecStart` is the shim path the installer printed; from a checkout, use `/usr/bin/env node /path/to/msnow-skills/factory/src/daemon/main.ts`. Either way `node` must be on the unit's `PATH` (add `Environment=PATH=...` for a version manager's Node).
+
+**First small loop.** Add a small, well-specified task as `ready`, queue it, and follow it:
+
+```bash
+factory add --title "Add a --version flag" --body "Print the version from package.json. Add a test." --tier light --ready   # prints the item id
+factory start <id>        # ready -> queued; the daemon builds, tests, reviews, opens a PR
+factory watch <id>        # or: factory wait <id>, which exits 3 when a gate needs you
+factory show <id>         # runs, gates, PR link
+```
+
+The run stops at a **merge gate** with the PR link. Decide it:
+
+```bash
+factory forward <gate-id> --note "ok"             # Merge: squash-merges the PR
+factory back <gate-id> --note "rename x to y"     # Request changes: another round on the same PR (note required)
+factory stop <gate-id> --note "why"               # Cancel item: closes the PR; the note is posted on it
+```
+
+`factory status` (or `show <id>`) lists the actions each open gate offers and what each does; [Gate actions](docs/factory/architecture.md#5-the-change-loop) has the full table.
+
+If build or test exhausts its attempts, a **failure gate** opens: `back` (Rework) grants another full budget and `stop` cancels the item. Review never opens one: the other model family gives one opinion, the builder answers it once, and your merge gate shows both (D-162). At `caps.itemCostUsd` a **cost gate** opens: `forward` (Keep spending) grants one more tier cap of headroom, `stop` cancels the item. Items can wait on others (`add --depends-on 1,2`); `factory undep <id> <depends-on-id>` removes an edge that is blocking one.
+
+**First plan loop.** For a larger goal, let the planner split it:
+
+```bash
+factory add --title "Add CSV export" --body "Users export any table as CSV." --template plan --ready
+factory start <id>
+factory wait <id>         # exits 3 with the plan gate
+factory forward <gate-id> # creates the child items as `ready`
+factory start --all       # queue every ready leaf
+```
 
 `factory back <gate-id> --note "fewer, smaller children"` on a plan gate re-plans: the next dispatch revises the proposal, given your note and the previous one. `factory brief <id>` prints the item's state as markdown to resume planning in a harness session.
 
@@ -296,7 +364,7 @@ factory upgrade                    # newest published release; --version X.Y.Z i
 
 `factory upgrade` downloads the new release's own installer and runs it: it unpacks the new version next to the old one and moves `current` and the shim to it, keeping the previous version. A running daemon keeps its old files until you restart it. To repair a damaged install, run the skill's `install-factory.sh --version <the installed version>`: it unpacks that release again over the broken copy. In a msnow-skills checkout, update with `git pull`, `npm ci --prefix factory` and `npm run build:ui --prefix factory` instead (`factory upgrade` refuses there).
 
-Then stop the running daemon (Ctrl-C, or `systemctl --user restart factory`) and start it again in each target repository. Database migrations run when the daemon opens its DB and are forward-only: there is no downgrade, so after upgrading do not run an older version against the same DB, including with `factory upgrade --version`.
+Then stop the running daemon (Ctrl-C, or `systemctl --user restart factory`) and start it again in each target repository. A daemon that finds no `.factory/live/factory.db` now starts with an empty database; it no longer copies the committed `.factory/factory.db` snapshot. To keep a shared-mode database, copy that file to `.factory/live/factory.db` while the daemon is stopped, and remove the shared-mode `git` keys from the config first. Database migrations run when the daemon opens its DB and are forward-only: there is no downgrade, so after upgrading do not run an older version against the same DB, including with `factory upgrade --version`.
 **Run from a checkout instead (`factory link`).** When you are changing the factory itself, a release for every change is too slow. Link the `factory` on your PATH to a msnow-skills checkout, and every repository on the machine runs that checkout's code:
 
 ```bash
@@ -351,7 +419,7 @@ msnow-skills/
 ├── factory/                # software factory: daemon, CLI, shared types, tests
 │   ├── scripts/            # pack-release.sh, release-smoke.sh
 │   └── ui/                 # React UI (devDependency-only package)
-├── .factory/               # config.json, factory.db (committed); main/, live/, worktrees/ (gitignored)
+├── .factory/               # config, live/factory.db (the database), main/, worktrees/ (all personal, gitignored)
 └── docs/factory/
     └── architecture.md     # software factory design and decision log
 ```

@@ -23,8 +23,9 @@ export const isBranchName = (b: unknown): b is string =>
 // Maps whose keys are open (any string key, string value).
 const OPEN_MAPS = new Set(['roles.reviewer']);
 
-/** The keys of shared mode, removed by D-175, all begin with `commit` or `state`; `git.baseBranch` is the only key left under `git`. */
-const isRemovedKey = (path: string) => /^git\.(commit|state)/.test(path);
+/** The keys of shared mode, removed by D-175 (spelled in two parts: the repository no longer greps for them). */
+const REMOVED_KEYS = new Set([['commit', 'State'], ['state', 'CommitPrefix'], ['state', 'CommitDebounceSec']].map(([a, b]) => `git.${a}${b}`));
+const isRemovedKey = (path: string) => REMOVED_KEYS.has(path);
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);

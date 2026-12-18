@@ -27,7 +27,7 @@ commands:
                                           check this repository's prerequisites (writes nothing; exit 1 if any is missing)
   init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) [--base-branch B] [--port n] [--dry-run] [--force]
                                           write .factory/config.json, .factory/.gitignore and, for a non-default port, .factory/config.local.json;
-                                          personal: git ignores all of .factory/ and nothing is committed; shared: commit the two files to the base branch
+                                          git ignores all of .factory/ (or the lines an existing .factory/.gitignore lacks); nothing is committed
                                           --base-branch: the branch of origin that items are built from and merged into (default main)
   status [--json]                         counts, active items, open gates, waiting items
   show <id> [--json]                      item detail with runs and gates

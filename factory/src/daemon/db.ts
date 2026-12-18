@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, renameSync, rmSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export const MIGRATIONS: string[] = [
@@ -197,14 +197,4 @@ export function tx<T>(db: DatabaseSync, fn: () => T): T {
     if (db.isTransaction) db.exec('ROLLBACK');
     throw e;
   }
-}
-
-/** Compact, consistent single-file copy at `dest` (no -wal/-shm). */
-export function snapshot(db: DatabaseSync, dest: string): void {
-  const tmp = dest + '.tmp';
-  rmSync(tmp, { force: true });
-  db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`);
-  const t = new DatabaseSync(tmp);
-  try { t.exec('PRAGMA journal_mode=DELETE'); } finally { t.close(); }
-  renameSync(tmp, dest);
 }
