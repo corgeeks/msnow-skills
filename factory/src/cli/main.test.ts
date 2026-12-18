@@ -275,7 +275,7 @@ test('usage errors exit 64; --help exits 0', async () => {
 });
 
 test('stdout closed early exits 0 without an unhandled error', async () => {
-  const child = spawn(process.execPath, [path.join(import.meta.dirname, 'main.ts'), 'import', umbrella, '--dry-run'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [path.join(import.meta.dirname, 'main.ts'), 'import', umbrella, '--dry-run', '--port', port], { stdio: ['ignore', 'pipe', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', (d: Buffer) => (stderr += d));
   child.stdout.destroy();

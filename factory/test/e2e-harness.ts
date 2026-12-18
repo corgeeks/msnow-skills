@@ -15,7 +15,6 @@ import { GATE_ACTIONS, gateClass } from '../src/shared/gate-actions.ts';
 import type { Direction } from '../src/shared/types.ts';
 import { killAllSessions, runSession } from '../src/daemon/omp.ts';
 import { resolvePaths } from '../src/daemon/paths.ts';
-import { createStateCommitter } from '../src/daemon/state-commit.ts';
 import { createStore } from '../src/daemon/store.ts';
 import * as worktrees from '../src/daemon/worktrees.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
@@ -99,7 +98,6 @@ export async function setupFactory(t: TestContext, opts: { script?: Script; base
     baseBranch: opts.baseBranch,
   });
   await forge.ensureMainWorktree();
-  const committer = createStateCommitter({ db, bus, queue, mainWorktree: paths.mainWorktree, prefix: DEFAULT_CONFIG.git.stateCommitPrefix, debounceSec: 3600, baseBranch: opts.baseBranch });
   const config = {
     ...structuredClone(DEFAULT_CONFIG),
     loop: { ...DEFAULT_CONFIG.loop, maxParallel: 1 },
@@ -119,7 +117,7 @@ export async function setupFactory(t: TestContext, opts: { script?: Script; base
     return runSession(prompt, { ...o, command: ['env', ...vars, process.execPath, FAKE_OMP], graceMs: { ready: 2000, exit: 500, abort: 500 } })
       .finally(() => counts.settled++);
   };
-  const newEngine = () => createEngine({ store, bus, config, paths, runSession: recordingRunSession, worktrees, forge, committer, tickMs: 50 });
+  const newEngine = () => createEngine({ store, bus, config, paths, runSession: recordingRunSession, worktrees, forge, tickMs: 50 });
 
   const server = createApiServer({ store, bus, uiDir: paths.uiDir, root, maxParallel: config.loop.maxParallel, config, artifactsDir: paths.artifactsDir, mainDir: paths.mainWorktree });
   server.listen(0, '127.0.0.1');
@@ -135,7 +133,7 @@ export async function setupFactory(t: TestContext, opts: { script?: Script; base
   };
 
   const f = {
-    T, root, origin, port, base, paths, db, store, bus, forge, committer, config, prompts, engine: newEngine(), newEngine,
+    T, root, origin, port, base, paths, db, store, bus, forge, config, prompts, engine: newEngine(), newEngine,
     sessionsSettled: () => counts.settled,
     waitFor,
     async decide(gateId: number, decision: 'approve' | 'reject' | 'override', note?: string) {
@@ -168,7 +166,6 @@ export async function setupFactory(t: TestContext, opts: { script?: Script; base
     await f.engine.stop();
     killAllSessions();
     await waitFor(() => counts.settled === prompts.length);
-    committer.stop();
     server.close();
     server.closeAllConnections();
     db.close();

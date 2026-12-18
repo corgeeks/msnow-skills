@@ -20,7 +20,7 @@ export interface ChangeContext {
   store: Store; bus: Bus; config: Config; paths: { root: string; packageDir: string; sessionsDir: string; artifactsDir: string };
   runSession: typeof runSession;
   worktrees: Pick<typeof Worktrees, 'commitAll' | 'commitsAhead' | 'headSha' | 'isClean' | 'resetHard' | 'removeWorktree'>;
-  forge: Forge; committer: { flush(reason?: string): Promise<void> };
+  forge: Forge;
 }
 
 export const INTERRUPTED = 'interrupted by daemon restart';
@@ -730,13 +730,11 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         return; // finalize is derived next; it cleans up after everything that can fail the run has committed
       }
       case 'finalize': {
-        const i = item();
         atomic(() => {
           setItem('active', 'done');
           setRun('running', 'completed');
           writeRetro();
         });
-        await ctx.committer.flush(`${rows.some((n) => n.node === 'accept') ? 'accepted' : 'merged'} #${i.id}`);
         // Destructive cleanup last, each step only if not stopped: the run is already terminal.
         halt();
         if (rows.some((n) => n.node === 'pr')) await forge.deleteRemoteBranch(r.branch!); // a research run never pushed its branch (D-179)
