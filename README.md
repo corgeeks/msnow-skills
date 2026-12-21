@@ -11,7 +11,7 @@ Three skills ship from this repo:
 |-------|--------------|
 | **prd** | Create, plan (research + task breakdown), and implement PRDs. Supports **umbrella PRDs** (decompose a large effort into a slate of child PRDs whose progress rolls up to the parent) and is **resilient to interruptions** (an `in-progress` status + log checkpoints let a new session resume a task a previous one left unfinished). |
 | **breakdown** | Analyze an existing PRD and recommend — then, on confirmation, apply — splitting oversized tasks into subtasks or decomposing the PRD into an umbrella of child PRDs. |
-| **software-factory** | Drive the [software factory](#software-factory) on the human's behalf: reach or start the daemon, write work items, queue and follow them (`wait`, `watch`), and bring gates to the human, deciding none itself. Say "I want to use the factory in this repo" and it installs the program, sets the repository up and starts the daemon, asking you only for your choices. |
+| **software-factory** | Drive the [software factory](#software-factory) on the human's behalf: reach or start the daemon, write work items, queue and follow them (`wait`, `watch`), and bring gates to the human, deciding none itself. Say "I want to use the factory in this repo" and it installs the program, sets the repository up, registers it with the daemon (starting the daemon if none runs), asking you only for your choices. |
 
 The repo also ships a local software factory that drives work items through build, test, review, PR, and merge; see [Software factory](#software-factory).
 
@@ -40,7 +40,7 @@ Install `prd` with `breakdown` — `breakdown` builds on `prd`'s scripts and sch
 
 > I want to use the factory in this repo
 
-The skill installs the factory program if it is missing (telling you what and where first), checks the prerequisites, asks for your choices, shows what will change, and only on your yes sets the repository up and starts the daemon. It adds no work items and spends nothing. See [Software factory](#software-factory) for the steps, to do them by hand, and for updating (one place: [Upgrade](#5-upgrade)).
+The skill installs the factory program if it is missing (telling you what and where first), checks the prerequisites, asks for your choices, shows what will change, and only on your yes sets the repository up, registers it with the factory daemon and, when none is running, starts it. It adds no work items and spends nothing. See [Software factory](#software-factory) for the steps, to do them by hand, and for updating (one place: [Upgrade](#5-upgrade)).
 
 ## Requirements
 
@@ -152,7 +152,7 @@ roll up on their own, so this hook only covers manual edits.
 
 A local daemon that runs **build → test → review → PR → merge gate → merge → retro** over omp sessions, each task in its own git worktree. This section is a step-by-step guide to running it against an existing repository. Design and decision log: [docs/factory/architecture.md](docs/factory/architecture.md).
 
-The factory program is installed once per user, from a GitHub Release. It is not installed into the repository it works on: that repository only gains a `.factory/` directory. The main path is `npx skills add corgeeks/msnow-skills` and then telling your agent "I want to use the factory in this repo"; sections 1 to 4 say what it does, and what to run yourself if you have no agent. (Contributors can run it from a msnow-skills checkout: `factory/` is the daemon and CLI, `factory/ui` the React UI.)
+The factory program is installed once per user, from a GitHub Release. It is not installed into the repository it works on: that repository only gains a `.factory/` directory of config files. **One daemon per user** serves every repository you register: its database, git worktrees, session transcripts and gate artifacts live in your state directory (`${XDG_STATE_HOME:-~/.local/state}/corgeek.net/software-factory/`), not in any repository, and its machine settings (port, models, caps) in the user config (`${XDG_CONFIG_HOME:-~/.config}/corgeek.net/software-factory/config.json`). The main path is `npx skills add corgeeks/msnow-skills` and then telling your agent "I want to use the factory in this repo"; sections 1 to 4 say what it does, and what to run yourself if you have no agent. (Contributors can run it from a msnow-skills checkout: `factory/` is the daemon and CLI, `factory/ui` the React UI.)
 
 ### 1. Prerequisites
 
@@ -190,13 +190,13 @@ Without the link, use `node <checkout>/factory/src/cli/main.ts <command>` in pla
 
 1. finds the program, or installs or upgrades it as in section 2;
 2. runs `factory init --check --json`. For each missing prerequisite (Node, `omp`, `gh` login, GitHub `origin`, `origin/main`) it tells you what to do and stops; it installs or works around nothing;
-3. asks only your choices, each with what it found as the suggestion: the base branch if you are not on `main`, the test command, the design doc or none, the port if the default is taken by another daemon, and turning off protection on `main` if it found any;
+3. asks only your choices, each with what it found as the suggestion: the base branch if you are not on `main`, the test command, the design doc or none, and turning off protection on `main` if it found any;
 4. runs `factory init … --dry-run` and shows the files and the protection change. It goes on only on your explicit yes;
-5. runs `factory init` and, if you agreed, turns protection off with `gh`. Git ignores all of `.factory/` and nothing is committed;
-6. starts `factory daemon` as a background service and checks `factory status`;
+5. runs `factory init`, which writes the config and registers the repository with the daemon, and, if you agreed, turns protection off with `gh`. Git ignores all of `.factory/` and nothing is committed;
+6. starts `factory daemon` as a background service, only when `GET /api/health` on your port does not answer (otherwise the running one is used), registers the repository if `init` could not, and checks `factory status`;
 7. stops. It does not add or start work items, which spends money.
 
-**By hand**: `factory init --check` (in the target repository) lists every missing prerequisite below with the command that fixes it, plus a free port and candidate test commands. `factory init --test-cmd C (--architecture-doc PATH | --no-architecture-doc)` then writes the config and `.gitignore` described here (`--dry-run` shows them first); there is nothing to commit. Or write them by hand:
+**By hand**: `factory init --check` (in the target repository) lists every missing prerequisite below with the command that fixes it, plus the existing `.factory/` entries, protection on the base branch and candidate test commands and design docs. `factory init --test-cmd C (--architecture-doc PATH | --no-architecture-doc)` then writes the config and `.gitignore` described here (`--dry-run` shows them first) and registers the repository with the daemon (`factory repo add`); there is nothing to commit. With no daemon answering it says so and prints the `factory daemon` command and the `factory repo add` to run after it. Or write the files by hand and run `factory repo add` yourself:
 
 Create `.factory/config.json` in the repository root. Every key is optional and unknown keys are rejected; this example sets every key to its default except two target-specific ones: `defaultTestCmd`, which you must replace with your repository's own check (the default runs this repository's tests), and `architectureDoc` (the default is `docs/factory/architecture.md`, this repository's doc; the example's `docs/architecture.md` stands for your own):
 
@@ -216,7 +216,7 @@ Create `.factory/config.json` in the repository root. Every key is optional and 
 
 `.factory/config.local.json` overlays `config.json` with the same keys and rules, for settings that are yours alone. The daemon refuses to start if that file exists and git does not ignore it.
 
-Machine settings live in the user config, `${XDG_CONFIG_HOME:-~/.config}/corgeek.net/software-factory/config.json`; a repository config that holds one of them is refused. Every key is optional:
+Machine settings live in the user config, `${XDG_CONFIG_HOME:-~/.config}/corgeek.net/software-factory/config.json`, which every repository shares; a repository config that holds one of them is refused. Every key is optional:
 
 ```json
 {
@@ -231,24 +231,12 @@ Machine settings live in the user config, `${XDG_CONFIG_HOME:-~/.config}/corgeek
 }
 ```
 
-- `port` — HTTP/UI port.
+- `port` — HTTP/UI port of the one daemon, and where every client command looks for it.
 - `roles` — `planner` is parsed but does not select the plan loop's model: the planner session runs at `executor.heavy`, so change that to change the planner. `executor` model per tier (`heavy`, `standard`, `light`); `reviewer` maps an executor's model family to the model that reviews it (an open map). Review always crosses families.
 - `caps` — `sessionMinutes` and `sessionCostUsd` limit one omp session; `itemCostUsd` (per tier, each > 0) limits an item's total spend across runs. At the cap the item stops at a cost gate for you to decide.
-- `loop` — `maxParallel` items at once, `maxBuildAttempts` per run.
+- `loop` — `maxParallel` runs at once across all repositories, `maxBuildAttempts` per run.
 
-Create `.factory/.gitignore`. It is one line, `*`: git ignores everything under `.factory/`, the `.gitignore` included, so the factory adds nothing to commit on any branch. If you keep an existing `.gitignore` there instead (it may be committed), it lists what stays out of commits:
-
-```gitignore
-main/
-live/
-worktrees/
-sessions/
-artifacts/
-*.local.*
-factory.db
-```
-
-`artifacts/` holds gate review material; `*.local.*` keeps the per-user overlay out of commits.
+Create `.factory/.gitignore`. It is one line, `*`: git ignores everything under `.factory/`, the `.gitignore` included, so the factory adds nothing to commit on any branch. If you keep an existing `.gitignore` there instead (it may be committed, as it is in this repository), it needs one line, `*.local.*`, which keeps the per-user overlay and your personal learnings out of commits. Nothing else lives in `.factory/`: the daemon keeps its files in the state directory.
 
 **Base branch.** By default every item is cut from `origin/main` and its PR merges into `main`.
 
@@ -264,7 +252,7 @@ Children inherit it when they run, so setting it on the parent later covers the 
 
 *For the whole repository:* to run the factory inside a long-lived feature branch, set `"git": { "baseBranch": "feat/big-thing" }` (`factory init --base-branch feat/big-thing` writes it; it can also go in `config.local.json` for one clone). Items are then cut from `origin/feat/big-thing`, tested and reviewed against it, and merged into it; the health check follows it too. Nothing reaches `main` until you merge the feature branch yourself. The branch must exist on `origin`. Change the key only while no run is in progress, and restart the daemon.
 
-**The database is personal.** The daemon commits and pushes nothing under `.factory/`; `.factory/live/factory.db` is the only copy, so back it up yourself. Files git already tracks stay tracked until you untrack them (this repository tracks `.factory/config.json` and an old `.factory/factory.db` snapshot). Shared mode, where the daemon committed the database to `main`, was removed (D-175): its three `git` keys (`commit…`/`state…`, named in the error) are rejected as unknown, so delete them from `config.json` and `config.local.json`.
+**The database is personal.** The daemon commits and pushes nothing of its own state; `<state directory>/factory.db` is the only copy, so back it up yourself. Files git already tracks stay tracked until you untrack them (this repository tracks `.factory/config.json` and an old `.factory/factory.db` snapshot; `git rm --cached .factory/factory.db` untracks it). Shared mode, where the daemon committed the database to `main`, was removed (D-175): its three `git` keys (`commit…`/`state…`, named in the error) are rejected as unknown, so delete them from `config.json` and `config.local.json`. History is not imported from the databases of earlier releases: the new one starts empty (see [Cut-over](#cut-over-to-one-daemon-per-user)).
 
 **GitHub access.** The daemon reaches GitHub over HTTPS with the `gh` token, never SSH: `git@github.com:owner/repo` remotes are rewritten to HTTPS for its own git calls only, and your remote URL is untouched (D-45). Use an HTTPS `origin` or that `git@github.com:` shorthand; an `ssh://git@github.com/...` origin is not rewritten and would use SSH. Run `gh auth login`, not an SSH agent setup.
 
@@ -272,19 +260,27 @@ Children inherit it when they run, so setting it on the parent later covers the 
 
 ### 4. Run it
 
-The agent starts the daemon as a background service. By hand, from the target repository root:
+The agent starts the daemon as a background service, and only when none answers: there is one daemon per user, for every repository. By hand, from any directory:
 
 ```bash
-factory daemon        # foreground; Ctrl-C stops it
+curl -s http://127.0.0.1:7317/api/health    # your `port`; JSON with `repositories` means the daemon already runs
+factory daemon                              # foreground; Ctrl-C stops it
 ```
 
-Open <http://127.0.0.1:7317> (or your `port`) for the UI, where you decide gates. Gate decisions work only on the daemon-served UI, not the Vite dev server (D-54). In another shell, in the same repository:
+In another shell, register each repository once (`factory init` does it for a new one; `factory repo add` is for one that already has `.factory/config.json`):
+
+```bash
+factory repo add      # in the target repository, or give its path; it must meet the `factory init --check` prerequisites
+factory repo list     # name and path of each registered repository
+```
+
+Open <http://127.0.0.1:7317> (or your `port`) for the UI, where you decide gates. Gate decisions work only on the daemon-served UI, not the Vite dev server (D-54). In another shell:
 
 ```bash
 factory status        # main health per repository, counts, active items, open gates, waiting items
 ```
 
-`--port n` goes after the command (`factory status --port 7318`) and overrides `port` in the user config. Without it, client commands (`status`, `add`, `start`, `forward`, ...) read `port` from the user config, from any directory: one daemon serves every registered repository. To keep the daemon running, use a systemd `--user` unit (`~/.config/systemd/user/factory.service`):
+`--port n` goes after the command (`factory status --port 7318`) and overrides `port` in the user config. Without it, client commands (`status`, `add`, `start`, `forward`, ...) read `port` from the user config, from any directory: one daemon serves every registered repository. To keep the daemon running, use a systemd `--user` unit (`~/.config/systemd/user/factory.service`). It has **no `WorkingDirectory`** (the daemon needs none) and `KillMode=control-group`, so stopping it also stops the omp sessions it spawned:
 
 ```ini
 [Unit]
@@ -292,7 +288,6 @@ Description=Software factory daemon
 
 [Service]
 Type=simple
-WorkingDirectory=/path/to/target-repo
 ExecStart=%h/.local/bin/factory daemon
 KillMode=control-group
 TimeoutStopSec=15s
@@ -338,9 +333,10 @@ factory start --all       # queue every ready leaf
 
 **Commands** (`factory --help` has the full usage):
 
-- `daemon [--port n]` — run the daemon in the foreground.
-- `init --check [--json]` — check the repository's prerequisites (Node, GitHub `origin`, `origin/main`, `omp`, `gh` login; `yq`/`jq` optional) and print each missing one with its fix; also lists existing `.factory/` files, protection on `main`, the port and who answers on it, the first free port, and candidate test commands and design docs. Writes nothing; exit 1 if a prerequisite is missing.
-- `init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) [--dry-run] [--force]` — write `.factory/config.json` (only those keys) and `.factory/.gitignore`. Refuses to overwrite an existing config without `--force`, and refuses symlinked `.factory` files; `--dry-run` prints the files and writes nothing. Does not commit, push or start the daemon (D-173). Run it, and the daemon, from the repository's main checkout, not a linked worktree.
+- `daemon [--port n]` — run the daemon in the foreground, from any directory.
+- `init --check [--json]` — check the repository's prerequisites (Node, GitHub `origin`, `origin/main`, `omp`, `gh` login; `yq`/`jq` optional) and print each missing one with its fix; also lists existing `.factory/` files, protection on `main`, and candidate test commands and design docs. Writes nothing; exit 1 if a prerequisite is missing.
+- `init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) [--dry-run] [--force]` — write `.factory/config.json` (only those keys) and `.factory/.gitignore`. Refuses to overwrite an existing config without `--force`, and refuses symlinked `.factory` files; `--dry-run` prints the files and writes nothing. Then registers the repository like `repo add` (below): when the daemon answers, after its prerequisite check; when none does, it prints the `factory daemon` and `factory repo add` commands to run and exits 0. `--dry-run` registers nothing either. Does not commit, push or start the daemon (D-173, D-187). Run it from the repository's main checkout, not a linked worktree.
+- `repo add [path] [--name N]` — register a repository with the daemon (default: this one; its main worktree, with the `init --check` prerequisites met; name: its directory name, a safe path segment). `repo list [--json]` shows name and path; `repo remove <name>` is refused while the repository has an item that is not done or cancelled.
 - `status [--repo NAME] [--json]` — a `<name> main: green|red|unchecked` line per registered repository, then counts, active items, open gates, waiting items. `--repo` limits the health line and everything else to that repository (an unknown name exits 1). `--json` adds `repositories` (each repository's `main`).
 - `show <id> [--json]` — item detail with runs and gates.
 - `brief <id>` — markdown brief of an item (children, runs, gates, latest plan proposal, last retro).
@@ -373,7 +369,18 @@ factory upgrade                    # newest published release; --version X.Y.Z i
 
 `factory upgrade` downloads the new release's own installer and runs it: it unpacks the new version next to the old one and moves `current` and the shim to it, keeping the previous version. A running daemon keeps its old files until you restart it. To repair a damaged install, run the skill's `install-factory.sh --version <the installed version>`: it unpacks that release again over the broken copy. In a msnow-skills checkout, update with `git pull`, `npm ci --prefix factory` and `npm run build:ui --prefix factory` instead (`factory upgrade` refuses there).
 
-Then stop the running daemon (Ctrl-C, or `systemctl --user restart factory`) and start it again in each target repository. A daemon that finds no `.factory/live/factory.db` now starts with an empty database; it no longer copies the committed `.factory/factory.db` snapshot. To keep a shared-mode database, copy that file to `.factory/live/factory.db` while the daemon is stopped, and remove the shared-mode `git` keys from the config first. Database migrations run when the daemon opens its DB and are forward-only: there is no downgrade, so after upgrading do not run an older version against the same DB, including with `factory upgrade --version`.
+Then restart the daemon (Ctrl-C and `factory daemon`, or `systemctl --user restart factory`). Database migrations run when the daemon opens its DB and are forward-only: there is no downgrade, so after upgrading do not run an older version against the same DB, including with `factory upgrade --version`.
+
+#### Cut-over to one daemon per user
+
+Releases before 1.0.0 ran one daemon per repository, with a database, `main/`, `worktrees/`, `sessions/` and `artifacts/` under that repository's `.factory/` (D-175). Moving a machine to the one daemon is a one-time cut-over; nothing in it is automatic, and the old history is not imported (the new database starts empty, ids start again, and the old databases stay openable by the releases that wrote them):
+
+1. **Finish or abandon** every in-flight run and open gate on the old daemons (`factory status` against each), merge or close their PRs.
+2. **Stop the old daemons and remove their service units** (`systemctl --user disable --now factory-<repo>`, delete the unit files, `systemctl --user daemon-reload`).
+3. **Upgrade** the program (above) and move the machine keys that were in a repository's `.factory/config.json` or `config.local.json` (`port`, `roles`, `caps`, `loop`) into the user config, `${XDG_CONFIG_HOME:-~/.config}/corgeek.net/software-factory/config.json`. A repository config that still holds one is refused.
+4. **Start the one daemon** (section 4), from any directory.
+5. **`factory repo add` each repository**, from its main checkout (a repository with an old `.factory/config.json` needs no `factory init`).
+6. **Remove the old state by hand**, in each repository: `rm -rf .factory/live .factory/main .factory/worktrees .factory/sessions .factory/artifacts`, then `git worktree prune`. In a repository that tracked `.factory/factory.db`, `git rm --cached .factory/factory.db` and commit that.
 **Run from a checkout instead (`factory link`).** When you are changing the factory itself, a release for every change is too slow. Link the `factory` on your PATH to a msnow-skills checkout, and every repository on the machine runs that checkout's code:
 
 ```bash
@@ -382,7 +389,7 @@ factory link /path/to/msnow-skills                        # or, with a factory a
 factory unlink                                            # back to the newest installed release
 ```
 
-`link` points the installer's `current` at the checkout (and writes the launcher if the machine has none); it downloads and builds nothing. Then restart each daemon. After that a change to the daemon or the CLI needs only a daemon restart, and a change to the UI needs `npm run build:ui --prefix factory` in the checkout. While linked, `factory --version` prints `dev` and `factory upgrade` refuses. The link follows whatever is checked out there, so a branch switch or a half-finished edit is what every repository runs, and a database that a newer checkout has migrated cannot be opened by an older release after `unlink`. The skill files in a target repository are separate: they are the copy `npx skills add` made.
+`link` points the installer's `current` at the checkout (and writes the launcher if the machine has none); it downloads and builds nothing. Then restart the daemon. After that a change to the daemon or the CLI needs only a daemon restart, and a change to the UI needs `npm run build:ui --prefix factory` in the checkout. While linked, `factory --version` prints `dev` and `factory upgrade` refuses. The link follows whatever is checked out there, so a branch switch or a half-finished edit is what every repository runs, and a database that a newer checkout has migrated cannot be opened by an older release after `unlink`. The skill files in a target repository are separate: they are the copy `npx skills add` made.
 
 
 ### 6. CI/CD for the target repository
@@ -428,7 +435,7 @@ msnow-skills/
 ├── factory/                # software factory: daemon, CLI, shared types, tests
 │   ├── scripts/            # pack-release.sh, release-smoke.sh
 │   └── ui/                 # React UI (devDependency-only package)
-├── .factory/               # config, live/factory.db (the database), main/, worktrees/ (all personal, gitignored)
+├── .factory/               # this repository's own config (config.json, .gitignore); the daemon's files live in the state directory
 └── docs/factory/
     └── architecture.md     # software factory design and decision log
 ```

@@ -7,30 +7,30 @@ You drive the software factory for the human: you write work items, start them, 
 
 ## What it is
 
-A local daemon that takes a work item through **Intake → Plan → Split → Build → Verify → Merge → Learn**: a planner splits big goals into child items, an executor model builds each leaf in its own git worktree, tests run, a model from another family gives one review opinion, a PR is opened, and a **gate** asks the human to merge. Items are a tree; state lives in `.factory/` of the target repository. Design and decisions: [docs/factory/architecture.md](https://github.com/corgeeks/msnow-skills/blob/main/docs/factory/architecture.md) (also in the factory checkout).
+A local daemon that takes a work item through **Intake → Plan → Split → Build → Verify → Merge → Learn**: a planner splits big goals into child items, an executor model builds each leaf in its own git worktree, tests run, a model from another family gives one review opinion, a PR is opened, and a **gate** asks the human to merge. Items are a tree, and each names the registered repository it lands in. One daemon per user serves every repository; its database and runtime live in the user's state directory, and a repository's `.factory/` holds only its config. Design and decisions: [docs/factory/architecture.md](https://github.com/corgeeks/msnow-skills/blob/main/docs/factory/architecture.md) (also in the factory checkout).
 
 ## Setting up a repository
 
-"I want to use the factory in this repo" (or close: set up, install, add, start the factory here) means: follow [workflows/Setup.md](workflows/Setup.md). It finds or installs the program, checks the prerequisites, asks the person's choices, shows a dry run, and on an explicit yes writes the config, pushes it to `origin/main` and starts the daemon. It stops there: it adds and starts no work items.
+"I want to use the factory in this repo" (or close: set up, install, add, start the factory here) means: follow [workflows/Setup.md](workflows/Setup.md). It finds or installs the program, checks the prerequisites, asks the person's choices, shows a dry run, and on an explicit yes writes the repository's config and registers it with the daemon, starting the one daemon only when none answers. It stops there: it adds and starts no work items.
 
 ## Reaching it
 
-Run commands from the target repository root (the CLI reads `.factory/config.json` there and the user config for the port).
+Client commands find the daemon by the `port` in the user config, from any directory. Run them from the target repository when they take its default: `add` and `import` land items in the registered repository of the current directory (`--repo NAME` overrides), and `repo add` and `init` act on it.
 
-- `factory <command>`: the installed program, a launcher at `~/.local/bin/factory` that `scripts/install-factory.sh` (next to this file) writes. It needs a published release, Node ≥ 24.15, `curl` and `tar`. This skill needs **factory ≥ 0.0.1** (`factory --version`; `dev` is a msnow-skills checkout, which is also fine). Missing or older: Setup.md step 1 installs it, after telling the person what and where. Update an installed program with `factory upgrade` (then restart each repository's daemon; migrations only go forward); `npx skills update` updates this skill, not the program. In a checkout without the launcher: `node <checkout>/factory/src/cli/main.ts <command>`.
-- `factory status` exit **2** = daemon unreachable. Start `factory daemon` (port is `port` in the user config, default 7317, `--port n` overrides) as a **long-lived background service** using your harness's service facility, a systemd `--user` unit (`WorkingDirectory=<repo>`, `ExecStart=%h/.local/bin/factory daemon`, `node` on its `PATH`), or a tmux/herdr tab. Never run it in the foreground of your own shell: it never exits and blocks you. Re-run `factory status` to confirm.
-- Client commands read `port` from the user config (`${XDG_CONFIG_HOME:-~/.config}/corgeek.net/software-factory/config.json`); `--port n` still overrides.
-- The client finds the daemon by **localhost port**, and without `--port` refuses (exit 1) when the daemon there serves another repository. Until D-175's single daemon lands, two repositories cannot both use the one port in the user config: run the second daemon and its clients with an explicit `--port`. An explicit `--port n` skips that check on purpose, so before using one check the daemon's startup line (`factory daemon listening on … (root <path>)`, in its service log or tab) names this repo.
+- `factory <command>`: the installed program, a launcher at `~/.local/bin/factory` that `scripts/install-factory.sh` (next to this file) writes. It needs a published release, Node ≥ 24.15, `curl` and `tar`. This skill needs **factory ≥ 1.0.0** (`factory --version`; `dev` is a msnow-skills checkout, which is also fine): the first release with one daemon per user, `factory repo` and a registering `factory init`. Missing or older: Setup.md step 1 installs it, after telling the person what and where. Update an installed program with `factory upgrade` (then restart the daemon; migrations only go forward); `npx skills update` updates this skill, not the program. In a checkout without the launcher: `node <checkout>/factory/src/cli/main.ts <command>`.
+- `factory status` exit **2** = daemon unreachable. There is **one daemon per user**, serving every registered repository. Start it only when `GET /api/health` on the port (`port` in the user config, default 7317) does not answer, never a second one: `factory daemon` as a **long-lived background service** using your harness's service facility, a systemd `--user` unit (no `WorkingDirectory`, `KillMode=control-group`, `ExecStart=%h/.local/bin/factory daemon`, `node` on its `PATH`; Setup.md step 6), or a tmux/herdr tab. Never run it in the foreground of your own shell: it never exits and blocks you. Re-run `factory status` to confirm.
+- Client commands read `port` from the user config (`${XDG_CONFIG_HOME:-~/.config}/corgeek.net/software-factory/config.json`); `--port n` overrides it.
 - Exit codes everywhere: 0 ok, 1 API error, 2 daemon unreachable, 64 usage. `wait` adds 3, 4, 5 (below).
 
 ## Commands
 
 | Command | Use it to |
 |---|---|
-| `status [--json]` | First call in a session: main health, counts per status, active items, **open gates** with their actions, items waiting on deps. Exit 2 = daemon down. |
+| `status [--repo NAME] [--json]` | First call in a session: each repository's main health, counts per status, active items, **open gates** with their actions, items waiting on deps. Exit 2 = daemon down. |
 | `show <id> [--json]` | One item: status, body, children, deps, runs, spend, PR link, open gates with the actions they offer. Use `--json` to parse: gates are under `runs[].gates` (`id`, `kind`, `question`, `recommendation`, `pr_url`, `closed_at`; an open gate has no `closed_at`). |
 | `brief <id>` | Markdown of an item's context (children, runs, gates and notes, latest plan proposal, last retro). Read it to resume work on an item. |
-| `add --title T [--body B] [--parent id] [--tier heavy\|standard\|light] [--template change\|plan\|learn\|research\|decision\|design] [--test-cmd c] [--depends-on 1,2] [--spec path] [--type task] [--project KEY] [--ready]` | Create an item; prints its id. |
+| `add --title T [--repo NAME] [--body B] [--parent id] [--tier heavy\|standard\|light] [--template change\|plan\|learn\|research\|decision\|design] [--test-cmd c] [--depends-on 1,2] [--spec path] [--type task] [--project KEY] [--ready]` | Create an item; prints its id. |
+| `repo add [path] [--name N]`, `repo list`, `repo remove <name>`, `repo <id> (--name N\|--none)` | Register a repository with the daemon (default: this one; its `init --check` prerequisites must hold), list or unregister them, or set an item's repository while it is draft or ready. A leaf with no repository cannot be started. Only when the human asks. |
 | `project add KEY --name N [--description D]`, `projects` | Create / list projects (labels like `KEY-3`). Only when the human asks. |
 | `move <id> --project KEY` or `move <id> --none` | Put an item in a project, move it to another, or out of any. Prints the label change (`#5: FAC-3 -> WEB-1`); the old label is retired. Moves only that item, not its children. Unknown project: exit 1. |
 | `edit <id> [--title T] [--body B \| --body-file PATH]` | Change the title or body of a draft or ready item (refused once it is queued). The human can do the same with **Edit** on the item's page. |
@@ -41,7 +41,7 @@ Run commands from the target repository root (the CLI reads `.factory/config.jso
 | `forward <gate-id> [--note N]` | Accept the gate and move on (merge the PR, create the plan's children, keep spending, ...). |
 | `back <gate-id> [--note N]` | More work on the item (request changes, rework, re-plan). A note is **required** on merge and plan gates. |
 | `stop <gate-id> [--note N]` | Cancel the item (closes its PR). |
-| `watch [id...] [--activity] [--json] [--report-status]` | Live event feed for items and their descendants, or everything. Ctrl-C exits 0. |
+| `watch [id...] [--repo NAME] [--activity] [--json] [--report-status]` | Live event feed for items and their descendants, or everything. Ctrl-C exits 0. |
 | `wait <id> [--timeout sec]` | Block until the item or a descendant needs the human or is finished. |
 
 `forward`/`back`/`stop` are directions; what each does depends on the gate kind. `factory status` or `show <id>` lists, per open gate, the actions offered, their consequence and where the note goes. Read that, don't guess. The old names approve/reject/override are not CLI verbs.

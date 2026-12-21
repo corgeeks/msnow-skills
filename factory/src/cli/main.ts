@@ -13,7 +13,7 @@ import { takenAction } from '../shared/gate-actions.ts';
 import { nodeLabel } from '../shared/node-labels.ts';
 import { ApiError, createClient, DaemonUnreachableError, eventPages, latestSeq, retryTransient, type Client, type Frame } from './client.ts';
 import { buildImportBatch } from './import.ts';
-import { applyInit, checkInit, failed, formatReport, InitRefused, planInit, type FileChange } from './init.ts';
+import { applyInit, checkInit, failed, formatReport, InitRefused, planInit, shellWord, type FileChange } from './init.ts';
 import { deriveStatus, statusSequence, type ReportedState, type StatusSnapshot } from './herdr-status.ts';
 
 const USAGE = `usage: factory <command> [--port n]
@@ -21,13 +21,14 @@ const USAGE = `usage: factory <command> [--port n]
 
 commands:
   daemon [--port n]                       run the daemon in the foreground
-  upgrade [--version X.Y.Z]               install the newest published release (or that one); then restart each daemon
+  upgrade [--version X.Y.Z]               install the newest published release (or that one); then restart the daemon
   link [checkout]                         run the factory on PATH from a msnow-skills checkout (default: the one this command runs from): no release, no upgrade
   unlink                                  go back to the newest installed release
   init --check [--json] [--base-branch B]
                                           check this repository's prerequisites (writes nothing; exit 1 if any is missing)
   init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) [--base-branch B] [--dry-run] [--force]
-                                          write .factory/config.json and .factory/.gitignore (the port lives in the user config, not here);
+                                          write .factory/config.json and .factory/.gitignore, then register the repository
+                                          (factory repo add, through the daemon; with none answering it prints the commands to run);
                                           git ignores all of .factory/ (or the lines an existing .factory/.gitignore lacks); nothing is committed
                                           --base-branch: the branch of origin that items are built from and merged into (default main)
   status [--repo NAME] [--json]           main health per repository, counts, active items, open gates, waiting items (--repo: that repository's only)
@@ -857,6 +858,28 @@ async function init(v: Record<string, string | boolean | undefined>, port: numbe
     return 1;
   }
   if (!changes.length) out('nothing to change');
+  if (v['dry-run']) { out(`would register ${root} with the daemon (factory repo add)`); return 0; }
+  return await register(root, createClient(loadUserConfig(userConfigFile()).port));
+}
+
+/** The last step of `init`: register `root` through the daemon, or say what to run once one answers. Registered already is done. */
+async function register(root: string, api: Client): Promise<number> {
+  try { await api.get('/api/health'); } catch (e) {
+    if (!(e instanceof DaemonUnreachableError)) throw e;
+    out(`no factory daemon answers on port ${loadUserConfig(userConfigFile()).port}, so ${root} is not registered yet. Start the daemon:\n  factory daemon\nthen register this repository:\n  factory repo add ${shellWord(root)}`);
+    return 0;
+  }
+  const known = ((await api.get('/api/repositories')) as Repository[]).find((r) => r.path === realpathSync(root));
+  if (known) { out(`already registered as ${known.name}`); return 0; }
+  return await addRepository(root, undefined, api);
+}
+
+/** `repo add`: refused unless the `init --check` prerequisites hold. */
+async function addRepository(path: string, name: string | undefined, api: Client): Promise<number> {
+  const report = await checkInit(path);
+  if (failed(report)) { err(`factory: ${path} is not ready to register:\n${formatReport(report)}`); return 1; }
+  const r: Repository = await api.post('/api/repositories', { path, name });
+  out(`added ${r.name} ${r.path}`);
   return 0;
 }
 
@@ -879,13 +902,10 @@ async function repo(v: Record<string, string | boolean | undefined>, port: numbe
   if (sub === 'add') {
     try { path = args[0] !== undefined ? resolve(args[0]) : mainWorktreeRoot(); } catch { /* not in a repository */ }
     if (path === undefined) throw new UsageError('repo add needs a path: this directory is not inside a git repository');
-    const report = await checkInit(path);
-    if (failed(report)) { err(`factory: ${path} is not ready to register:\n${formatReport(report)}`); return 1; }
   }
   const api = createClient(port ?? loadUserConfig(userConfigFile()).port);
   if (sub === 'add') {
-    const r: Repository = await api.post('/api/repositories', { path, name: v.name });
-    out(`added ${r.name} ${r.path}`);
+    return await addRepository(path!, v.name as string | undefined, api);
   } else if (sub === 'remove') {
     await api.del(`/api/repositories/${encodeURIComponent(args[0])}`);
     out(`removed ${args[0]}`);
