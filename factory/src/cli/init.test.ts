@@ -243,6 +243,25 @@ test('init registers the repository with a running daemon; a second init finds i
   assert.equal((await reg()).length, 1);
 });
 
+test('init with a broken user config writes nothing; a listener that is not a factory daemon is reported after the files', async (t) => {
+  const dir = repo();
+  fs.mkdirSync(path.dirname(userConfigFile()), { recursive: true });
+  fs.writeFileSync(userConfigFile(), '{ not json');
+  t.after(() => userConfig(NO_DAEMON));
+  assert.equal(await init(dir), 1);
+  assert.match(stderr, /config/);
+  assert.equal(fs.existsSync(path.join(dir, '.factory')), false);
+
+  const http = await import('node:http');
+  const other = http.createServer((_, res) => res.end('{"ok":true}')); // answers, but is no factory daemon
+  await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
+  t.after(() => other.close());
+  userConfig({ port: (other.address() as AddressInfo).port });
+  assert.equal(await init(dir), 1);
+  assert.match(stderr, /not a factory daemon of this release/);
+  assert.ok(fs.existsSync(path.join(dir, '.factory/config.json')));
+});
+
 test('without --port, an argument error is still exit 64 when no daemon listens', async () => {
   const dir = repo();
   try {

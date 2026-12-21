@@ -841,6 +841,9 @@ async function init(v: Record<string, string | boolean | undefined>, port: numbe
   if ((v['architecture-doc'] === undefined) === (v['no-architecture-doc'] !== true)) throw new UsageError('init takes exactly one of --architecture-doc PATH or --no-architecture-doc');
   if (v['architecture-doc'] === '') throw new UsageError('--architecture-doc must not be empty');
   const root = mainWorktreeRoot();
+  let daemonPort: number;
+  // Read before anything is written: a broken user config must not leave the repository half set up, with a retry refused by the file just written.
+  try { daemonPort = loadUserConfig(userConfigFile()).port; } catch (e) { err(`factory: ${(e as Error).message}`); return 1; }
   const rel = (p: string) => p.slice(root.length + 1);
   const written = (cs: FileChange[]) => { for (const c of cs) out(`${c.created ? 'created' : 'changed'} ${rel(c.path)}`); };
   let changes: FileChange[] = [];
@@ -859,16 +862,21 @@ async function init(v: Record<string, string | boolean | undefined>, port: numbe
   }
   if (!changes.length) out('nothing to change');
   if (v['dry-run']) { out(`would register ${root} with the daemon (factory repo add)`); return 0; }
-  return await register(root, createClient(loadUserConfig(userConfigFile()).port));
+  return await register(root, daemonPort);
 }
 
 /** The last step of `init`: register `root` through the daemon, or say what to run once one answers. Registered already is done. */
-async function register(root: string, api: Client): Promise<number> {
-  try { await api.get('/api/health'); } catch (e) {
+async function register(root: string, port: number): Promise<number> {
+  const api = createClient(port);
+  const signal = AbortSignal.timeout(3000);
+  let health: unknown;
+  try { health = await api.get('/api/health', signal); } catch (e) {
+    if (signal.aborted) { err(`factory: port ${port} accepts connections but does not answer /api/health, so it is not a factory daemon; pick another \`port\` in ${userConfigFile()}, then run: factory repo add ${shellWord(root)}`); return 1; }
     if (!(e instanceof DaemonUnreachableError)) throw e;
-    out(`no factory daemon answers on port ${loadUserConfig(userConfigFile()).port}, so ${root} is not registered yet. Start the daemon:\n  factory daemon\nthen register this repository:\n  factory repo add ${shellWord(root)}`);
+    out(`no factory daemon answers on port ${port}, so ${root} is not registered yet. Start the daemon:\n  factory daemon\nthen register this repository:\n  factory repo add ${shellWord(root)}`);
     return 0;
   }
+  if (!Array.isArray((health as { repositories?: unknown } | null)?.repositories)) { err(`factory: what answers on port ${port} is not a factory daemon of this release (no repositories in /api/health); pick another \`port\` in ${userConfigFile()}, or upgrade and restart the daemon, then run: factory repo add ${shellWord(root)}`); return 1; }
   const known = ((await api.get('/api/repositories')) as Repository[]).find((r) => r.path === realpathSync(root));
   if (known) { out(`already registered as ${known.name}`); return 0; }
   return await addRepository(root, undefined, api);

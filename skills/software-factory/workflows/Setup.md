@@ -117,7 +117,9 @@ If any step fails, report it and stop; do not retry differently.
 
 ## 6. Start the daemon, only when none answers
 
-If step 2 found the factory daemon answering, there is nothing to start: confirm the repository is registered (`factory repo list` shows its path; `init` did it, else run `factory repo add`) and go to step 7.
+**Check again now**, whatever step 2 found: `curl -s http://127.0.0.1:<port>/api/health`. The answer may have changed while the person was deciding. If the factory daemon answers, there is nothing to start (and `init` may have registered the repository with it). If step 2 found one but none answers now, it went away: say so, and start the one daemon only if step 4 asked for it, otherwise ask before starting it. If step 2 found none and step 4 asked for it, start it only when none answers now.
+
+If the factory daemon answers, there is nothing to start: confirm the repository is registered (`factory repo list` shows its path; `init` did it, else run `factory repo add`) and go to step 7.
 
 Otherwise start the one daemon, from any directory, as a **long-lived background service**, the way step 4 said (see "Reaching it" in `SKILL.md`). Never in your foreground shell. A systemd `--user` unit, `~/.config/systemd/user/factory.service`, has **no `WorkingDirectory`** (the daemon serves every repository from the state directory) and `KillMode=control-group` (so a stop also reaches the omp sessions it spawned):
 
