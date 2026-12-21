@@ -54,6 +54,7 @@ interface RepoContext {
   // A dependent is only dispatched on a `main` that covers every done transition (the fetch can fail, or finish before a dep merges).
   doneSeen: number;
   mainCovers: number;
+  checkFailed: boolean; // the last checkMain threw: its items take no slot until a check succeeds
 }
 
 export function createEngine(deps: EngineDeps) {
@@ -72,7 +73,7 @@ export function createEngine(deps: EngineDeps) {
 
   const abort = new AbortController();
 
-  const context = (repository: Repository, setup?: RepoSetup): RepoContext => ({ repository, setup, openedAt: clock(), mainResults: new Map(), doneSeen: 0, mainCovers: 0 });
+  const context = (repository: Repository, setup?: RepoSetup): RepoContext => ({ repository, setup, openedAt: clock(), mainResults: new Map(), doneSeen: 0, mainCovers: 0, checkFailed: false });
   const contextOf = (repositoryId: number | null) => (repositoryId === null ? undefined : contexts.get(repositoryId));
 
   /** Gives every registered repository without a context one (at start, and a row committed by anything but `addRepository`), opened now. */
@@ -132,6 +133,7 @@ export function createEngine(deps: EngineDeps) {
       else if (r.status === 'green' && was !== 'green') store.recordEvent('main.green', { repository, sha });
       c.main = { sha, status: r.status, checked_at: r.checked_at };
       c.mainCovers = fetchedAt;
+      c.checkFailed = false;
     }, due);
   }
 
@@ -181,21 +183,21 @@ export function createEngine(deps: EngineDeps) {
       const b = store.baseBranchOf(i.id);
       return b !== null && b !== c.setup!.config.git.baseBranch ? b : undefined;
     };
-    // Leaves of up repositories, by priority, up to the free slots (global). A red repository's items on its base branch are left out, so they hold no slot.
+    // Leaves of up repositories, by priority, up to the free slots (global). A red repository's items on its base branch, and a repository whose last check threw, are left out, so they hold no slot.
     const eligible = () => {
       const free = config.loop.maxParallel - store.listRuns({}).filter((r) => r.status === 'running').length;
       return store.dispatchableItems().filter((i) => {
         const c = contextOf(i.repository_id);
-        return c?.setup && store.getChildren(i.id).length === 0 && (c.main?.status !== 'red' || ownBranch(i, c) !== undefined);
+        return c?.setup && !c.checkFailed && store.getChildren(i.id).length === 0 && (c.main?.status !== 'red' || ownBranch(i, c) !== undefined);
       }).slice(0, Math.max(0, free));
     };
     // Health first, every tick, for every repository; eligibility and capacity are re-read after the (slow) checks.
     const first = eligible();
     const sampled = new Set(first.map((i) => i.id));
     const asked = new Set(first.map((i) => i.repository_id));
-    const failed = new Set<RepoContext>(); // a check that throws holds that repository's items this tick
     await Promise.all([...contexts.values()].map((c) => {
-      if (c.setup) return checkMain(c, asked.has(c.repository.id)).catch((e) => { failed.add(c); log(`main check of ${c.repository.name} failed`, e); });
+      // A failed repository asks as dispatchable, so a cached green main does not skip the fetch it needs to recover; only a completed check clears it.
+      if (c.setup) return checkMain(c, asked.has(c.repository.id) || c.checkFailed).catch((e) => { c.checkFailed = true; log(`main check of ${c.repository.name} failed`, e); });
       return clock() - c.openedAt >= mainPollMs ? open(c) : undefined;
     }));
     if (stopped) return;
@@ -205,7 +207,7 @@ export function createEngine(deps: EngineDeps) {
     const cut = ready.findIndex((i) => !sampled.has(i.id));
     const items = (cut < 0 ? ready : ready.slice(0, cut)).flatMap((item) => {
       const c = contextOf(item.repository_id)!;
-      return failed.has(c) ? [] : [{ item, c, branch: ownBranch(item, c) }];
+      return [{ item, c, branch: ownBranch(item, c) }];
     });
     if (cut >= 0) again = true; // became eligible during the check (even with no base to dispatch on): tick again, now asking with dispatchable=true
     const tips = new Map<string, string>(); // `<repository id> <branch>` → tip
@@ -221,6 +223,9 @@ export function createEngine(deps: EngineDeps) {
       if (!c.setup || contexts.get(c.repository.id) !== c) continue; // removed while the checks ran
       const base = branch === undefined ? greenBase(c) : tips.get(`${c.repository.id} ${branch}`);
       if (!base) continue;
+      // Re-read after the awaits: an item moved to another repository or base branch and queued again meanwhile waits for the next pass.
+      const fresh = store.getItem(item.id);
+      if (fresh.repository_id !== c.repository.id || ownBranch(fresh, c) !== branch) continue;
       try {
         store.transitionItem(item.id, 'queued', 'active');
       } catch (e) {
@@ -313,7 +318,12 @@ export function createEngine(deps: EngineDeps) {
         } else if (run.status === 'paused') {
           const gates = store.listGates({ run_id: run.id });
           const last = gates.reduce<(typeof gates)[number] | undefined>((m, g) => (!m || g.id > m.id ? g : m), undefined);
-          if (last?.closed_at) launch(run.id);
+          if (run.repository_id === null) {
+            // Nowhere to run it, ever: its open gates are closed (nothing left to decide) so the item is released, then the run fails.
+            const why = 'the run has no repository';
+            for (const g of store.listGates({ run_id: run.id, open: true })) store.decideGate(g.id, 'reject', why);
+            failRun(run.id, why);
+          } else if (last?.closed_at) launch(run.id);
         }
       }
       unsubscribe = bus.subscribe(onEvent);

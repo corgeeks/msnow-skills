@@ -68,12 +68,12 @@ else
   echo "release-smoke: yq/jq missing, skipping factory import"
 fi
 
-factory daemon --port 0 >"$work/daemon.log" 2>&1 &
+XDG_STATE_HOME=$work/state factory daemon --port 0 >"$work/daemon.log" 2>&1 & # its own state dir, never $HOME/.local
 pids+=($!)
 waitfor 'grep -q "listening on" "$work/daemon.log"'
 url=$(grep -o 'http://127.0.0.1:[0-9]*' "$work/daemon.log" | head -1)
 health=$(curl -fsS "$url/api/health") || fail "GET /api/health"
-[[ $health == *'"ok":true'* && $health == *"\"root\":\"$(pwd -P)\""* ]] || fail "health: $health"
+[[ $health == *'"ok":true'* && $health == *'"repositories":[]'* && -f $work/state/corgeek.net/software-factory/factory.db ]] || fail "health: $health"
 curl -fsS "$url/" | cmp -s - "$data/0.0.1/factory/ui/dist/index.html" || fail "GET / is not the installed ui/dist/index.html"
 
 mkdir "$data/0.0.0" "$data/backup" # an older version (pruned) and a user's directory (kept)

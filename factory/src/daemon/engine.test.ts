@@ -693,16 +693,22 @@ test('a repository that cannot be opened is down: its items stay queued, its run
     return r;
   };
   const [inY, nowhere] = [running(y.row.id), running(null)];
+  // Paused at an open gate with no repository: the gate is closed (nothing left to decide), the run fails, the item is released.
+  const atGate = running(null);
+  store.transitionItem(atGate.item_id, 'active', 'blocked');
+  store.transitionRun(atGate.id, 'running', 'paused');
+  store.openGate({ run_id: atGate.id, node: 'merge_gate', kind: 'merge', question: 'q', recommendation: '' });
   const waits = item(y, 'waits');
   item(x, 'goes');
   await engine.start();
   assert.deepEqual(calls.map(repoOf), [x.row.id]);
   assert.equal(store.getItem(waits.id).status, 'queued');
-  for (const [r, why] of [[inY, /^repository y is down: no /], [nowhere, /^the run has no repository$/]] as const) {
+  for (const [r, why] of [[inY, /^repository y is down: no /], [nowhere, /^the run has no repository$/], [atGate, /^the run has no repository$/]] as const) {
     assert.equal(store.getRun(r.id).status, 'failed');
     assert.equal(store.getItem(r.item_id).status, 'ready');
     assert.match(store.getRetro(r.id)!.notes!, why);
   }
+  assert.equal(store.listGates({ run_id: atGate.id, open: true }).length, 0);
   assert.deepEqual(engine.repositories().map((r) => [r.name, r.main, r.error]), [['x', engine.repositories()[0].main, undefined], ['y', null, `no ${y.repos.root}`]]);
 });
 
