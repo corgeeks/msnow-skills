@@ -8,7 +8,7 @@ import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { isBranchName, loadUserConfig } from '../shared/config.ts';
 import { installDirs, link, LinkRefused, unlink } from './link.ts';
 import { mainWorktreeRoot, userConfigFile } from '../daemon/paths.ts';
-import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type Gate, type GateView, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type Repository, type RunDetail, type WorkItem } from '../shared/types.ts';
+import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type Gate, type GateView, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type Repository, type RepositoryHealth, type Run, type RunDetail, type WorkItem } from '../shared/types.ts';
 import { takenAction } from '../shared/gate-actions.ts';
 import { nodeLabel } from '../shared/node-labels.ts';
 import { ApiError, createClient, DaemonUnreachableError, eventPages, latestSeq, retryTransient, type Client, type Frame } from './client.ts';
@@ -30,7 +30,7 @@ commands:
                                           write .factory/config.json and .factory/.gitignore (the port lives in the user config, not here);
                                           git ignores all of .factory/ (or the lines an existing .factory/.gitignore lacks); nothing is committed
                                           --base-branch: the branch of origin that items are built from and merged into (default main)
-  status [--json]                         counts, active items, open gates, waiting items
+  status [--repo NAME] [--json]           main health per repository, counts, active items, open gates, waiting items (--repo: that repository's only)
   show <id> [--json]                      item detail with runs and gates
   brief <id>                              markdown brief: item, children, runs, gates, latest plan proposal, last retro
   add --title T [--type task] [--parent id] [--project KEY] [--body B] [--spec path]
@@ -56,10 +56,12 @@ commands:
   back <gate-id> [--note N]               do more work on the item (request changes, revise, rework, re-plan; a note is required on merge, research and plan gates)
   stop <gate-id> [--note N]               cancel the item
                                           which of the three a gate offers, and what each does: factory status
-  watch [id...] [--activity] [--json] [--report-status]  follow events live (of the items and their descendants, or all); Ctrl-C exits 0; --report-status shows the scope's status in herdr (on a terminal)
+  watch [id...] [--repo NAME] [--activity] [--json] [--report-status]
+                                          follow events live (of the items and their descendants, or all); --repo: only items in that repository, and its main.red/main.green;
+                                          Ctrl-C exits 0; --report-status shows the scope's status in herdr (on a terminal)
   wait <id> [--timeout sec]               block until the item (or a descendant) needs you or is finished
 
-exit codes: 0 ok (wait: item done), 1 API or import error, or the daemon on the port serves another repository, 2 daemon unreachable, 64 usage;
+exit codes: 0 ok (wait: item done), 1 API or import error, 2 daemon unreachable, 64 usage;
   wait only: 3 a gate is open, 4 timeout, 5 item cancelled
 
 If \`factory\` is not on PATH: bash <software-factory skill>/scripts/install-factory.sh, or from a checkout node <factory-checkout>/factory/src/cli/main.ts <command>
@@ -82,7 +84,7 @@ const COMMANDS: Record<string, Opts> = {
     check: { type: 'boolean' }, json: { type: 'boolean' }, 'test-cmd': { type: 'string' }, 'architecture-doc': { type: 'string' },
     'no-architecture-doc': { type: 'boolean' }, 'base-branch': { type: 'string' }, 'dry-run': { type: 'boolean' }, force: { type: 'boolean' },
   },
-  status: { json: { type: 'boolean' } },
+  status: { json: { type: 'boolean' }, repo: { type: 'string' } },
   show: { json: { type: 'boolean' } },
   brief: {},
   add: {
@@ -105,7 +107,7 @@ const COMMANDS: Record<string, Opts> = {
   link: {},
   unlink: {},
   stop: { note: { type: 'string' } },
-  watch: { activity: { type: 'boolean' }, json: { type: 'boolean' }, 'report-status': { type: 'boolean' } },
+  watch: { activity: { type: 'boolean' }, json: { type: 'boolean' }, 'report-status': { type: 'boolean' }, repo: { type: 'string' } },
   wait: { timeout: { type: 'string' } },
 };
 
@@ -135,8 +137,7 @@ export async function main(argv: string[]): Promise<number> {
     if (cmd === 'upgrade') return upgrade(v.version as string | undefined);
     if (cmd === 'init') return await init(v, port, pos);
     if (cmd === 'repo') return await repo(v, port, pos);
-    // Without --port, the port comes from the user config, which may be the default another repo's daemon holds: the first request checks whose daemon answers.
-    const api = port !== undefined ? createClient(port) : rootChecked(here());
+    const api = createClient(port ?? loadUserConfig(userConfigFile()).port);
     if (cmd === 'link' || cmd === 'unlink') {
       if (pos.length > (cmd === 'link' ? 1 : 0)) throw new UsageError(cmd === 'link' ? 'link takes at most one checkout path' : 'unlink takes no arguments');
       if (cmd === 'link' && !pos.length && version() !== 'dev') throw new UsageError('link needs the path of a msnow-skills checkout (this factory is an installed release, not a checkout)');
@@ -156,7 +157,7 @@ export async function main(argv: string[]): Promise<number> {
     };
 
     switch (cmd) {
-      case 'status': return await status(api, v.json === true, pos);
+      case 'status': return await status(api, v.json === true, v.repo as string | undefined, pos);
       case 'show': {
         const id = int(one('id'), 'id');
         const d: ItemDetail = await api.get(`/api/items/${id}`);
@@ -291,7 +292,7 @@ export async function main(argv: string[]): Promise<number> {
         out(`gate ${id}: ${t ? `${t.label} (${t.direction})` : cmd}`);
         return 0;
       }
-      case 'watch': return await watch(api, pos.map((s) => int(s, 'id')), v.activity === true, v.json === true, v['report-status'] === true);
+      case 'watch': return await watch(api, pos.map((s) => int(s, 'id')), v.repo as string | undefined, v.activity === true, v.json === true, v['report-status'] === true);
       case 'wait': {
         const secs = v.timeout === undefined ? undefined : int(v.timeout as string, '--timeout');
         if (secs !== undefined && secs > MAX_TIMEOUT_SECS) throw new UsageError(`--timeout must be at most ${MAX_TIMEOUT_SECS}`);
@@ -469,16 +470,16 @@ function describe(e: FactoryEvent, node: string | null): string {
   if (e.type === 'gate.closed') parts.push(`gate #${d.id} ${d.decision}`);
   if (e.type === 'session.denied') parts.push(`${node} session refused ${d.tool}: ${d.reason}`);
   if (typeof d.pr_url === 'string') parts.push(d.pr_url);
-  if (e.type === 'main.red' || e.type === 'main.green') parts.push(String(d.sha ?? ''));
+  if (e.type === 'main.red' || e.type === 'main.green') parts.push(`${d.repository ?? '-'} ${d.sha ?? ''}`);
   return parts.join(' ');
 }
 
-/** The reads behind `--report-status`, all plain GETs so the caller can retry them. `/api/runs` is every run: an open gate on a finished run still blocks. */
-async function statusSnapshot(api: Client, signal: AbortSignal): Promise<StatusSnapshot> {
+/** The reads behind `--report-status`, all plain GETs so the caller can retry them. `/api/runs` is every run: an open gate on a finished run still blocks. `repo`: that repository's items and runs only. */
+async function statusSnapshot(api: Client, signal: AbortSignal, repo: string | undefined): Promise<StatusSnapshot & { repositories: RepositoryHealth[] }> {
   const [health, items, runs, gates] = await Promise.all([
-    api.get('/api/health', signal), api.get('/api/items', signal), api.get('/api/runs', signal), api.get('/api/gates?open=1', signal),
+    api.get('/api/health', signal), api.get(`/api/items${repo === undefined ? '' : `?repository=${encodeURIComponent(repo)}`}`, signal), api.get('/api/runs', signal), api.get('/api/gates?open=1', signal),
   ]);
-  return { main: health.main, items, runs, gates };
+  return { main: null, items, runs: repo === undefined ? runs : runs.filter((r: Run) => r.repository === repo), gates, repositories: health.repositories };
 }
 
 /** Passes every frame through; `onMain` runs first for each main.red/main.green, which carry no item and so no scope. */
@@ -489,10 +490,41 @@ async function* seeMain(source: AsyncGenerator<Frame>, onMain: (e: FactoryEvent)
   }
 }
 
-/** The main health a persisted `main.red`/`main.green` event records; undefined for any other event. */
-function mainOf(e: FactoryEvent): MainHealth | undefined {
-  if (e.item_id !== null || (e.type !== 'main.red' && e.type !== 'main.green')) return undefined;
-  return { sha: String((e.data as Record<string, unknown>).sha ?? ''), status: e.type === 'main.red' ? 'red' : 'green', checked_at: e.at };
+/** The repository and main health a persisted `main.red`/`main.green` event records; undefined for any other event, or one from before D-175 (no repository). */
+function mainOf(e: FactoryEvent): { repository: string; main: MainHealth } | undefined {
+  const d = e.data as Record<string, unknown>;
+  if (e.item_id !== null || (e.type !== 'main.red' && e.type !== 'main.green') || typeof d.repository !== 'string') return undefined;
+  return { repository: d.repository, main: { sha: String(d.sha ?? ''), status: e.type === 'main.red' ? 'red' : 'green', checked_at: e.at } };
+}
+
+/** `--repo NAME` must name a registered repository: its health entry. */
+async function repoHealth(api: Client, name: string, signal?: AbortSignal): Promise<RepositoryHealth> {
+  const found = ((await api.get('/api/health', signal)).repositories as RepositoryHealth[]).find((r) => r.name === name);
+  if (!found) throw new ApiError(404, 'not_found', `no repository named ${name}; see factory repo list`);
+  return found;
+}
+
+/**
+ * Frames of items in repository `name`, and its main.red/main.green; others are dropped. An item's repository is read once (`item.created`
+ * carries it) and read again after an `item.updated` that changed it; an activity frame's run names its repository.
+ */
+async function* inRepository(api: Client, name: string, source: AsyncGenerator<Frame>, signal: AbortSignal): AsyncGenerator<Frame> {
+  const items = new Map<number, string | null>();
+  const runs = new Map<number, string | null>();
+  for await (const f of source) {
+    if (f.kind === 'activity') {
+      const id = f.activity.run_id;
+      if (!runs.has(id)) runs.set(id, (await retryTransient<RunDetail>(() => api.get(`/api/runs/${id}`, signal), signal)).run.repository);
+      if (runs.get(id) === name) yield f;
+      continue;
+    }
+    const e = f.event;
+    if (e.item_id === null) { if (mainOf(e)?.repository === name) yield f; continue; }
+    if (e.type === 'item.created') items.set(e.item_id, (e.data.repository as string | null | undefined) ?? null);
+    else if (e.type === 'item.updated' && 'repository_id' in e.data) items.delete(e.item_id);
+    if (!items.has(e.item_id)) items.set(e.item_id, (await retryTransient<ItemDetail>(() => api.get(`/api/items/${e.item_id}`, signal), signal)).item.repository);
+    if (items.get(e.item_id) === name) yield f;
+  }
 }
 
 /** Set by Ctrl-C in `watch`: its pending stdout write (an idle reader, a full pipe) would otherwise keep the process alive after `watch` returns 0. */
@@ -501,27 +533,31 @@ let interrupted = false;
 /** Longest wait for a run's template before its event shows the stored node name (D-178). */
 const LABEL_LOOKUP_MS = 2000;
 
-async function watch(api: Client, ids: number[], activity: boolean, json: boolean, reportStatus: boolean): Promise<number> {
+async function watch(api: Client, ids: number[], repo: string | undefined, activity: boolean, json: boolean, reportStatus: boolean): Promise<number> {
   const ac = new AbortController();
   const stop = () => { interrupted = true; ac.abort(); };
   process.once('SIGINT', stop);
   // A full pipe stops frame reading (so neither live output nor a reconnect replay piles up in memory) until it drains; SIGINT ends the wait.
   const emit = async (s: string) => { if (!process.stdout.write(s + '\n')) await once(process.stdout, 'drain', { signal: ac.signal }); };
   try {
+    if (repo !== undefined) await repoHealth(api, repo, ac.signal);
     const seq = await latestSeq(api, ac.signal);
     const scope = ids.length ? await resolveScope(api, ids, ac.signal) : undefined;
     const source = api.follow(seq, ac.signal);
     // herdr status only on a terminal: the OSC bytes would otherwise land in a pipe or file as text. Written only when the state changes.
     const herdr = reportStatus && process.stdout.isTTY === true;
     let reported: ReportedState | undefined;
-    // Last known main: a daemon that restarted answers `main: null` until its first check, which must not clear a red. While health is
-    // unknown the persisted main.red/main.green transition decides, so a green replayed after a restart still clears the error.
-    let lastMain: MainHealth | null = null;
+    // Last known main per repository: a daemon that restarted answers `main: null` until a repository's first check, which must not clear a red.
+    // While health is unknown the persisted main.red/main.green transition decides, so a green replayed after a restart still clears the error.
+    // A red repository (the --repo one, else any) puts the scope in error.
+    const mains = new Map<string, MainHealth>();
     const reportState = async (e?: FactoryEvent) => {
-      if (e) lastMain = mainOf(e) ?? lastMain;
-      const snap = await retryTransient(() => statusSnapshot(api, ac.signal), ac.signal);
-      lastMain = snap.main ?? lastMain;
-      const state = deriveStatus({ ...snap, main: lastMain }, ids);
+      const m = e && mainOf(e);
+      if (m) mains.set(m.repository, m.main);
+      const { repositories, ...snap } = await retryTransient(() => statusSnapshot(api, ac.signal, repo), ac.signal);
+      for (const r of repositories) if (r.main) mains.set(r.name, r.main);
+      const seen = [...mains].filter(([name]) => repo === undefined || name === repo).map(([, h]) => h);
+      const state = deriveStatus({ ...snap, main: seen.find((h) => h.status === 'red') ?? seen[0] ?? null }, ids);
       if (state !== reported) { reported = state; process.stdout.write(statusSequence(state)); }
     };
     if (herdr) await reportState();
@@ -540,7 +576,8 @@ async function watch(api: Client, ids: number[], activity: boolean, json: boolea
       }
       return nodeLabel(template, node);
     };
-    for await (const f of scope ? scope.frames(events) : events) { // the scope drops events and activity of other items
+    const scoped = scope ? scope.frames(events) : events; // the scope drops events and activity of other items
+    for await (const f of repo === undefined ? scoped : inRepository(api, repo, scoped, ac.signal)) {
       const time = (f.kind === 'event' ? f.event.at : f.activity.at).slice(11, 19);
       if (f.kind === 'event') {
         const e = f.event;
@@ -682,11 +719,22 @@ function printActions(g: GateView): void {
   }
 }
 
-async function status(api: Client, json: boolean, pos: string[]): Promise<number> {
+async function status(api: Client, json: boolean, repo: string | undefined, pos: string[]): Promise<number> {
   if (pos.length) throw new UsageError('status takes no positional arguments');
-  const { main }: { main: MainHealth | null } = await api.get('/api/health');
-  const items: ItemSummary[] = await api.get('/api/items');
-  const gates: GateView[] = await api.get('/api/gates?open=1');
+  const repositories: RepositoryHealth[] = repo === undefined ? (await api.get('/api/health')).repositories : [await repoHealth(api, repo)];
+  const items: ItemSummary[] = await api.get(`/api/items${repo === undefined ? '' : `?repository=${encodeURIComponent(repo)}`}`);
+  const runItem = new Map<number, number>();
+  let gates: GateView[] = await api.get('/api/gates?open=1');
+  if (repo !== undefined) { // a gate belongs to its run's repository
+    const runRepo = new Map<number, string | null>();
+    for (const g of gates) {
+      if (runRepo.has(g.run_id)) continue;
+      const r = ((await api.get(`/api/runs/${g.run_id}`)) as RunDetail).run;
+      runRepo.set(r.id, r.repository);
+      runItem.set(r.id, r.item_id);
+    }
+    gates = gates.filter((g) => runRepo.get(g.run_id) === repo);
+  }
   const counts: Record<string, number> = {};
   for (const i of items) counts[i.status] = (counts[i.status] ?? 0) + 1;
   const active = [];
@@ -703,13 +751,12 @@ async function status(api: Client, json: boolean, pos: string[]): Promise<number
   }
   const waiting = items.filter((i) => i.status === 'queued' && i.open_deps > 0)
     .map((i) => ({ id: i.id, project_key: i.project_key, project_seq: i.project_seq, title: i.title, open_deps: i.open_deps }));
-  if (json) { out(JSON.stringify({ main, counts, active, gates, waiting })); return 0; }
-  out(main ? `main: ${main.status} @ ${main.sha.slice(0, 7)}` : 'main: unchecked');
+  if (json) { out(JSON.stringify({ repositories, counts, active, gates, waiting })); return 0; }
+  for (const r of repositories) out(`${r.name} main: ${r.main?.status ?? 'unchecked'}${r.error !== undefined ? ` (down: ${oneLine(r.error)})` : ''}`);
   out(Object.entries(counts).map(([k, n]) => `${k}: ${n}`).join('  ') || 'no items');
   if (active.length) out('active:');
   for (const a of active) out(`  ${ref(a)} ${a.title} run ${a.run_id ?? '-'}${a.node ? ` node ${nodeLabel(templateOf.get(a.run_id!), a.node)}` : ''}${a.pr_url ? ` ${a.pr_url}` : ''}`);
   const byId = new Map(items.map((i) => [i.id, i]));
-  const runItem = new Map<number, number>();
   if (gates.length) out('open gates:');
   for (const g of gates) {
     if (!runItem.has(g.run_id)) runItem.set(g.run_id, ((await api.get(`/api/runs/${g.run_id}`)) as RunDetail).run.item_id);
@@ -774,35 +821,6 @@ function printTree(items: BatchItem[]): void {
   }
 }
 
-/** Same directory on disk (symlinks resolved); a path that does not exist here is not this repo. */
-function sameDir(a: string, b: string): boolean {
-  try { return realpathSync(a) === realpathSync(b); } catch { return false; }
-}
-
-/**
- * A client for the port in the user config (D-175). Its first request reads `/api/health` and
- * fails with exit 1 when the daemon there serves another repository; a health without `root` (a daemon from before D-173) is not checked.
- * Lazy, so argument errors are still reported without a daemon.
- */
-function rootChecked(root: string | undefined): Client {
-  const port = loadUserConfig(userConfigFile()).port;
-  const api = createClient(port);
-  let checked: Promise<void> | undefined;
-  const check = () => (checked ??= api.get('/api/health').then(({ root: theirs }) => {
-    if (root !== undefined && typeof theirs === 'string' && !sameDir(theirs, root)) { // outside any repository there is nothing to compare
-      throw new ApiError(409, 'wrong_daemon', `the daemon on port ${port} serves ${theirs}, not ${root}. Start this repository's daemon, or pass --port to talk to the other daemon on purpose.`);
-    }
-  }, (e) => { checked = undefined; throw e; })); // unreachable is retried by callers that retry
-  return {
-    get: async (path, signal) => { await check(); return api.get(path, signal); },
-    text: async (path) => { await check(); return api.text(path); },
-    post: async (path, body) => { await check(); return api.post(path, body); },
-    patch: async (path, body) => { await check(); return api.patch(path, body); },
-    del: async (path) => { await check(); return api.del(path); },
-    async *follow(after, signal) { await check(); yield* api.follow(after, signal); },
-  };
-}
-
 async function init(v: Record<string, string | boolean | undefined>, port: number | undefined, pos: string[]): Promise<number> {
   if (port !== undefined) throw new UsageError(`init takes no --port: the daemon's port is "port" in the user config, ${userConfigFile()}`);
   if (pos.length) throw new UsageError('init takes no positional arguments');
@@ -840,7 +858,7 @@ async function init(v: Record<string, string | boolean | undefined>, port: numbe
   return 0;
 }
 
-/** The registry is the daemon's, not a repository's: no root check; the port is --port or the user config's. */
+/** The registry is the daemon's, not a repository's; the port is --port or the user config's. */
 async function repo(v: Record<string, string | boolean | undefined>, port: number | undefined, pos: string[]): Promise<number> {
   const [sub, ...args] = pos;
   if (sub !== undefined && /^\d+$/.test(sub)) {

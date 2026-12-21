@@ -1,15 +1,29 @@
 import { TONE } from '@/components/status-badge';
 import { Badge } from '@/components/ui/badge';
-import { api } from '@/lib/api';
+import { api, type RepositoryHealth } from '@/lib/api';
 import { useResource } from '@/lib/events';
 
-// Red main blocks all dispatch (D-46); say so. Green or not yet checked stays quiet (HMI: only abnormal shows).
-export function MainHealthIndicator() {
-  const main = useResource(api.health(), { refetchOn: ['main.red', 'main.green'] }).data?.main;
-  if (main?.status !== 'red') return null;
+/** One repository's main health. A red main blocks that repository's dispatch (D-46, D-175); a repository that is down is abnormal too. `named`: prefix its name. */
+export function RepositoryMainBadge({ repo, named = false }: { repo: RepositoryHealth; named?: boolean }) {
+  const { main, error } = repo;
+  const abnormal = main?.status === 'red' || error !== undefined;
+  const title = error !== undefined ? `${repo.name} is down: ${error}`
+    : main ? `origin/main ${main.sha.slice(0, 7)} ${main.status === 'red' ? 'failed its checks at' : 'passed its checks at'} ${main.checked_at}`
+    : 'origin/main has not been checked yet';
   return (
-    <Badge variant="outline" className={`ml-auto border-transparent ${TONE.abnormal}`} title={`origin/main ${main.sha.slice(0, 7)} failed its checks at ${main.checked_at}`}>
-      main red · dispatch blocked
+    <Badge variant="outline" className={`border-transparent ${abnormal ? TONE.abnormal : TONE.normal}`} title={title}>
+      {named && `${repo.name} `}main: {main?.status ?? 'unchecked'}{main?.status === 'red' && ' · dispatch blocked'}{error !== undefined && ' · down'}
     </Badge>
+  );
+}
+
+// One entry per registered repository (D-175), in the header.
+export function MainHealthIndicator() {
+  const repositories = useResource(api.health(), { refetchOn: ['main.red', 'main.green', 'repository.created', 'repository.deleted'] }).data?.repositories;
+  if (!repositories?.length) return null;
+  return (
+    <div className="ml-auto flex flex-wrap items-center justify-end gap-2" data-testid="main-health">
+      {repositories.map((r) => <RepositoryMainBadge key={r.name} repo={r} named />)}
+    </div>
   );
 }

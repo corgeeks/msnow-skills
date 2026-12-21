@@ -237,7 +237,7 @@ test('undep removes a dependency; missing edge exits 1', async () => {
 
 test('status --json and show --json keys; show 999', async () => {
   assert.equal(await run('status', '--json'), 0, stderr);
-  assert.deepEqual(Object.keys(JSON.parse(stdout)).sort(), ['active', 'counts', 'gates', 'waiting']);
+  assert.deepEqual(Object.keys(JSON.parse(stdout)).sort(), ['active', 'counts', 'gates', 'repositories', 'waiting']);
   stdout = '';
   assert.equal(await run('show', '1', '--json'), 0, stderr);
   assert.deepEqual(Object.keys(JSON.parse(stdout)).sort(), ['base', 'children', 'dependents', 'deps', 'item', 'outputs', 'runs']);
@@ -528,14 +528,14 @@ test('watch <id> --report-status keeps a red main while health reports none, and
   try {
     const p = cli(['watch', String(parent), '--report-status', '--port', pp]);
     await until(() => states().includes('idle'));
-    store.recordEvent('main.red', { sha: 'r' });
+    store.recordEvent('main.red', { repository: 'hm', sha: 'r' });
     await until(() => states().includes('error'));
     store.createItem({ title: 'HMC1', parent_id: parent });
     await until(() => stdout.includes('HMC1'));
     store.createItem({ title: 'HMC2', parent_id: parent }); // handled after HMC1's refresh, so its line means HMC1 was refreshed
     await until(() => stdout.includes('HMC2'));
     assert.deepEqual(states(), ['idle', 'error']);
-    store.recordEvent('main.green', { sha: 'g' }); // health still answers `main: null`: the persisted transition decides
+    store.recordEvent('main.green', { repository: 'hm', sha: 'g' }); // health still answers `main: null`: the persisted transition decides
     await until(() => states().length === 3);
     sigint();
     assert.equal(await p, 0, stderr);
@@ -545,6 +545,70 @@ test('watch <id> --report-status keeps a red main while health reports none, and
     px.close();
     Object.defineProperty(process.stdout, 'isTTY', tty ?? { value: undefined, configurable: true });
   }
+});
+
+/** A daemon view over the shared store whose health reports `main` for the repositories `sa` (red) and `sb` (not yet checked). */
+async function healthDaemon() {
+  const served = { root: os.tmpdir(), mainDir: os.tmpdir(), config: DEFAULT_CONFIG };
+  const repositories = () => [
+    { name: 'sa', path: '/tmp/sa', main: { sha: 'abc1234def', status: 'red' as const, checked_at: '' } },
+    { name: 'sb', path: '/tmp/sb', main: null, error: 'config\nbroken' },
+  ];
+  const px = createApiServer({ store, bus, uiDir: os.tmpdir(), maxParallel: 1, config: DEFAULT_CONFIG, artifactsDir: os.tmpdir(), repos: () => ({ ...oneRepository(store, served), repositories }) });
+  await new Promise<void>((r) => px.listen(0, '127.0.0.1', r));
+  return { px, pp: String((px.address() as AddressInfo).port) };
+}
+
+test('status prints a main line per repository; --repo keeps that repository\'s items, gates and health, and an unknown one is an error', async () => {
+  store.createRepository({ name: 'sa', path: '/tmp/sa' });
+  store.createRepository({ name: 'sb', path: '/tmp/sb' });
+  const { px, pp } = await healthDaemon();
+  try {
+    const a = await add('--title', 'SAI', '--repo', 'sa');
+    const b = await add('--title', 'SBI', '--repo', 'sb');
+    const ga = store.openGate({ run_id: store.createRun({ item_id: a, template: 'change' }).id, node: 'n', kind: 'plan', question: 'qa?' });
+    const gb = store.openGate({ run_id: store.createRun({ item_id: b, template: 'change' }).id, node: 'n', kind: 'plan', question: 'qb?' });
+    assert.equal(await cli(['status', '--port', pp]), 0, stderr);
+    assert.match(stdout, /^sa main: red\nsb main: unchecked \(down: config\\nbroken\)\n/);
+    assert.match(stdout, /qa\?/); assert.match(stdout, /qb\?/);
+    assert.equal(await cli(['status', '--repo', 'sb', '--port', pp]), 0, stderr);
+    assert.match(stdout, /^sb main: unchecked/); assert.doesNotMatch(stdout, /sa main/);
+    assert.match(stdout, /qb\?/); assert.doesNotMatch(stdout, /qa\?/);
+    assert.equal(await cli(['status', '--repo', 'sa', '--json', '--port', pp]), 0, stderr);
+    const j = JSON.parse(stdout);
+    assert.deepEqual(j.repositories.map((r: { name: string }) => r.name), ['sa']);
+    assert.deepEqual(j.gates.map((g: { id: number }) => g.id), [ga.id]);
+    assert.equal(await cli(['status', '--repo', 'nope', '--port', pp]), 1);
+    assert.match(stderr, /^not_found: no repository named nope/);
+    store.decideGate(ga.id, 'approve'); store.decideGate(gb.id, 'approve');
+  } finally { px.closeAllConnections(); px.close(); dropRepositories(); }
+});
+
+test('watch --repo shows the events of that repository\'s items, and its main events only', async () => {
+  store.createRepository({ name: 'wa', path: '/tmp/wa' });
+  store.createRepository({ name: 'wb', path: '/tmp/wb' });
+  try {
+    stderr = '';
+    assert.equal(await run('watch', '--repo', 'nope'), 1);
+    assert.match(stderr, /^not_found: no repository named nope/);
+    const moved = await add('--title', 'moved', '--repo', 'wb');
+    const base = connects;
+    const p = run('watch', '--repo', 'wa', '--json');
+    await connected(base);
+    const inA = store.createItem({ title: 'in a', repository_id: store.getRepositoryByName('wa').id }).id; // (`add` would reset the captured stdout)
+    store.createItem({ title: 'in b', repository_id: store.getRepositoryByName('wb').id });
+    store.recordEvent('main.red', { repository: 'wb', sha: 'b' });
+    store.recordEvent('main.red', { repository: 'wa', sha: 'a' });
+    store.updateItem(moved, { repository_id: store.getRepositoryByName('wa').id }); // an item that changes repository enters the view from then on
+    store.updateItem(moved, { title: 'moved now' });
+    await until(() => stdout.includes('moved now'));
+    sigint();
+    assert.equal(await p, 0, stderr);
+    const seen = stdout.trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(seen.map((e) => [e.type, e.item_id, e.data.repository ?? e.data.title ?? 'repository_id']), [
+      ['item.created', inA, 'wa'], ['main.red', null, 'wa'], ['item.updated', moved, 'repository_id'], ['item.updated', moved, 'moved now'],
+    ]);
+  } finally { dropRepositories(); }
 });
 
 test('watch resumes after a dropped connection without duplicate or missing seqs', async () => {

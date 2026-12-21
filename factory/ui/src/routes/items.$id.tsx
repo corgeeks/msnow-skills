@@ -83,7 +83,7 @@ function Page() {
   const { item } = data;
   const label = itemLabel(item);
   const fields: [string, ReactNode][] = [
-    ['Project', item.project_key && <Link to="/projects/$key" params={{ key: item.project_key }} className={linkCls}>{item.project_key}</Link>], ['Key', label],
+    ['Repository', item.repository], ['Project', item.project_key && <Link to="/projects/$key" params={{ key: item.project_key }} className={linkCls}>{item.project_key}</Link>], ['Key', label],
     ['Tier', item.tier], ['Priority', item.priority], ['Opened', formatTime(item.created_at)], ['Closed', formatTime(item.closed_at)],
     ['Updated', formatTime(item.updated_at)], ['Spec', item.spec_path], ['Test command', item.test_cmd], ['Source', item.source_ref],
   ];

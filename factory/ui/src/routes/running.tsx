@@ -3,13 +3,13 @@ import { InlineMarkdown } from '@/components/markdown';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { FlowGraph } from '@/components/flow/flow-graph';
 import { Inline, Stack, Surface } from '@/components/layout';
-import { StatusBadge, TONE } from '@/components/status-badge';
-import { Badge } from '@/components/ui/badge';
+import { StatusBadge } from '@/components/status-badge';
+import { RepositoryMainBadge } from '@/components/main-health';
 import { Skeleton } from '@/components/ui/skeleton';
-import { api, type ActiveRun, type Activity, type ItemSummary, type MainHealth } from '@/lib/api';
+import { api, type ActiveRun, type Activity, type ItemSummary, type RepositoryHealth } from '@/lib/api';
 import { useLatestActivity, useResource } from '@/lib/events';
 import { useActiveRuns } from '@/lib/active-runs';
-import { classify, queueReasons, stalledWhy, type Kind } from '@/lib/running';
+import { classify, groupByRepository, queueReasons, stalledWhy, type Kind } from '@/lib/running';
 import { formatCost, formatDuration } from '@/lib/format';
 import { nodeLabelOf, templateGraph, workflowNodes } from '@/lib/templates';
 
@@ -21,7 +21,8 @@ function Page() {
   const { data: health } = useResource(api.health(), { refetchOn: ['main.red', 'main.green'] });
   const activity = useLatestActivity();
   const maxParallel = health?.maxParallel;
-  const queued = useMemo(() => items && runs && queueReasons(items, runs, health?.main, maxParallel), [items, runs, health, maxParallel]); // not per activity frame or clock tick
+  const repositories = health?.repositories;
+  const queued = useMemo(() => items && runs && queueReasons(items, runs, repositories, maxParallel), [items, runs, repositories, maxParallel]); // not per activity frame or clock tick
   const [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 1000); return () => clearInterval(t); }, []); // elapsed ticks live
   if (!runs) return error ? <p className="text-destructive">{error.message}</p> : <Skeleton className="h-40 w-full" />;
@@ -29,41 +30,46 @@ function Page() {
   const running = by('running'), waiting = by('waiting'), stalled = by('stalled');
   return (
     <Stack space="300">
-      <Inline space="150">
-        <h1 className="text-2xl font-semibold">Running</h1>
-        <MainHealthBadge main={health?.main} loaded={health !== undefined} />
-      </Inline>
+      <h1 className="text-2xl font-semibold">Running</h1>
       <p data-testid="running-summary" className="text-sm text-muted-foreground">
         running {running.length} / {maxParallel ?? '?'} · waiting {waiting.length} · queued {queued?.length ?? '?'} · stalled {stalled.length}
       </p>
       <RunSection name="running" title="Running now" count={running.length} empty="Nothing running">
         <p data-testid="running-note" className="text-xs text-muted-foreground">Recorded as running. The page cannot confirm a handler is executing the node; a run whose activity line stays at "no activity yet" or stops changing may be stuck.</p>
-        {running.map((r) => <RunSurface key={r.run.id} d={r} latest={activity[r.run.id]} />)}
+        <ByRepository entries={running} repositoryOf={(r) => r.item.repository} repositories={repositories}>
+          {(rs) => rs.map((r) => <RunSurface key={r.run.id} d={r} latest={activity[r.run.id]} />)}
+        </ByRepository>
       </RunSection>
       <RunSection name="waiting" title="Waiting on you" count={waiting.length} empty="Nothing waiting on a gate">
-        {waiting.map((d) => (
-          <Surface key={d.run.id} data-run={d.run.id} title={<RunTitle d={d} />}>
-            {d.gates.filter((g) => g.closed_at === null).map((g) => (
-              <Link key={g.id} to="/runs/$id" params={{ id: String(d.run.id) }} hash={`gate-${g.id}`} className="block rounded-md border border-amber-500 px-3 py-2 text-sm underline">
-                Gate #{g.id} · {g.kind} ({nodeLabelOf(d.run.template, g.node)}): <InlineMarkdown text={g.question} plain />
-              </Link>
-            ))}
-          </Surface>
-        ))}
+        <ByRepository entries={waiting} repositoryOf={(d) => d.item.repository} repositories={repositories}>
+          {(ds) => ds.map((d) => (
+            <Surface key={d.run.id} data-run={d.run.id} title={<RunTitle d={d} />}>
+              {d.gates.filter((g) => g.closed_at === null).map((g) => (
+                <Link key={g.id} to="/runs/$id" params={{ id: String(d.run.id) }} hash={`gate-${g.id}`} className="block rounded-md border border-amber-500 px-3 py-2 text-sm underline">
+                  Gate #{g.id} · {g.kind} ({nodeLabelOf(d.run.template, g.node)}): <InlineMarkdown text={g.question} plain />
+                </Link>
+              ))}
+            </Surface>
+          ))}
+        </ByRepository>
       </RunSection>
       <RunSection name="stalled" title="Stalled" count={stalled.length} empty="Nothing stalled">
-        {stalled.map((d) => (
-          <Surface key={d.run.id} data-run={d.run.id} title={<RunTitle d={d} />}>
-            <Inline space="200" className="text-sm">
-              <span className="text-muted-foreground">item</span><StatusBadge status={d.item.status} />
-              <span className="text-muted-foreground">run</span><StatusBadge status={d.run.status} />
-              <span className="text-muted-foreground">{stalledWhy(d)}</span>
-            </Inline>
-          </Surface>
-        ))}
+        <ByRepository entries={stalled} repositoryOf={(d) => d.item.repository} repositories={repositories}>
+          {(ds) => ds.map((d) => (
+            <Surface key={d.run.id} data-run={d.run.id} title={<RunTitle d={d} />}>
+              <Inline space="200" className="text-sm">
+                <span className="text-muted-foreground">item</span><StatusBadge status={d.item.status} />
+                <span className="text-muted-foreground">run</span><StatusBadge status={d.run.status} />
+                <span className="text-muted-foreground">{stalledWhy(d)}</span>
+              </Inline>
+            </Surface>
+          ))}
+        </ByRepository>
       </RunSection>
       <RunSection name="queued" title="Queued" count={queued?.length} empty="Nothing queued" unknown={itemsError ? `Queue unavailable: ${itemsError.message}` : 'Loading queue…'}>
-        <ol className="flex flex-col gap-2">{queued?.map(({ item, why }) => <QueuedRow key={item.id} item={item} why={why} />)}</ol>
+        <ByRepository entries={queued ?? []} repositoryOf={({ item }) => item.repository} repositories={repositories}>
+          {(qs) => <ol className="flex flex-col gap-2">{qs.map(({ item, why }) => <QueuedRow key={item.id} item={item} why={why} />)}</ol>}
+        </ByRepository>
       </RunSection>
     </Stack>
   );
@@ -81,14 +87,22 @@ function RunSection({ name, title, count, empty, unknown, children }: { name: st
   );
 }
 
-function MainHealthBadge({ main, loaded }: { main: MainHealth | null | undefined; loaded: boolean }) {
-  if (!loaded) return null; // still loading
-  const red = main?.status === 'red';
+/** `entries` grouped by repository (D-175), each group under its repository's name and main health; entries without a repository come last. */
+function ByRepository<T>({ entries, repositoryOf, repositories, children }: { entries: T[]; repositoryOf: (e: T) => string | null; repositories: RepositoryHealth[] | undefined; children: (entries: T[]) => ReactNode }) {
   return (
-    <Badge variant="outline" className={`border-transparent ${red ? TONE.abnormal : TONE.normal}`}
-      title={main ? `origin/main ${main.sha.slice(0, 7)} checked ${main.checked_at}` : 'origin/main has not been checked yet'}>
-      main: {main?.status ?? 'unchecked'}{red && ' · dispatch blocked'}
-    </Badge>
+    <Stack space="200">
+      {groupByRepository(entries, repositoryOf).map(({ repository, entries: es }) => {
+        const repo = repositories?.find((r) => r.name === repository);
+        return (
+          <div key={repository ?? ''} data-repository={repository ?? ''}>
+            <Stack space="100">
+              <h3 className="flex items-center gap-2 text-sm font-semibold">{repository ?? 'No repository'}{repo && <RepositoryMainBadge repo={repo} />}</h3>
+              {children(es)}
+            </Stack>
+          </div>
+        );
+      })}
+    </Stack>
   );
 }
 

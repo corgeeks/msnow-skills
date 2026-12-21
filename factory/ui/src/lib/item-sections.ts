@@ -21,7 +21,7 @@ export type Section = { head: SectionRow; bucket: Bucket; progress: Progress; hi
 /** Closed items show with `?done=true` or when the Status filter selects a closed status. */
 export const doneShown = (s: ItemsSearch) => !!s.done || !!s.status?.some(closed);
 /** Filters that narrow the list (the switches and sort do not count). */
-export const isFiltered = ({ type, status, project, q }: ItemsSearch) => !!(type?.length || status?.length || project?.length || q?.trim());
+export const isFiltered = ({ type, status, project, repository, q }: ItemsSearch) => !!(type?.length || status?.length || project?.length || repository?.length || q?.trim());
 
 /** `items` is the scope (a project's items, or all). */
 export function itemSections(items: ItemSummary[], search: ItemsSearch): Section[] {
