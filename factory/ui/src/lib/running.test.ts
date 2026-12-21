@@ -32,6 +32,11 @@ test('queueReasons: each item is judged by its own repository; a held leaf takes
   ]);
 });
 
+test('queueReasons: another repository\'s queued items are never ahead, whatever their priority', () => {
+  const items = [item(1, 'c', { priority: 5 }), item(2, 'a'), item(3, 'a')];
+  assert.deepEqual(why(items, repos, running(1), 2), [[1, ['waiting for the first main check']], [2, []], [3, ['1 item ahead of it for 1 free slot']]]);
+});
+
 test('queueReasons: slots are shared by every repository; health not loaded yet is unknown capacity', () => {
   assert.deepEqual(why([item(1, 'a')], repos, running(2)), [[1, ['all 2 slots in use']]]);
   assert.deepEqual(queueReasons([item(1, 'a')], [], undefined, 2).map((q) => q.why), [['capacity unknown']]);

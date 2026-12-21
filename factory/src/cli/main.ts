@@ -8,7 +8,7 @@ import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { isBranchName, loadUserConfig } from '../shared/config.ts';
 import { installDirs, link, LinkRefused, unlink } from './link.ts';
 import { mainWorktreeRoot, userConfigFile } from '../daemon/paths.ts';
-import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type Gate, type GateView, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type Repository, type RepositoryHealth, type Run, type RunDetail, type WorkItem } from '../shared/types.ts';
+import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type Gate, type GateView, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type Repository, type RepositoryHealth, type RunDetail, type WorkItem } from '../shared/types.ts';
 import { takenAction } from '../shared/gate-actions.ts';
 import { nodeLabel } from '../shared/node-labels.ts';
 import { ApiError, createClient, DaemonUnreachableError, eventPages, latestSeq, retryTransient, type Client, type Frame } from './client.ts';
@@ -426,8 +426,8 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal, vis
     if (v) track(e);
     return v;
   }
-  /** Frames of `source` that belong to the scope (activity: runs in scope; events: placed items). */
-  async function* frames(source: AsyncGenerator<Frame>): AsyncGenerator<Frame & { late?: true }> {
+  /** Frames of `source` that belong to the scope (activity: runs in scope; events: placed items), and the item-less events `keep` accepts. */
+  async function* frames(source: AsyncGenerator<Frame>, keep?: (e: FactoryEvent) => boolean): AsyncGenerator<Frame & { late?: true }> {
     let next: Promise<IteratorResult<Frame>> | undefined;
     try {
       for (;;) {
@@ -449,7 +449,7 @@ async function resolveScope(api: Client, ids: number[], signal: AbortSignal, vis
         }
         const v = admit(f.event);
         while (ready.length) yield ready.shift()!; // released ones are older
-        if (v) yield f;
+        if (v || (f.event.item_id === null && keep?.(f.event))) yield f;
       }
     } finally { void source.return(undefined).catch(() => {}); } // queued behind a pending read; the caller's abort ends it
   }
@@ -474,12 +474,12 @@ function describe(e: FactoryEvent, node: string | null): string {
   return parts.join(' ');
 }
 
-/** The reads behind `--report-status`, all plain GETs so the caller can retry them. `/api/runs` is every run: an open gate on a finished run still blocks. `repo`: that repository's items and runs only. */
-async function statusSnapshot(api: Client, signal: AbortSignal, repo: string | undefined): Promise<StatusSnapshot & { repositories: RepositoryHealth[] }> {
+/** The reads behind `--report-status`, all plain GETs so the caller can retry them. `/api/runs` is every run: an open gate on a finished run still blocks. Every item is read: `deriveStatus` walks ancestors across repositories before it filters by one. */
+async function statusSnapshot(api: Client, signal: AbortSignal): Promise<StatusSnapshot & { repositories: RepositoryHealth[] }> {
   const [health, items, runs, gates] = await Promise.all([
-    api.get('/api/health', signal), api.get(`/api/items${repo === undefined ? '' : `?repository=${encodeURIComponent(repo)}`}`, signal), api.get('/api/runs', signal), api.get('/api/gates?open=1', signal),
+    api.get('/api/health', signal), api.get('/api/items', signal), api.get('/api/runs', signal), api.get('/api/gates?open=1', signal),
   ]);
-  return { main: null, items, runs: repo === undefined ? runs : runs.filter((r: Run) => r.repository === repo), gates, repositories: health.repositories };
+  return { main: null, items, runs, gates, repositories: health.repositories };
 }
 
 /** Passes every frame through; `onMain` runs first for each main.red/main.green, which carry no item and so no scope. */
@@ -554,10 +554,11 @@ async function watch(api: Client, ids: number[], repo: string | undefined, activ
     const reportState = async (e?: FactoryEvent) => {
       const m = e && mainOf(e);
       if (m) mains.set(m.repository, m.main);
-      const { repositories, ...snap } = await retryTransient(() => statusSnapshot(api, ac.signal, repo), ac.signal);
+      const { repositories, ...snap } = await retryTransient(() => statusSnapshot(api, ac.signal), ac.signal);
+      for (const name of mains.keys()) if (!repositories.some((r) => r.name === name)) mains.delete(name); // a removed repository's red is gone with it
       for (const r of repositories) if (r.main) mains.set(r.name, r.main);
       const seen = [...mains].filter(([name]) => repo === undefined || name === repo).map(([, h]) => h);
-      const state = deriveStatus({ ...snap, main: seen.find((h) => h.status === 'red') ?? seen[0] ?? null }, ids);
+      const state = deriveStatus({ ...snap, main: seen.find((h) => h.status === 'red') ?? seen[0] ?? null }, ids, repo);
       if (state !== reported) { reported = state; process.stdout.write(statusSequence(state)); }
     };
     if (herdr) await reportState();
@@ -576,7 +577,8 @@ async function watch(api: Client, ids: number[], repo: string | undefined, activ
       }
       return nodeLabel(template, node);
     };
-    const scoped = scope ? scope.frames(events) : events; // the scope drops events and activity of other items
+    // the scope drops events and activity of other items, and every item-less event but the --repo repository's main events
+    const scoped = scope ? scope.frames(events, repo === undefined ? undefined : (e) => mainOf(e)?.repository === repo) : events;
     for await (const f of repo === undefined ? scoped : inRepository(api, repo, scoped, ac.signal)) {
       const time = (f.kind === 'event' ? f.event.at : f.activity.at).slice(11, 19);
       if (f.kind === 'event') {

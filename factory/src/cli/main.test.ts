@@ -520,7 +520,9 @@ test('watch --report-status sees a watched open gate past the 100 open gates of 
 test('watch <id> --report-status keeps a red main while health reports none, and clears on main.green even then', async () => {
   const parent = await add('--title', 'HMP');
   // a second daemon view over the same store; its health reports no main (D-175 moved it per repository), so the persisted transitions decide
-  const px = createApiServer({ store, bus, uiDir: os.tmpdir(), maxParallel: 1, config: DEFAULT_CONFIG, artifactsDir: os.tmpdir(), repos: () => undefined });
+  const served = { root: os.tmpdir(), mainDir: os.tmpdir(), config: DEFAULT_CONFIG };
+  const repos = { ...oneRepository(store, served), repositories: () => [{ name: 'hm', path: '/tmp/hm', main: null }] }; // registered, not yet checked
+  const px = createApiServer({ store, bus, uiDir: os.tmpdir(), maxParallel: 1, config: DEFAULT_CONFIG, artifactsDir: os.tmpdir(), repos: () => repos });
   await new Promise<void>((r) => px.listen(0, '127.0.0.1', r));
   const pp = String((px.address() as AddressInfo).port);
   const tty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
@@ -609,6 +611,55 @@ test('watch --repo shows the events of that repository\'s items, and its main ev
       ['item.created', inA, 'wa'], ['main.red', null, 'wa'], ['item.updated', moved, 'repository_id'], ['item.updated', moved, 'moved now'],
     ]);
   } finally { dropRepositories(); }
+});
+
+test('watch <id> --repo keeps that repository\'s main events beside the id scope', async () => {
+  store.createRepository({ name: 'wa', path: '/tmp/wa' });
+  store.createRepository({ name: 'wb', path: '/tmp/wb' });
+  try {
+    const parent = store.createItem({ title: 'scoped', repository_id: store.getRepositoryByName('wa').id }).id;
+    const base = connects;
+    const p = run('watch', String(parent), '--repo', 'wa', '--json');
+    await connected(base);
+    store.recordEvent('main.red', { repository: 'wb', sha: 'b' });
+    store.recordEvent('main.red', { repository: 'wa', sha: 'a' });
+    store.createItem({ title: 'scoped child', parent_id: parent });
+    await until(() => stdout.includes('scoped child'));
+    sigint();
+    assert.equal(await p, 0, stderr);
+    assert.deepEqual(stdout.trim().split('\n').map((l) => { const e = JSON.parse(l); return [e.type, e.data.repository]; }), [['main.red', 'wa'], ['item.created', 'wa']]);
+  } finally { dropRepositories(); }
+});
+
+test('status and watch without --port use the user config\'s port from either repository checkout and from outside any', async () => {
+  const real = (p: string) => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), p)));
+  const checkout = () => { const d = real('factory-cli-co-'); execFileSync('git', ['init', '-q', d]); return d; };
+  const [a, b, outside] = [checkout(), checkout(), real('factory-cli-out-')];
+  store.createRepository({ name: 'ca', path: a });
+  store.createRepository({ name: 'cb', path: b });
+  const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'factory-cli-xdg-'));
+  fs.mkdirSync(path.join(cfg, 'corgeek.net/software-factory'), { recursive: true });
+  fs.writeFileSync(path.join(cfg, 'corgeek.net/software-factory/config.json'), JSON.stringify({ port: Number(port) }));
+  const saved = { xdg: process.env.XDG_CONFIG_HOME, cwd: process.cwd() };
+  process.env.XDG_CONFIG_HOME = cfg;
+  try {
+    for (const dir of [a, b, outside]) {
+      process.chdir(dir);
+      assert.equal(await cli(['status']), 0, stderr);
+      assert.match(stdout, /^ca main: unchecked\ncb main: unchecked\n/);
+      assert.equal(await cli(['status', '--repo', 'cb']), 0, stderr);
+      assert.match(stdout, /^cb main: unchecked\n/);
+      const base = connects;
+      const p = cli(['watch', '--repo', 'ca']);
+      await connected(base);
+      sigint();
+      assert.equal(await p, 0, stderr);
+    }
+  } finally {
+    process.chdir(saved.cwd);
+    if (saved.xdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = saved.xdg;
+    dropRepositories();
+  }
 });
 
 test('watch resumes after a dropped connection without duplicate or missing seqs', async () => {

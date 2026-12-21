@@ -20,7 +20,7 @@ export interface Facts {
   currentBranch: string;
   /** Protection and rulesets on the base branch, as `gh api` reports them, or why they were not read. */
   mainProtection: string;
-  port: { port: number; source: 'config' | 'default'; free: boolean; health: { repositories: string[] } | null; error?: string };
+  port: { port: number; source: 'config' | 'default'; free: boolean; health: { root: string | null; repositories: string[] } | null; error?: string };
   firstFreePort: number;
   testCommands: string[];
   architectureDocs: string[];
@@ -95,12 +95,12 @@ function isFree(port: number): Promise<boolean> {
   return promise;
 }
 
-async function health(port: number): Promise<{ repositories: string[] } | null> {
+async function health(port: number): Promise<{ root: string | null; repositories: string[] } | null> {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(2000) });
     if (!r.ok) return null;
     const j = await r.json().catch(() => null);
-    return { repositories: Array.isArray(j?.repositories) ? j.repositories.map((r: { name?: unknown }) => String(r.name)) : [] };
+    return { root: typeof j?.root === 'string' ? j.root : null, repositories: Array.isArray(j?.repositories) ? j.repositories.map((r: { name?: unknown }) => String(r.name)) : [] };
   } catch { return null; }
 }
 
