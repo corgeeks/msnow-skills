@@ -63,6 +63,7 @@ export function createEngine(deps: EngineDeps) {
   const inFlight = new Map<number, Promise<void>>();
   const contexts = new Map<number, RepoContext>(); // by repository id
   const adding = new Set<string>(); // names and paths being added
+  const removing = new Map<string, Promise<void>>(); // name → its dropped context's main-worktree removal, awaited by a re-add of that name
   let stopped = false;
   let ticking: Promise<void> | undefined;
   let again = false;
@@ -158,16 +159,22 @@ export function createEngine(deps: EngineDeps) {
     } catch (e) { log(`failing run ${runId} failed`, e); }
   }
 
+  /** Why a run of this repository cannot run now (unknown or down), or undefined when it can. */
+  function nowhere(repositoryId: number | null): string | undefined {
+    const c = contextOf(repositoryId);
+    if (!c) return repositoryId === null ? 'the run has no repository' : `repository #${repositoryId} is not registered`;
+    if (!c.setup) return `repository ${c.repository.name} is down: ${c.error}`;
+  }
+
   function launch(runId: number) {
     if (stopped || inFlight.has(runId)) return;
     const run = store.getRun(runId);
     // Unsupported (e.g. persisted by a newer build), or nowhere to run: the run's repository is unknown or down.
     const runner = Object.hasOwn(runners, run.template) ? runners[run.template] : undefined;
-    const c = contextOf(run.repository_id);
     if (!runner) return failRun(runId, `unsupported template '${run.template}'`);
-    if (!c) return failRun(runId, run.repository_id === null ? 'the run has no repository' : `repository #${run.repository_id} is not registered`);
-    if (!c.setup) return failRun(runId, `repository ${c.repository.name} is down: ${c.error}`);
-    const { config: rc, paths, forge } = c.setup;
+    const why = nowhere(run.repository_id);
+    if (why) return failRun(runId, why);
+    const { config: rc, paths, forge } = contextOf(run.repository_id)!.setup!;
     const p = runner({ store, bus, runSession: deps.runSession, worktrees: wt, config: rc, paths, forge, runId, stopped: () => stopped })
       .catch((e) => log(`run ${runId} failed`, e))
       .finally(() => inFlight.delete(runId));
@@ -318,9 +325,9 @@ export function createEngine(deps: EngineDeps) {
         } else if (run.status === 'paused') {
           const gates = store.listGates({ run_id: run.id });
           const last = gates.reduce<(typeof gates)[number] | undefined>((m, g) => (!m || g.id > m.id ? g : m), undefined);
-          if (run.repository_id === null) {
-            // Nowhere to run it, ever: its open gates are closed (nothing left to decide) so the item is released, then the run fails.
-            const why = 'the run has no repository';
+          const why = nowhere(run.repository_id);
+          if (why) {
+            // Nowhere to run it: its open gates are closed (nothing left to decide) so the item is released, then the run fails.
             for (const g of store.listGates({ run_id: run.id, open: true })) store.decideGate(g.id, 'reject', why);
             failRun(run.id, why);
           } else if (last?.closed_at) launch(run.id);
@@ -347,7 +354,10 @@ export function createEngine(deps: EngineDeps) {
       if (adding.has(r.name) || adding.has(r.path)) throw new ConflictError(`repository ${r.name} (${r.path}) is being added`);
       adding.add(r.name).add(r.path);
       let setup: RepoSetup;
-      try { setup = await deps.openRepository(r); } finally { adding.delete(r.name); adding.delete(r.path); }
+      try {
+        await removing.get(r.name); // a removed repository of that name: its main worktree is gone before this one is opened
+        setup = await deps.openRepository(r);
+      } finally { adding.delete(r.name); adding.delete(r.path); }
       let repo: Repository;
       try { repo = store.createRepository(r); } catch (e) {
         await setup.forge.removeMainWorktree().catch((e2) => log(`removing the main worktree of ${r.name} failed`, e2));
@@ -362,7 +372,10 @@ export function createEngine(deps: EngineDeps) {
       for (const [id, c] of contexts) {
         if (c.repository.name !== name) continue;
         contexts.delete(id);
-        c.setup?.forge.removeMainWorktree().catch((e) => log(`removing the main worktree of ${name} failed`, e));
+        const p = c.setup?.forge.removeMainWorktree().catch((e) => log(`removing the main worktree of ${name} failed`, e));
+        if (!p) continue;
+        removing.set(name, p);
+        void p.finally(() => { if (removing.get(name) === p) removing.delete(name); });
       }
     },
     /** Every registered repository with its main health, and its error while it is down. */
