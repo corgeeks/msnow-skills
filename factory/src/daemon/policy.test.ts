@@ -33,6 +33,7 @@ const GH_API = /^Refused: a `gh api` write .*read with GET/;
 const CRED = /^Refused: reading .*, a credential file\. Sessions work without credentials/;
 const FACTORY_DIR = /^Refused: .*: it writes .*, in or around \.factory\/ .*Put review material in \/repo\/\.factory\/artifacts\/runs\/7/;
 const USER_DIR = /^Refused: .*: it writes .*, in or around the factory's user config or state directory/;
+const FACTORY_DIR_STATE = /in or around \.factory\/ .*Put review material in \/home\/u\/\.local\/state\/corgeek\.net\/software-factory\/artifacts\/runs\/7/;
 const UNKNOWN_READ = /^Refused: .* reads a path known only at run time, so the policy cannot rule out a credential file\. Spell the path out literally/;
 const UNKNOWN = /^Refused: .* writes to a path known only at run time.*Spell the path out literally/;
 const RO = /^Refused: .*session is read-only.*; report it in your final message instead/;
@@ -373,11 +374,41 @@ const TABLE: Row[] = [
   ['all', ['web_search', { query: 'node test runner' }], 'allow'],
 ];
 
-for (const [who, call, expect] of TABLE) {
+// D-175: the worktree and the staging dir live in the state directory; there the session writes only to those two.
+const STATE = '/home/u/.local/state/corgeek.net/software-factory';
+const stateCtx: PolicyContext = { ...ctx, worktree: `${STATE}/repos/repo/worktrees/9-1`, artifactsDir: `${STATE}/artifacts/runs/7` };
+const STATE_TABLE: Row[] = [
+  ['build', ['write', { path: 'src/a.ts', content: '' }], 'allow'],
+  ['build', `echo x > ${STATE}/repos/repo/worktrees/9-1/notes.md && rm -rf build`, 'allow'],
+  ['build', `cp shot.png ${STATE}/artifacts/runs/7/`, 'allow'],
+  ['stage', `cp shot.png ${STATE}/artifacts/runs/7/`, 'allow'],
+  ['ro', ['write', { path: `${STATE}/repos/repo/worktrees/9-1/a.ts`, content: '' }], RO],
+  // the repository's own .factory/, and the worktree's
+  ['build', 'cp notes.md /repo/.factory/learnings.local.md', FACTORY_DIR_STATE],
+  ['build', ['write', { path: '.factory/config.json', content: '{}' }], FACTORY_DIR_STATE],
+  ['build', `rm -rf ${STATE}/repos/repo/worktrees/9-1`, FACTORY_DIR_STATE],
+  // the database
+  ['build', ['write', { path: `${STATE}/factory.db`, content: '' }], USER_DIR],
+  ['build', `sqlite3 ${STATE}/factory.db 'delete from runs'`, USER_DIR],
+  ['build', 'rm ../../../../factory.db-wal', USER_DIR],
+  // another run's worktree, of this repository or another
+  ['build', ['write', { path: `${STATE}/repos/repo/worktrees/3-1/src/a.ts`, content: '' }], USER_DIR],
+  ['build', 'echo x > ../3-1/a.ts', USER_DIR],
+  ['build', `rm -rf ${STATE}/repos/other/worktrees`, USER_DIR],
+  // another repository's main, and every main
+  ['build', ['write', { path: `${STATE}/repos/other/main/README.md`, content: '' }], USER_DIR],
+  ['build', `cp a.ts ${STATE}/repos/other/main/a.ts`, USER_DIR],
+  ['build', `rm -rf ${STATE}/repos/*/main`, USER_DIR],
+  // another run's staging dir, and the artifact store's blobs
+  ['build', `cp a.png ${STATE}/artifacts/runs/8/`, USER_DIR],
+  ['build', `rm -rf ${STATE}/artifacts/blobs`, USER_DIR],
+];
+
+for (const [table, c] of [[TABLE, ctx], [STATE_TABLE, stateCtx]] as const) for (const [who, call, expect] of table) {
   const [toolName, input] = typeof call === 'string' ? ['bash', { command: call }] : call;
-  test(`${who} ${toolName} ${JSON.stringify(input)} → ${expect === 'allow' ? 'allow' : 'deny'}`, () => {
+  test(`${c === ctx ? '' : 'state dir: '}${who} ${toolName} ${JSON.stringify(input)} → ${expect === 'allow' ? 'allow' : 'deny'}`, () => {
     for (const role of ROLES[who]) {
-      const d = decide(role, { toolName, input }, ctx);
+      const d = decide(role, { toolName, input }, c);
       if (expect === 'allow') assert.deepEqual(d, { allow: true }, role);
       else {
         if (d.allow) assert.fail(`${role}: expected a denial`);

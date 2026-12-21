@@ -6,14 +6,27 @@ import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
 import { git, gitBlob } from './git.ts';
 import { isBranchName } from '../shared/config.ts';
-import { mainWorktreeRoot } from './paths.ts';
+import { isMainWorktree } from './paths.ts';
 import { buildBudget, checkedFolder, testedSha } from './template-change.ts';
 import { costGateSpend, itemCap, stepInput } from './run-kit.ts';
 import { RouteError, challengeOf, checkProjects, learnOf, resolveRoutes } from './template-learn.ts';
 import { ConflictError, CycleError, NotFoundError, type Store } from './store.ts';
 import type { Bus } from './bus.ts';
-import { ITEM_STATUSES, PROJECT_KEY, REPO_NAME, TEMPLATES, TIERS, isCostGate, type Config, type Direction, type FactoryEvent, type Gate, type GateActionView, type GateDecision, type GateDocument, type GateView, type GateWithPr, type MainHealth } from '../shared/types.ts';
+import { ITEM_STATUSES, PROJECT_KEY, REPO_NAME, TEMPLATES, TIERS, isCostGate, type Config, type Direction, type FactoryEvent, type Gate, type GateActionView, type GateDecision, type GateDocument, type GateView, type GateWithPr, type MachineConfig, type Repository, type RepositoryHealth } from '../shared/types.ts';
 import { GATE_ACTIONS, consequenceOf, gateClass, takenAction, type GateAction, type GateLive } from '../shared/gate-actions.ts';
+
+/** A registered repository while the daemon serves it (D-175): its checkout, its main worktree in the state directory, and the user config ⊕ its own. */
+export interface ServedRepository { root: string; mainDir: string; config: Config }
+/** The daemon's repositories (the engine in production). */
+export interface Repositories {
+  /** Undefined for no repository, an unknown one, or one that is down. */
+  repository(repositoryId: number | null): ServedRepository | undefined;
+  repositories(): RepositoryHealth[];
+  /** Builds the repository's context, then commits its row; throws a ConflictError for a clash, else why it cannot be served. */
+  addRepository(r: { name: string; path: string }): Promise<Repository>;
+  /** Drops the context of a repository whose row is gone. */
+  removeRepository(name: string): void;
+}
 
 class BadRequest extends Error {}
 class TooLarge extends Error {}
@@ -135,7 +148,7 @@ function checkAction(store: Store, gateId: number, decision: GateDecision, note:
 }
 
 /** Why override is refused, or undefined if allowed: only on review-budget gates, and only if the run's latest test passed on exactly the commit the run branch points at. */
-function overrideReason(store: Store, root: string, gateId: number): string | undefined {
+function overrideReason(store: Store, root: string | undefined, gateId: number): string | undefined {
   const gate = store.getGate(gateId);
   if (gate.kind !== 'failure') return 'override applies to failure gates only';
   const run = store.getRun(gate.run_id);
@@ -143,6 +156,7 @@ function overrideReason(store: Store, root: string, gateId: number): string | un
   if (gate.node !== 'review') return `override applies to review-budget gates only, not ${gate.node}`;
   const sha = testedSha(store.listNodeRuns(run.id));
   if (!sha) return 'override needs a passing latest test with a recorded head_sha';
+  if (root === undefined) return `the run's repository is not being served, so its branch ${run.branch} cannot be checked`;
   let tip: string | undefined;
   try { tip = git(root, ['rev-parse', '--verify', `refs/heads/${run.branch}`]); } catch { /* branch missing */ }
   if (tip !== sha) return `branch ${run.branch} is at ${tip ?? 'nothing'}, not the tested commit ${sha}`;
@@ -152,8 +166,8 @@ function overrideReason(store: Store, root: string, gateId: number): string | un
  * D-179: a research gate's folder at the commit its round checked, every regular file with its size and blob. The gate's round is the iteration
  * of its `research_gate` row (one gate per row, both in order). Undefined for another gate, or when the commit is gone from this clone.
  */
-function researchFolder(store: Store, root: string, g: Gate): { dir: string; head_sha: string; files: { path: string; size: number; blob: string }[] } | undefined {
-  if (g.kind !== 'research') return undefined;
+function researchFolder(store: Store, root: string | undefined, g: Gate): { dir: string; head_sha: string; files: { path: string; size: number; blob: string }[] } | undefined {
+  if (g.kind !== 'research' || root === undefined) return undefined;
   const k = store.listRunGates(g.run_id).filter((x) => x.node === 'research_gate').findIndex((x) => x.id === g.id);
   const rows = store.listNodeRuns(g.run_id);
   const row = rows.filter((n) => n.node === 'research_gate')[k];
@@ -170,9 +184,9 @@ function researchFolder(store: Store, root: string, g: Gate): { dir: string; hea
 }
 
 /** The `document` of a research gate's view: README.md's text and the other files. */
-function gateDocument(store: Store, root: string, g: Gate): GateDocument | undefined {
+function gateDocument(store: Store, root: string | undefined, g: Gate): GateDocument | undefined {
   const f = researchFolder(store, root, g);
-  if (!f) return undefined;
+  if (!f || root === undefined) return undefined;
   const readme = f.files.find((x) => x.path === 'README.md');
   const text = readme && readme.size <= MAX_README ? gitBlob(root, readme.blob, MAX_README)?.toString('utf8') ?? null : null;
   return { dir: f.dir, head_sha: f.head_sha, readme: text, files: f.files.filter((x) => x !== readme).map(({ path, size }) => ({ path, size })) };
@@ -200,13 +214,17 @@ function checkLearn(store: Store, gateId: number, note: string | undefined): voi
   checkProjects(store, proposals, resolveRoutes(proposals, note ?? null, challengeOf(rows)));
 }
 
-export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; root: string; artifactsDir: string; mainDir: string; maxParallel: number; config: Config; mainHealth?: () => MainHealth | undefined }): http.Server {
-  const { store, bus, root, artifactsDir, mainDir, config } = opts;
+/** `repos`: undefined until the engine exists (the server binds the port first, as the instance lock). */
+export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; artifactsDir: string; maxParallel: number; config: MachineConfig; repos: () => Repositories | undefined }): http.Server {
+  const { store, bus, artifactsDir, config } = opts;
   const uiDir = resolve(opts.uiDir);
+  const repos = () => opts.repos() ?? bad('the daemon is still starting; try again');
+  /** The checkout of a run's repository (gate documents and files, override checks), undefined when it is not served. */
+  const runRoot = (runId: number) => opts.repos()?.repository(store.getRun(runId).repository_id)?.root;
 
   /** An open gate gets its `actions`, a closed one what it `taken` (Gate actions, section 5). Live values come from the engine's own helpers. */
   const gateView = (gate: GateWithPr): GateView => {
-    const document = gateDocument(store, root, gate);
+    const document = gateDocument(store, runRoot(gate.run_id), gate);
     const g: GateView = document ? { ...gate, document } : gate;
     if (g.closed_at !== null) { const taken = takenAction(g); return taken ? { ...g, taken } : g; }
     const cls = gateClass(g, store.getRun(g.run_id).template);
@@ -222,7 +240,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         live.attempts = Math.max(0, limit - failed);
       }
     }
-    const reason = cls === 'review_budget' ? overrideReason(store, root, g.id) : undefined;
+    const reason = cls === 'review_budget' ? overrideReason(store, runRoot(g.run_id), g.id) : undefined;
     const actions = (Object.entries(GATE_ACTIONS[cls]) as [Direction, GateAction][]).map(([direction, a]): GateActionView => ({
       direction, label: a.label, decision: a.decision,
       ...(direction === 'forward' && reason ? { eligible: false, reason } : { eligible: true }),
@@ -232,7 +250,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
   };
 
   const routes: Route[] = [
-    { method: 'GET', pattern: /^\/api\/health$/, handler: () => ({ ok: true, pid: process.pid, root, schemaVersion: MIGRATIONS.length, maxParallel: opts.maxParallel, main: opts.mainHealth?.() ?? null }) },
+    { method: 'GET', pattern: /^\/api\/health$/, handler: () => ({ ok: true, pid: process.pid, schemaVersion: MIGRATIONS.length, maxParallel: opts.maxParallel, repositories: opts.repos()?.repositories() ?? [] }) },
     { method: 'GET', pattern: /^\/api\/projects$/, handler: () => store.listProjects() },
     {
       method: 'POST', pattern: /^\/api\/projects$/, handler: async ({ body }) => {
@@ -253,17 +271,23 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         try {
           path = realpathSync(b.path as string);
           // a bare repository has no main worktree, though `git worktree list` names its directory first
-          if (mainWorktreeRoot(path) !== path || git(path, ['rev-parse', '--is-bare-repository']) === 'true') throw new Error('not the main worktree');
+          if (!isMainWorktree(path)) throw new Error('not the main worktree');
         } catch { return bad(`${b.path} is not the main worktree of a git repository`); }
         const name = (b.name as string | undefined) ?? basename(path);
         if (!REPO_NAME.test(name)) bad(`name must match ${REPO_NAME.source}`);
-        return store.createRepository({ name, path });
+        // Served before it is registered (D-175): a repository whose config, ignore rules or main worktree fail is refused with the reason.
+        try { return await repos().addRepository({ name, path }); } catch (e) {
+          if (e instanceof ConflictError || e instanceof BadRequest) throw e;
+          return bad(`cannot serve ${path}: ${(e as Error).message}`);
+        }
       },
     },
     { method: 'DELETE', pattern: /^\/api\/repositories\/([^/]+)$/, handler: ({ m }) => {
         let name: string;
         try { name = decodeURIComponent(m[1]); } catch { return bad('malformed repository name'); }
+        const r = repos();
         store.deleteRepository(name);
+        r.removeRepository(name);
         return { ok: true };
       } },
     {
@@ -276,8 +300,10 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
     { method: 'GET', pattern: /^\/api\/items\/(\d+)$/, handler: ({ m }) => {
         const d = store.getItemDetail(Number(m[1]));
         const set = store.baseBranchOf(d.item.id);
-        const base = { branch: set ?? config.git.baseBranch, from: d.item.base_branch ? 'own' : set ? 'inherited' : 'repository' };
-        return { ...d, outputs: itemOutputs(mainDir, d.item.id), base };
+        const r = opts.repos()?.repository(d.item.repository_id);
+        const branch = set ?? r?.config.git.baseBranch; // unknown for an item whose repository is not served
+        const base = branch === undefined ? {} : { base: { branch, from: d.item.base_branch ? 'own' : set ? 'inherited' : 'repository' } };
+        return { ...d, outputs: r ? itemOutputs(r.mainDir, d.item.id) : null, ...base };
       } },
     { method: 'GET', pattern: /^\/api\/items\/(\d+)\/brief$/, handler: ({ m }) => renderBrief(store, Number(m[1])) },
     {
@@ -378,7 +404,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
         const decision = decisionFor(store, store.getGate(id), b.action as Direction);
         const note = b.note as string | undefined;
         checkAction(store, id, decision, note); // these checks run before decideGate's closed-gate 409
-        if (decision === 'override') { const why = overrideReason(store, root, id); if (why) bad(why); }
+        if (decision === 'override') { const why = overrideReason(store, runRoot(store.getGate(id).run_id), id); if (why) bad(why); }
         if (decision === 'approve') checkLearn(store, id, note);
         return store.decideGate(id, decision, note);
       },
@@ -398,8 +424,10 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; r
 
   /** D-179: a file of a research gate's folder, by its path in the folder, from the commit the gate shows. Images and video keep their type; anything else, HTML included, is plain text. */
   function serveGateFile(res: http.ServerResponse, id: number, path: string): void {
-    const f = researchFolder(store, root, store.getGate(id))?.files.find((x) => x.path === path);
-    const data = f && gitBlob(root, f.blob, MAX_FILE);
+    const gate = store.getGate(id);
+    const root = runRoot(gate.run_id);
+    const f = researchFolder(store, root, gate)?.files.find((x) => x.path === path);
+    const data = f && root !== undefined && gitBlob(root, f.blob, MAX_FILE);
     if (!data) return sendErr(res, 404, 'not_found', `no file ${path} in this gate's folder on this clone`);
     const mime = artifactMime(path);
     res.writeHead(200, {

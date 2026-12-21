@@ -1,7 +1,25 @@
 import type { Server } from 'node:http';
-import type { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
-/** The listening server is the single-instance lock; no pidfile. */
+let stateLock: DatabaseSync | undefined; // held for the process lifetime; the OS drops the lock when the process ends, however it ends
+
+/**
+ * D-185: one daemon owns a state directory, whatever port it binds. The lock is SQLite's exclusive lock on `<dir>/daemon.lock`
+ * (`locking_mode=EXCLUSIVE`: never released while the connection is open), taken before the database is opened; a crashed owner leaves no stale lock.
+ */
+export function acquireStateLock(dir: string): void {
+  const lock = new DatabaseSync(join(dir, 'daemon.lock'));
+  try {
+    lock.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT');
+  } catch (e) {
+    lock.close();
+    throw new Error(`another daemon owns ${dir} (${(e as Error).message})`);
+  }
+  stateLock = lock;
+}
+
+/** The listening server is the port lock; the state directory has its own (`acquireStateLock`). */
 export function acquireInstanceLock(server: Server, port: number): Promise<void> {
   return new Promise((resolve, reject) => {
     server.once('error', (e: NodeJS.ErrnoException) =>

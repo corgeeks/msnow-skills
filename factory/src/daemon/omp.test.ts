@@ -182,7 +182,7 @@ test('session profiles: one -e per extension, no --append-system-prompt, and the
     ] };
     const ctx = {
       runId: run.id, stopped: () => false, store, bus: createBus(), config,
-      paths: { root, packageDir: root, sessionsDir: root, artifactsDir: root },
+      paths: { root, packageDir: root, sessionsDir: root, artifactsDir: root, stateDir: join(root, 'state') },
       runSession: (prompt: string, o: SessionOptions) => { sent = prompt; return runSession(prompt, { ...o, command: ['node', fake] }); },
     } as unknown as ChangeContext;
     const k = runKit(ctx);
@@ -260,7 +260,7 @@ test('safety (D-156): a refused call is recorded as a session.denied event on th
     const run = store.createRun({ item_id: item.id, template: 'change', attempt: 1 });
     const ctx = {
       runId: run.id, stopped: () => false, store, bus: createBus(), config: structuredClone(DEFAULT_CONFIG),
-      paths: { root, packageDir: root, sessionsDir: root, artifactsDir: root },
+      paths: { root, packageDir: root, sessionsDir: root, artifactsDir: root, stateDir: join(root, 'state') },
       runSession: (prompt: string, o: SessionOptions) => runSession(prompt, { ...o, command: ['node', fake] }),
     } as unknown as ChangeContext;
     const k = runKit(ctx);

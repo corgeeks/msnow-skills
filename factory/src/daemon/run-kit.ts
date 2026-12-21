@@ -3,7 +3,7 @@ import { accessSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync, statS
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { stateDir, userConfigFile } from './paths.ts';
+import { userConfigFile } from './paths.ts';
 import { ingest, symlinked, type Generated } from './artifacts.ts';
 import { git } from './git.ts';
 import { resolveProfiles } from './profiles.ts';
@@ -12,7 +12,7 @@ import { ConflictError, type NodeRunPatch, type Store } from './store.ts';
 import type { Role } from './policy.ts';
 import type { ChangeContext } from './template-change.ts';
 import { takenAction } from '../shared/gate-actions.ts';
-import { costGatePrefix, isCostGate, type Config, type Gate, type ItemStatus, type NodeRun, type Run, type RunStatus, type Tier, type WorkItem } from '../shared/types.ts';
+import { costGatePrefix, isCostGate, type Config, type MachineConfig, type Gate, type ItemStatus, type NodeRun, type Run, type RunStatus, type Tier, type WorkItem } from '../shared/types.ts';
 
 // Shared by every template runner: cost cap, gate history helpers, the per-run kit, and the re-entrant driver with fail-fast (D-41).
 
@@ -48,7 +48,7 @@ const spent = (usd: number) => String(micros(usd) / 1e6); // the exact value enf
  * itemCost: spend across all of the item's runs; tier: the item's tier (null → standard);
  * approvedSpend: the highest spend recorded in an approved cost gate's question across the item's runs (0 if none) — the cap then becomes that spend + the tier cap (D-53).
  */
-export interface StepInput { run: Run; nodeRuns: NodeRun[]; gates: Gate[]; retro: boolean; config: Config; itemCost: number; tier: Tier | null; approvedSpend: number }
+export interface StepInput { run: Run; nodeRuns: NodeRun[]; gates: Gate[]; retro: boolean; config: MachineConfig; itemCost: number; tier: Tier | null; approvedSpend: number }
 
 /** Spend a cost gate was opened at, read back from its question (`… has spent $<x> (cap …`), so no schema change is needed. */
 export function costGateSpend(g: Gate): number {
@@ -70,7 +70,7 @@ export function costGate<N extends string>(i: StepInput, node: N): { kind: 'open
 }
 
 /** What `nextStep` reads for a run: its rows, the item's spend across all its runs, and the highest spend an approved cost gate was opened at. */
-export function stepInput(store: Store, config: Config, r: Run): StepInput {
+export function stepInput(store: Store, config: MachineConfig, r: Run): StepInput {
   const itemRuns = store.listRuns({ item_id: r.item_id });
   return {
     run: r, nodeRuns: store.listNodeRuns(r.id), gates: store.listRunGates(r.id), retro: store.getRetro(r.id) !== undefined, config,
@@ -255,7 +255,7 @@ export function runKit(ctx: ChangeContext) {
         };
         const out = await ctx.runSession(text ? `${PROFILE_OPEN}${text}${PROFILE_CLOSE}${prompt}` : prompt, {
           cwd, model, sessionDir: paths.sessionsDir, extensions, ...(resume !== undefined && { resume }),
-          safety: { role: node, ctx: { worktree: cwd, artifactsDir: stagingDir, repoRoot: paths.root, userDirs: [dirname(userConfigFile()), stateDir()], port: config.port } },
+          safety: { role: node, ctx: { worktree: cwd, artifactsDir: stagingDir, repoRoot: paths.root, userDirs: [dirname(userConfigFile()), paths.stateDir], port: config.port } },
           timeoutMs: config.caps.sessionMinutes * 60_000, maxCostUsd: config.caps.sessionCostUsd,
           onActivity: (text) => bus.publishActivity({ run_id: runId, node, text, at: now() }),
           onDenial: (d) => { try { record(d); } catch { /* the store is closing; the end of the session records it */ } },

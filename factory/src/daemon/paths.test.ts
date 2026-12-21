@@ -1,26 +1,19 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
 import { git } from './git.ts';
-import { resolvePaths, stateDir, unignoredLocalConfig, userConfigFile } from './paths.ts';
+import { PACKAGE_DIR, UI_DIR, repoPaths, resolvePaths, stateDir, unignoredLocalConfig, userConfigFile } from './paths.ts';
 
-test('uiDir and packageDir come from the factory package, not the target repo', (t) => {
-  const repo = mkdtempSync(join(tmpdir(), 'factory-paths-'));
-  t.after(() => rmSync(repo, { recursive: true, force: true }));
+test('UI_DIR and PACKAGE_DIR come from the factory package; a repository\'s runtime sits under the state directory', () => {
   const pkg = fileURLToPath(new URL('../..', import.meta.url));
-  const p = resolvePaths(repo);
-  assert.equal(p.packageDir, pkg);
-  assert.equal(p.uiDir, join(pkg, 'ui', 'dist'));
-});
-
-test('a relative root resolves to an absolute artifacts dir (sessions run in other cwds)', () => {
-  const p = resolvePaths('.');
-  assert.equal(p.root, process.cwd());
-  assert.equal(p.artifactsDir, join(process.cwd(), '.factory', 'artifacts'));
+  assert.equal(PACKAGE_DIR, pkg);
+  assert.equal(UI_DIR, join(pkg, 'ui', 'dist'));
+  assert.deepEqual(repoPaths('/s', 'web'), { main: '/s/repos/web/main', worktreesDir: '/s/repos/web/worktrees', sessionsDir: '/s/repos/web/sessions' });
+  assert.equal(resolvePaths('.').root, process.cwd()); // absolute: sessions run in other cwds
 });
 
 test('a local config git does not ignore is refused; an ignored or absent one is accepted', (t) => {

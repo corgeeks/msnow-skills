@@ -13,6 +13,7 @@ import { DEFAULT_CONFIG } from '../shared/config.ts';
 import { checkInit, planInit, testCommands, type InitReport } from './init.ts';
 import { main } from './main.ts';
 import { userConfigFile } from '../daemon/paths.ts';
+import { oneRepository } from '../../test/fixtures/served.ts';
 
 const tmp = (p: string) => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), p)));
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' });
@@ -178,7 +179,8 @@ test('init on a feature branch with uncommitted work leaves git status as it was
 async function daemonFor(root: string) {
   const dir = tmp('factory-daemon-');
   const bus = createBus();
-  const server = createApiServer({ store: createStore(openDb(path.join(dir, 'f.db')), bus), bus, uiDir: path.join(dir, 'ui'), root, maxParallel: 1, config: DEFAULT_CONFIG, artifactsDir: path.join(dir, 'a'), mainDir: path.join(dir, 'm') });
+  const store = createStore(openDb(path.join(dir, 'f.db')), bus);
+  const server = createApiServer({ store, bus, uiDir: path.join(dir, 'ui'), maxParallel: 1, config: DEFAULT_CONFIG, artifactsDir: path.join(dir, 'a'), repos: () => oneRepository(store, { root, mainDir: path.join(dir, 'm'), config: DEFAULT_CONFIG }) });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   return { server, port: String((server.address() as AddressInfo).port) };
 }
@@ -205,16 +207,6 @@ test('init takes no --port; a client command reads the port from the user config
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '.factory/config.json'), 'utf8')).defaultTestCmd, 'make test');
 });
 
-test('a client whose configured port answers for another repo is refused with exit 1', async (t) => {
-  const dir = repo();
-  const d = await daemonFor(repo());
-  t.after(() => d.server.close());
-  userConfig({ port: Number(d.port) });
-  t.after(() => fs.rmSync(userConfigFile()));
-  assert.equal(await cli(dir, ['status']), 1);
-  assert.match(stderr, new RegExp(`daemon on port ${d.port} serves .*, not ${dir}\\.`));
-  assert.equal(await cli(dir, ['status', '--port', d.port]), 0, 'an explicit --port names the daemon');
-});
 
 test('without --port, an argument error is still exit 64 when no daemon listens', async () => {
   const dir = repo();

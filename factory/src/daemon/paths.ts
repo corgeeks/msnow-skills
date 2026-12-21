@@ -13,30 +13,38 @@ export const stateDir = (env: NodeJS.ProcessEnv = process.env) => join(xdg(env.X
 /** The per-user config file (D-175): `port`, `roles`, `caps`, `loop`. */
 export const userConfigFile = (env: NodeJS.ProcessEnv = process.env) => join(xdg(env.XDG_CONFIG_HOME, '.config'), APP, 'config.json');
 
-export function resolvePaths(root?: string) {
-  root = resolve(root ?? execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()); // absolute: sessions run in other cwds
+/** The factory package (independent of any repository) and its built UI. */
+export const PACKAGE_DIR = fileURLToPath(new URL('../..', import.meta.url));
+export const UI_DIR = fileURLToPath(new URL('../../ui/dist', import.meta.url));
+
+/** A repository's own `.factory/` files: what its person owns (D-175). Daemon runtime lives in the state directory (`repoPaths`). */
+export function resolvePaths(root: string) {
+  root = resolve(root);
   const factoryDir = join(root, '.factory');
-  const liveDir = join(factoryDir, 'live');
-  return {
-    root,
-    packageDir: fileURLToPath(new URL('../..', import.meta.url)), // the factory package; independent of the target repo
-    factoryDir,
-    configFile: join(factoryDir, 'config.json'),
-    localConfig: join(factoryDir, 'config.local.json'),
-    liveDir,
-    liveDb: join(liveDir, 'factory.db'),
-    mainWorktree: join(factoryDir, 'main'),
-    worktreesDir: join(factoryDir, 'worktrees'),
-    sessionsDir: join(factoryDir, 'sessions'),
-    artifactsDir: join(factoryDir, 'artifacts'),
-    uiDir: fileURLToPath(new URL('../../ui/dist', import.meta.url)),
-  };
+  return { root, factoryDir, configFile: join(factoryDir, 'config.json'), localConfig: join(factoryDir, 'config.local.json') };
 }
+
+/** The daemon's runtime for one registered repository, under the state directory (D-175). The database (`factory.db`) and gate artifacts (`artifacts/`) sit at its top, shared. */
+export const repoPaths = (state: string, name: string) => {
+  const dir = join(state, 'repos', name);
+  return { main: join(dir, 'main'), worktreesDir: join(dir, 'worktrees'), sessionsDir: join(dir, 'sessions') };
+};
 
 /** The main worktree of the repository at `cwd`: the checkout a daemon runs in, also when `cwd` is a linked worktree such as an item's. */
 export function mainWorktreeRoot(cwd?: string, env?: NodeJS.ProcessEnv): string {
   const out = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   return resolve(out.slice('worktree '.length, out.indexOf('\n')));
+}
+
+/**
+ * True when `path` is the main worktree of a non-bare repository: what registration requires, and what every context open checks again (D-185),
+ * so a checkout removed from inside another repository, its directory left behind, never resolves to the enclosing repository.
+ */
+export function isMainWorktree(path: string): boolean {
+  try {
+    return mainWorktreeRoot(path) === path
+      && execFileSync('git', ['rev-parse', '--is-bare-repository'], { cwd: path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() !== 'true';
+  } catch { return false; }
 }
 
 /** Problem message when `file` exists but git does not ignore it (a per-user file must never be committed by accident); null when absent or ignored. */

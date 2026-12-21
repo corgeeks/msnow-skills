@@ -9,9 +9,11 @@ import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
 import { createStore } from './store.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
-import { createApiServer } from './http.ts';
+import { createApiServer, type Repositories } from './http.ts';
+import type { RepositoryHealth } from '../shared/types.ts';
+import { oneRepository } from '../../test/fixtures/served.ts';
 
-async function setup(t: { after: (fn: () => unknown) => void }, withIndex = true) {
+async function setup(t: { after: (fn: () => unknown) => void }, withIndex = true, repos?: Repositories) {
   const dir = mkdtempSync(join(tmpdir(), 'factory-http-'));
   const uiDir = join(dir, 'ui');
   mkdirSync(uiDir);
@@ -19,7 +21,8 @@ async function setup(t: { after: (fn: () => unknown) => void }, withIndex = true
   const bus = createBus();
   const db = openDb(join(dir, 'f.db'));
   const store = createStore(db, bus);
-  const server = createApiServer({ store, bus, uiDir, root: dir, maxParallel: 3, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts'), mainDir: join(dir, 'main') });
+  const served = repos ?? oneRepository(store, { root: dir, mainDir: join(dir, 'main'), config: DEFAULT_CONFIG });
+  const server = createApiServer({ store, bus, uiDir, maxParallel: 3, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts'), repos: () => served });
   assert.equal(server.listening, false);
   server.listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
@@ -47,13 +50,14 @@ async function sse(url: string, n: number, headers: Record<string, string> = {},
 }
 
 test('health, items CRUD, PATCH CAS, validation, unknown route', async (t) => {
-  const { call, dir } = await setup(t);
+  const { call } = await setup(t);
   const h = await call('GET', '/api/health');
+  assert.deepEqual(Object.keys(h.json).sort(), ['maxParallel', 'ok', 'pid', 'repositories', 'schemaVersion']); // no root or main (D-175)
   assert.equal(h.json.ok, true);
   assert.equal(h.json.pid, process.pid);
-  assert.equal(h.json.root, dir);
   assert.equal(h.json.maxParallel, 3);
   assert.ok(h.json.schemaVersion >= 1);
+  assert.deepEqual(h.json.repositories, []);
 
   const a = await call('POST', '/api/items', { title: 'a', status: 'ready', tier: 'light' });
   assert.equal(a.status, 200);
@@ -689,6 +693,30 @@ const gitRepo = () => {
   git('commit', '-q', '--allow-empty', '-m', 'init');
   return { dir, git };
 };
+
+test('health lists each repository\'s main health and error; a repository that cannot be served is refused with 400 and no row; DELETE drops its context', async (t) => {
+  const removed: string[] = [];
+  const health: RepositoryHealth[] = [
+    { name: 'a', path: '/a', main: { sha: 's', status: 'red', checked_at: 't' } },
+    { name: 'b', path: '/b', main: null, error: '/b is not a directory' },
+  ];
+  const repos: Repositories = {
+    repository: () => undefined,
+    repositories: () => health,
+    addRepository: async () => { throw new Error('config.json: defaultTestCmd must be a string'); },
+    removeRepository: (name) => { removed.push(name); },
+  };
+  const { call, store } = await setup(t, true, repos);
+  assert.deepEqual((await call('GET', '/api/health')).json.repositories, health);
+  const { dir } = gitRepo();
+  const r = await call('POST', '/api/repositories', { path: dir });
+  assert.deepEqual([r.status, r.json.error.code], [400, 'bad_request']);
+  assert.match(r.json.error.message, /cannot serve .*: config\.json: defaultTestCmd must be a string/);
+  assert.deepEqual(store.listRepositories(), []);
+  store.createRepository({ name: 'gone', path: dir });
+  assert.equal((await call('DELETE', '/api/repositories/gone')).status, 200);
+  assert.deepEqual([removed, store.listRepositories()], [['gone'], []]);
+});
 
 test('repositories: register the main worktree by realpath, default name, list, remove; bad path or name 400, duplicate 409, unknown 404', async (t) => {
   const { call } = await setup(t);

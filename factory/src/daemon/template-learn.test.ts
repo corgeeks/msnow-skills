@@ -357,13 +357,13 @@ function setup(t: TestContext, text = proposals, ignore = true, challenge?: stri
   const prompts: string[] = [];
   const models: string[] = [];
   let stopped = false;
-  const wt = worktrees.createWorktree(repos.root, { itemId: item.id, attempt: 1, base: 'origin/main' });
+  const wt = worktrees.createWorktree(repos.root, join(repos.dir, 'worktrees'), { itemId: item.id, attempt: 1, base: 'origin/main' });
   const run = store.createRun({ item_id: item.id, template: 'learn', attempt: 1 });
   store.updateRun(run.id, { branch: wt.branch, worktree: wt.path });
   store.transitionRun(run.id, 'pending', 'running');
   const ctx: ChangeContext = {
     runId: run.id, stopped: () => stopped, store, bus: createBus(), config,
-    paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') },
+    paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts'), stateDir: join(repos.dir, 'state') },
     worktrees, forge: {} as Forge,
     runSession: (prompt: string, opts: SessionOptions) => {
       models.push(opts.model);

@@ -1,73 +1,61 @@
-import { mkdirSync, realpathSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { loadRepoConfig, loadUserConfig } from '../shared/config.ts';
-import type { Config } from '../shared/types.ts';
+import { loadUserConfig } from '../shared/config.ts';
+import type { MachineConfig } from '../shared/types.ts';
 import { createBus } from './bus.ts';
 import { openDb } from './db.ts';
-import { createForge } from './forge.ts';
 import { createEngine } from './engine.ts';
-import { createQueue } from './git.ts';
 import { createApiServer } from './http.ts';
-import { acquireInstanceLock, installSignalHandlers, onShutdown } from './lifecycle.ts';
+import { acquireInstanceLock, acquireStateLock, installSignalHandlers, onShutdown } from './lifecycle.ts';
 import { killAllSessions, runSession } from './omp.ts';
-import { mainWorktreeRoot, resolvePaths, unignoredLocalConfig, userConfigFile } from './paths.ts';
+import { PACKAGE_DIR, UI_DIR, stateDir, userConfigFile } from './paths.ts';
+import { openRepository } from './repo-context.ts';
 import { createStore } from './store.ts';
 import * as worktrees from './worktrees.ts';
 
-const { values } = parseArgs({ options: { root: { type: 'string' }, port: { type: 'string' } } });
-const paths = resolvePaths(values.root);
-// Clients and `factory init` use the repo's main worktree (D-173); a daemon in a linked worktree would read another config than they write and check.
-const mainRoot = mainWorktreeRoot(paths.root);
-if (realpathSync(mainRoot) !== realpathSync(paths.root)) {
-  console.error(`factory: ${paths.root} is a linked worktree of ${mainRoot}. Start the daemon from the main worktree: cd ${mainRoot}`);
-  process.exit(1);
-}
-const unignored = unignoredLocalConfig(paths.root, paths.localConfig);
-if (unignored) {
-  console.error(unignored);
-  process.exit(1);
-}
-// The user config (port, roles, caps, loop) and the repository's own settings (D-175).
-let config: Config;
+// One daemon per user (D-175), started from any directory: every registered repository is served from the state directory.
+const { values } = parseArgs({ options: { port: { type: 'string' } } });
+let machine: MachineConfig;
 try {
-  config = { ...loadUserConfig(userConfigFile()), ...loadRepoConfig(paths.configFile, paths.localConfig) };
+  machine = loadUserConfig(userConfigFile()); // also checks the reviewer mapping
 } catch (e) {
   console.error(`factory: ${(e as Error).message}`);
   process.exit(1);
 }
-const port = values.port !== undefined ? Number(values.port) : config.port;
+const state = stateDir();
+mkdirSync(state, { recursive: true });
+try {
+  acquireStateLock(state); // before the database: a second daemon on another port must not open it, nor recover its runs
+} catch (e) {
+  console.error(`factory: ${(e as Error).message}`);
+  process.exit(1);
+}
 
-mkdirSync(paths.liveDir, { recursive: true });
-
-const db = openDb(paths.liveDb);
+const db = openDb(join(state, 'factory.db'));
 const bus = createBus();
 const store = createStore(db, bus);
 let engine: ReturnType<typeof createEngine> | undefined; // the server is up (instance lock) before the engine exists
-const server = createApiServer({ store, bus, uiDir: paths.uiDir, root: paths.root, maxParallel: config.loop.maxParallel, config, artifactsDir: paths.artifactsDir, mainDir: paths.mainWorktree, mainHealth: () => engine?.mainHealth() });
+const artifactsDir = join(state, 'artifacts');
+const server = createApiServer({ store, bus, uiDir: UI_DIR, artifactsDir, maxParallel: machine.loop.maxParallel, config: machine, repos: () => engine });
 
-// Take the instance lock before touching shared state: a losing second daemon must not reset .factory/main.
+// Take the instance lock before touching shared state: a losing second daemon must not reset any repository's main worktree.
 try {
-  await acquireInstanceLock(server, port);
+  await acquireInstanceLock(server, values.port !== undefined ? Number(values.port) : machine.port);
 } catch (e) {
   console.error((e as Error).message);
   db.close();
   process.exit(1);
 }
-
-const queue = createQueue();
-const forge = createForge({ root: paths.root, mainWorktree: paths.mainWorktree, queue, baseBranch: config.git.baseBranch });
-try {
-  await forge.ensureMainWorktree();
-} catch (e) {
-  console.error(`factory: cannot prepare ${paths.mainWorktree}: ${(e as Error).message}`);
-  server.close();
-  db.close();
-  process.exit(1);
-}
+const port = (server.address() as AddressInfo).port;
+const config = { ...machine, port };
 onShutdown(() => killAllSessions());
 installSignalHandlers({ server, db });
-engine = createEngine({ store, bus, config: { ...config, port: (server.address() as AddressInfo).port }, paths, runSession, worktrees, forge });
+engine = createEngine({
+  store, bus, config, runSession, worktrees,
+  openRepository: (repo) => openRepository(repo, { stateDir: state, machine: config, packageDir: PACKAGE_DIR }),
+});
 onShutdown(() => engine!.stop());
-console.log(`factory daemon listening on http://127.0.0.1:${(server.address() as AddressInfo).port} (root ${paths.root})`);
+console.log(`factory daemon listening on http://127.0.0.1:${port} (state ${state})`);
 await engine.start();

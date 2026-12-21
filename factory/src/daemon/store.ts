@@ -320,6 +320,7 @@ export function createStore(db: DatabaseSync, bus: Bus) {
     },
     listRepositories(): Repository[] { return all<Repository>(`SELECT * FROM repositories ORDER BY name`); },
     getRepositoryByName(name: string): Repository { return must(one<Repository>(`SELECT * FROM repositories WHERE name = ?`, name), `repository ${name}`); },
+    getRepository(id: number): Repository { return must(one<Repository>(`SELECT * FROM repositories WHERE id = ?`, id), `repository ${id}`); },
     deleteRepository(name: string): void {
       mutate(() => {
         const repo = must(one<Repository>(`SELECT * FROM repositories WHERE name = ?`, name), `repository ${name}`);
