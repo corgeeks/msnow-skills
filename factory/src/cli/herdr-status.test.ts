@@ -27,6 +27,15 @@ test('scope: ids take their descendants; other items and a parent cycle do not c
   assert.equal(deriveStatus(snap({ items, runs }), []), 'working');
 });
 
+test('repo: ancestry is walked across repositories, then only that repository\'s items count', () => {
+  const at = (i: WorkItem, repository: string) => ({ ...i, repository }) as WorkItem;
+  const items = [at(item(1, 'active'), 'a'), at(item(2, 'active', 1), 'b'), at(item(3, 'active', 2), 'a')]; // a -> b -> a
+  const runs = [run(5, 3, 'running'), run(6, 2, 'running')];
+  assert.equal(deriveStatus(snap({ items, runs: [runs[0]], gates: [gate(5)] }), [1], 'a'), 'blocked'); // the grandchild's gate, through a parent in b
+  assert.equal(deriveStatus(snap({ items, runs: [runs[1]], gates: [gate(6)] }), [1], 'a'), 'idle'); // b's own run and gate are not a's
+  assert.equal(deriveStatus(snap({ items, runs: [runs[1]], gates: [gate(6)] }), [1]), 'blocked');
+});
+
 test('done needs every in-scope item done; an empty scope is idle', () => {
   const items = [item(1, 'done'), item(2, 'ready', 1), item(3, 'done')];
   assert.equal(deriveStatus(snap({ items }), [1]), 'idle');

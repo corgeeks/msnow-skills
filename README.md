@@ -193,7 +193,7 @@ Without the link, use `node <checkout>/factory/src/cli/main.ts <command>` in pla
 3. asks only your choices, each with what it found as the suggestion: the base branch if you are not on `main`, the test command, the design doc or none, the port if the default is taken by another daemon, and turning off protection on `main` if it found any;
 4. runs `factory init … --dry-run` and shows the files and the protection change. It goes on only on your explicit yes;
 5. runs `factory init` and, if you agreed, turns protection off with `gh`. Git ignores all of `.factory/` and nothing is committed;
-6. starts `factory daemon` as a background service and checks `factory status` and that the daemon's health `root` is this repository;
+6. starts `factory daemon` as a background service and checks `factory status`;
 7. stops. It does not add or start work items, which spends money.
 
 **By hand**: `factory init --check` (in the target repository) lists every missing prerequisite below with the command that fixes it, plus a free port and candidate test commands. `factory init --test-cmd C (--architecture-doc PATH | --no-architecture-doc)` then writes the config and `.gitignore` described here (`--dry-run` shows them first); there is nothing to commit. Or write them by hand:
@@ -281,10 +281,10 @@ factory daemon        # foreground; Ctrl-C stops it
 Open <http://127.0.0.1:7317> (or your `port`) for the UI, where you decide gates. Gate decisions work only on the daemon-served UI, not the Vite dev server (D-54). In another shell, in the same repository:
 
 ```bash
-factory status        # counts, active items, open gates, waiting items
+factory status        # main health per repository, counts, active items, open gates, waiting items
 ```
 
-`--port n` goes after the command (`factory status --port 7318`) and overrides `port` in the user config. Without it, client commands (`status`, `add`, `start`, `forward`, ...) read `port` from the user config, and refuse (exit 1) when the daemon on that port serves another repository; that is what lets two repositories on one machine each run a daemon. To keep the daemon running, use a systemd `--user` unit (`~/.config/systemd/user/factory.service`):
+`--port n` goes after the command (`factory status --port 7318`) and overrides `port` in the user config. Without it, client commands (`status`, `add`, `start`, `forward`, ...) read `port` from the user config, from any directory: one daemon serves every registered repository. To keep the daemon running, use a systemd `--user` unit (`~/.config/systemd/user/factory.service`):
 
 ```ini
 [Unit]
@@ -341,7 +341,7 @@ factory start --all       # queue every ready leaf
 - `daemon [--port n]` — run the daemon in the foreground.
 - `init --check [--json]` — check the repository's prerequisites (Node, GitHub `origin`, `origin/main`, `omp`, `gh` login; `yq`/`jq` optional) and print each missing one with its fix; also lists existing `.factory/` files, protection on `main`, the port and who answers on it, the first free port, and candidate test commands and design docs. Writes nothing; exit 1 if a prerequisite is missing.
 - `init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) [--dry-run] [--force]` — write `.factory/config.json` (only those keys) and `.factory/.gitignore`. Refuses to overwrite an existing config without `--force`, and refuses symlinked `.factory` files; `--dry-run` prints the files and writes nothing. Does not commit, push or start the daemon (D-173). Run it, and the daemon, from the repository's main checkout, not a linked worktree.
-- `status [--json]` — counts, active items, open gates, waiting items.
+- `status [--repo NAME] [--json]` — a `<name> main: green|red|unchecked` line per registered repository, then counts, active items, open gates, waiting items. `--repo` limits the health line and everything else to that repository (an unknown name exits 1). `--json` adds `repositories` (each repository's `main`).
 - `show <id> [--json]` — item detail with runs and gates.
 - `brief <id>` — markdown brief of an item (children, runs, gates, latest plan proposal, last retro).
 - `add --title T [--type TYPE] [--parent id] [--project KEY] [--body BODY] [--spec path] [--tier heavy|standard|light] [--template change|plan|learn] [--test-cmd c] [--depends-on 1,2] [--ready] [--repo NAME]` — create an item; prints its id. `--repo` names the registered repository it lands in; the default is the registered repository of the current directory (none outside one), and a child added with `--parent` takes its parent's.
@@ -356,12 +356,12 @@ factory start --all       # queue every ready leaf
 - `back <gate-id> [--note N]` — more work on the item: Request changes (`back <merge-gate> --note "rename x"`), Rework (`back <failure-gate>`), Re-plan (`back <plan-gate> --note "fewer children"`); a note is required on merge and plan gates.
 - `stop <gate-id> [--note N]` — Cancel item (`stop <cost-gate> --note "too big"`); on a learn gate it applies nothing and returns the item to `ready`. [Gate actions](docs/factory/architecture.md#5-the-change-loop).
 - `undep <id> <depends-on-id>` — remove a dependency edge.
-- `watch [id...] [--activity] [--json]` — follow the event stream live for the given items and their descendants, or for everything. Ctrl-C exits 0.
+- `watch [id...] [--repo NAME] [--activity] [--json]` — follow the event stream live for the given items and their descendants, or for everything. `--repo` keeps the events of items in that repository, plus its `main.red`/`main.green` (whose data names the `repository`). Ctrl-C exits 0.
 - `wait <id> [--timeout sec]` — block until the item or a descendant needs you or is finished. Exit codes: 0 done, 3 a gate is open (prints it), 4 timeout, 5 cancelled; 1 API or import error, 2 daemon unreachable, 64 usage.
 
 Factory-made commits are unsigned (`commit.gpgsign=false`) and skip the repository's Git hooks (`core.hooksPath=/dev/null`), because an interactive signer or a failing hook can't be answered unattended.
 
-**Follow the factory in herdr.** Run `factory watch --report-status` in its own herdr tab. It reports the scope's status (`idle`, `working`, `done`, `blocked` when a gate is open, `error` when main is red) to herdr's agent list, once per change. Open it with `herdr-app do tab.new --name factory --argv '["factory","watch","--report-status"]'`, or `node <factory-checkout>/factory/src/cli/main.ts watch --report-status` when `factory` is not on PATH. Add an item id to follow one item's tree. Plain `factory watch` works the same in aoe or tmux; without a terminal, `--report-status` writes nothing.
+**Follow the factory in herdr.** Run `factory watch --report-status` in its own herdr tab. It reports the scope's status (`idle`, `working`, `done`, `blocked` when a gate is open, `error` when a repository's main is red, or the `--repo` one's) to herdr's agent list, once per change. Open it with `herdr-app do tab.new --name factory --argv '["factory","watch","--report-status"]'`, or `node <factory-checkout>/factory/src/cli/main.ts watch --report-status` when `factory` is not on PATH. Add an item id to follow one item's tree. Plain `factory watch` works the same in aoe or tmux; without a terminal, `--report-status` writes nothing.
 
 ### 5. Upgrade
 

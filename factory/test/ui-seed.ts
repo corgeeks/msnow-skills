@@ -1,4 +1,5 @@
 // Dev seed server for UI browser checks: node factory/test/ui-seed.ts [--port 7317] [--activity-ms 250] [--main-red]
+// Two repositories (D-175): msnow-skills (main green) and gate-render (main unchecked; red with --main-red).
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,7 +13,7 @@ import { oneRepository } from './fixtures/served.ts';
 import { createApiServer } from '../src/daemon/http.ts';
 import { knownIn, learnMarkdown, type Challenge, type Learn } from '../src/daemon/template-learn.ts';
 import { planMarkdown } from '../src/daemon/template-plan.ts';
-import type { BatchItem, BatchResult, NodeStatus, RunStatus, Template } from '../src/shared/types.ts';
+import type { BatchItem, BatchResult, MainHealth, NodeStatus, RunStatus, Template } from '../src/shared/types.ts';
 
 const { values } = parseArgs({ options: { port: { type: 'string', default: '7317' }, 'activity-ms': { type: 'string', default: '250' }, 'main-red': { type: 'boolean', default: false } } });
 const port = Number(values.port), activityMs = Number(values['activity-ms']);
@@ -21,7 +22,11 @@ const dir = mkdtempSync(join(tmpdir(), 'factory-ui-seed-'));
 const db = openDb(join(dir, 'factory.db'));
 const bus = createBus();
 const store = createStore(db, bus);
-const main = values['main-red'] ? { sha: 'deadbeefcafe', status: 'red' as const, checked_at: new Date().toISOString() } : null;
+const mains: Record<string, MainHealth | null> = {
+  'msnow-skills': { sha: '0123456789ab', status: 'green', checked_at: new Date().toISOString() },
+  'gate-render': values['main-red'] ? { sha: 'deadbeefcafe', status: 'red', checked_at: new Date().toISOString() } : null,
+};
+for (const name of Object.keys(mains)) store.createRepository({ name, path: `/tmp/seed-${name}` });
 // The eligible review-budget gate needs its run branch at the tested commit: a throwaway repo stands in for the daemon's root.
 const repo = join(dir, 'repo');
 const sh = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'seed', GIT_AUTHOR_EMAIL: 'seed@example.com', GIT_COMMITTER_NAME: 'seed', GIT_COMMITTER_EMAIL: 'seed@example.com' } }).trim();
@@ -29,7 +34,7 @@ execFileSync('git', ['init', '-q', repo]);
 sh('commit', '-q', '--allow-empty', '-m', 'seed');
 const tipSha = sh('rev-parse', 'HEAD');
 const served = oneRepository(store, { root: repo, mainDir: join(dir, 'main'), config: DEFAULT_CONFIG });
-const repos = { ...served, repositories: () => served.repositories().map((r) => ({ ...r, main })) };
+const repos = { ...served, repositories: () => served.repositories().map((r) => ({ ...r, main: mains[r.name] ?? null })) };
 const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), maxParallel: 2, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts'), repos: () => repos });
 await new Promise<void>((r) => server.listen(port, '127.0.0.1', r));
 const base = `http://127.0.0.1:${port}`;
@@ -37,8 +42,10 @@ const base = `http://127.0.0.1:${port}`;
 // Two projects; children inherit their parent's. `t5` (Docs) moves to OPS under a DEMO group, and `b1` has no project.
 for (const p of [{ key: 'DEMO', name: 'Demo app', description: 'The demo product: PRD, views and sync' }, { key: 'OPS', name: 'Operations', description: 'Docs and recurring reviews' }]) store.createProject(p);
 
-const items: BatchItem[] = [
-  { ref: 'prd', type: 'prd', title: 'Demo PRD', status: 'active', project_key: 'DEMO' },
+// The API takes a repository by name; children inherit their parent's. `t5`, `tl`, `b1`, `bl` and `q2` land in gate-render, the rest in msnow-skills.
+type SeedItem = BatchItem & { repository?: string };
+const items: SeedItem[] = [
+  { ref: 'prd', type: 'prd', title: 'Demo PRD', status: 'active', project_key: 'DEMO', repository: 'msnow-skills' },
   { ref: 'grp', parent_ref: 'prd', type: 'group', title: 'Views', status: 'active' },
   { ref: 't1', parent_ref: 'grp', type: 'task', title: 'Scaffold', status: 'done' },
   { ref: 't2', parent_ref: 'grp', type: 'task', title: 'Items view', status: 'active', depends_on_refs: ['t1'],
@@ -46,21 +53,22 @@ const items: BatchItem[] = [
   { ref: 't3', parent_ref: 'grp', type: 'task', title: 'Runs view', status: 'queued', depends_on_refs: ['t2'],
     body: '**Do:**\n\n- list runs with their status\n\n**Out of scope:** run detail.\n\n**Done when:**\n\n- every seeded run appears with its status.' },
   { ref: 't4', parent_ref: 'grp', type: 'task', title: 'Flaky test', status: 'blocked', depends_on_refs: ['t1'] },
-  { ref: 't5', parent_ref: 'grp', type: 'task', title: 'Docs', status: 'active', depends_on_refs: ['t1'], project_key: 'OPS' },
+  { ref: 't5', parent_ref: 'grp', type: 'task', title: 'Docs', status: 'active', depends_on_refs: ['t1'], project_key: 'OPS', repository: 'gate-render' },
   { ref: 'tp', parent_ref: 'prd', type: 'feature', title: 'Offline sync', status: 'blocked', template: 'plan' },
-  { ref: 'tl', type: 'feature', title: 'Review recent runs', status: 'blocked', template: 'learn', project_key: 'OPS', body: 'What keeps failing in our runs?' },
+  { ref: 'tl', type: 'feature', title: 'Review recent runs', status: 'blocked', template: 'learn', project_key: 'OPS', repository: 'gate-render', body: 'What keeps failing in our runs?' },
   { ref: 'tla', parent_ref: 'tl', type: 'learning', title: 'Learn: Pin the clock in time-dependent tests', status: 'ready' },
   { ref: 'tlb', parent_ref: 'tl', type: 'learning', title: 'Learn: Run docs-only changes without the full suite', status: 'ready' },
   { ref: 'rv', parent_ref: 'grp', type: 'task', title: 'Search box', status: 'blocked', depends_on_refs: ['t1'] },
   { ref: 'cg', parent_ref: 'grp', type: 'task', title: 'Export CSV', status: 'blocked', depends_on_refs: ['t1'] },
-  { ref: 'rs', title: 'Icon options', status: 'done', template: 'research', body: 'Compare icon directions for the app.' },
-  { ref: 'b1', type: 'bug', title: 'Sidebar flickers on resize', status: 'draft',
+  { ref: 'rs', title: 'Icon options', status: 'done', template: 'research', repository: 'msnow-skills', body: 'Compare icon directions for the app.' },
+  { ref: 'q2', type: 'task', title: 'Render the gate preview', status: 'queued', repository: 'gate-render', priority: 1 },
+  { ref: 'b1', type: 'bug', title: 'Sidebar flickers on resize', status: 'draft', repository: 'gate-render',
     body: 'Steps:\n\n    1. open the UI\n    2. resize the window\n\nExpected: no flicker.\n\n  Actual: the sidebar redraws twice.' },
   // Sections view (D-165): a next-bucket section in DEMO and a backlog section with children and no project.
-  { ref: 'nx', type: 'feature', title: 'Keyboard shortcuts', status: 'ready', project_key: 'DEMO' },
+  { ref: 'nx', type: 'feature', title: 'Keyboard shortcuts', status: 'ready', project_key: 'DEMO', repository: 'msnow-skills' },
   { ref: 'nxa', parent_ref: 'nx', type: 'task', title: 'Shortcut map', status: 'ready' },
   { ref: 'nxb', parent_ref: 'nx', type: 'task', title: 'Help overlay', status: 'draft' },
-  { ref: 'bl', type: 'feature', title: 'Dark mode', status: 'draft' },
+  { ref: 'bl', type: 'feature', title: 'Dark mode', status: 'draft', repository: 'gate-render' },
   { ref: 'bla', parent_ref: 'bl', type: 'task', title: 'Theme tokens', status: 'draft' },
   { ref: 'blb', parent_ref: 'bl', type: 'task', title: 'Header toggle', status: 'draft' },
 ];

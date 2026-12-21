@@ -20,7 +20,7 @@ export interface Facts {
   currentBranch: string;
   /** Protection and rulesets on the base branch, as `gh api` reports them, or why they were not read. */
   mainProtection: string;
-  port: { port: number; source: 'config' | 'default'; free: boolean; health: { root: string | null } | null; error?: string };
+  port: { port: number; source: 'config' | 'default'; free: boolean; health: { root: string | null; repositories: string[] } | null; error?: string };
   firstFreePort: number;
   testCommands: string[];
   architectureDocs: string[];
@@ -95,12 +95,12 @@ function isFree(port: number): Promise<boolean> {
   return promise;
 }
 
-async function health(port: number): Promise<{ root: string | null } | null> {
+async function health(port: number): Promise<{ root: string | null; repositories: string[] } | null> {
   try {
     const r = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(2000) });
     if (!r.ok) return null;
     const j = await r.json().catch(() => null);
-    return { root: typeof j?.root === 'string' ? j.root : null };
+    return { root: typeof j?.root === 'string' ? j.root : null, repositories: Array.isArray(j?.repositories) ? j.repositories.map((r: { name?: unknown }) => String(r.name)) : [] };
   } catch { return null; }
 }
 
@@ -195,7 +195,7 @@ export function formatReport(r: InitReport): string {
   const f = r.facts;
   if (f) {
     const { port: pt } = f;
-    const who = pt.health ? `a factory daemon answers /api/health${pt.health.root ? ` for ${pt.health.root}${pt.health.root === r.root ? ' (this repo)' : ' (another repo)'}` : ' (without a root: it predates D-173)'}` : pt.free ? 'free' : 'in use, and not by a factory daemon';
+    const who = pt.health ? `a factory daemon answers /api/health (repositories: ${pt.health.repositories.join(', ') || 'none'})` : pt.free ? 'free' : 'in use, and not by a factory daemon';
     lines.push('', 'decide:',
       `  .factory/: ${f.existing.length ? `${f.existing.join(', ')} already exist` : 'nothing yet'}`,
       `  base branch: ${f.baseBranch}${f.currentBranch && f.currentBranch !== f.baseBranch ? ` (checked out now: ${f.currentBranch}; pass --base-branch ${f.currentBranch} to build from and merge into it)` : ''}`,

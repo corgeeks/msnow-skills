@@ -1,4 +1,4 @@
-import type { ActiveRun, ItemSummary, MainHealth } from './api.ts';
+import type { ActiveRun, ItemSummary, RepositoryHealth } from './api.ts';
 import { nodeLabelOf } from './templates.ts';
 
 export type Kind = 'running' | 'waiting' | 'stalled';
@@ -26,26 +26,47 @@ export function stalledWhy({ run, item, node_runs, gates }: ActiveRun): string {
   return `${run.status} with no open gate; node ${nodeLabelOf(run.template, live.node)} is recorded as running, but nothing shows a handler executing it`;
 }
 
+export type RepositoryGroup<T> = { repository: string | null; entries: T[] };
+
+/** `entries` split by repository (D-175): named groups by name, entries without a repository last; each group keeps the entries' order. */
+export function groupByRepository<T>(entries: T[], repositoryOf: (e: T) => string | null): RepositoryGroup<T>[] {
+  const groups = new Map<string | null, T[]>();
+  for (const e of entries) {
+    const key = repositoryOf(e);
+    groups.set(key, [...(groups.get(key) ?? []), e]);
+  }
+  return [...groups].map(([repository, es]) => ({ repository, entries: es })).sort((a, b) => (a.repository === null ? 1 : b.repository === null ? -1 : a.repository.localeCompare(b.repository)));
+}
+
 /**
  * Queued items in dispatch order, each with why it is not dispatching (empty: eligible for the next tick), following the engine for what the page
- * can see: open deps, container (has children), main red, no green SHA yet, then priority order into the free slots. One pass per snapshot.
+ * can see: open deps, container (has children), then its repository (none, down, main red, no green SHA yet), then priority order into the free
+ * slots. Occupancy is global, but each repository fills its own queue in priority order (D-185), so only leaves of the same repository count as
+ * ahead, and a leaf held by its repository counts for no one.
+ * `repositories` undefined: health not loaded yet. One pass per snapshot.
  */
-export function queueReasons(items: ItemSummary[], runs: ActiveRun[], main: MainHealth | null | undefined, maxParallel: number | undefined): { item: ItemSummary; why: string[] }[] {
+export function queueReasons(items: ItemSummary[], runs: ActiveRun[], repositories: RepositoryHealth[] | undefined, maxParallel: number | undefined): { item: ItemSummary; why: string[] }[] {
   const parents = new Set(items.map((i) => i.parent_id));
   const queued = items.filter((i) => i.status === 'queued').sort((a, b) => b.priority - a.priority || a.id - b.id);
   // The engine slices `maxParallel - running` to whole slots (Array.slice truncates), so 0.5 free is none.
   const free = maxParallel === undefined ? undefined : Math.max(0, Math.floor(maxParallel - runs.filter((r) => r.run.status === 'running').length));
-  let ahead = 0; // eligible leaves earlier in dispatch order
+  const ahead = new Map<string, number>(); // per repository: eligible leaves earlier in dispatch order (D-185: no global priority order across repositories)
   return queued.map((item) => {
     const why: string[] = [];
     const container = parents.has(item.id);
+    const repo = repositories?.find((r) => r.name === item.repository);
     if (item.open_deps > 0) why.push(`${item.open_deps} open dep${item.open_deps > 1 ? 's' : ''}`);
     if (container) why.push('container: never dispatched, rolls up from its children');
-    if (main?.status === 'red') why.push('main red');
+    if (repo?.main?.status === 'red') why.push('main red');
     if (item.open_deps > 0 || container) return { item, why };
-    const before = ahead++;
-    if (main === undefined || free === undefined) why.push('capacity unknown'); // health not loaded yet
-    else if (main === null) why.push('waiting for the first main check'); // no green SHA to branch from (engine.ts checkMain)
+    if (item.repository === null) { why.push('no repository'); return { item, why }; }
+    if (repositories === undefined || free === undefined) { why.push('capacity unknown'); return { item, why }; } // health not loaded yet
+    if (!repo) { why.push('repository not registered'); return { item, why }; }
+    if (repo.error !== undefined) { why.push(`repository down: ${repo.error}`); return { item, why }; }
+    if (repo.main?.status === 'red') return { item, why }; // held: takes no slot
+    const before = ahead.get(item.repository) ?? 0;
+    ahead.set(item.repository, before + 1);
+    if (repo.main === null) why.push('waiting for the first main check'); // no green SHA to branch from (engine.ts checkMain)
     else if (free === 0) why.push(`all ${Math.floor(maxParallel!)} slot${Math.floor(maxParallel!) === 1 ? "" : "s"} in use`);
     else if (before >= free) why.push(`${before} item${before > 1 ? 's' : ''} ahead of it for ${free} free slot${free > 1 ? 's' : ''}`);
     return { item, why };

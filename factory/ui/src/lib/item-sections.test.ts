@@ -94,8 +94,8 @@ test('validateItemsSearch: done round-trips and stays out when off; legacy scala
   assert.equal(validateItemsSearch({ done: 'true' }).done, true);
   assert.equal(validateItemsSearch({}).done, undefined);
   assert.equal(validateItemsSearch({ done: false }).done, undefined);
-  const once = validateItemsSearch({ done: true, status: 'ready', project: 'none', q: 'Docs', parents: 'false', sort: 'updated', dir: 'desc', type: ['bug'] });
-  assert.deepEqual(once, { done: true, status: ['ready'], project: ['none'], q: 'Docs', parents: false, sort: 'updated', dir: 'desc', type: ['bug'] });
+  const once = validateItemsSearch({ done: true, status: 'ready', project: 'none', repository: ['a', 'a', 'b'], q: 'Docs', parents: 'false', sort: 'updated', dir: 'desc', type: ['bug'] });
+  assert.deepEqual(once, { done: true, status: ['ready'], project: ['none'], repository: ['a', 'b'], q: 'Docs', parents: false, sort: 'updated', dir: 'desc', type: ['bug'] });
   assert.deepEqual(validateItemsSearch(once), once);
 });
 

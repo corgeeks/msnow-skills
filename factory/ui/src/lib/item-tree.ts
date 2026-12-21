@@ -11,14 +11,18 @@ export type TreeOptions = { match: ((i: ItemSummary) => boolean) | null; showPar
 export const itemLabel = (i: { project_key: string | null; project_seq: number | null }) =>
   i.project_key === null ? null : `${i.project_key}-${i.project_seq}`;
 
+/** URL value of the Repository filter's 'No repository' option; repository names start with a letter or digit, so it never collides. */
+export const NO_REPOSITORY = '-';
+
 /** The row filter for the URL's filters, or null when none is active. */
-export function itemMatcher({ type, status, project, q }: ItemsSearch): ((i: ItemSummary) => boolean) | null {
+export function itemMatcher({ type, status, project, repository, q }: ItemsSearch): ((i: ItemSummary) => boolean) | null {
   const needle = q?.trim().toLowerCase();
-  if (!type?.length && !status?.length && !project?.length && !needle) return null;
+  if (!type?.length && !status?.length && !project?.length && !repository?.length && !needle) return null;
   return (i) =>
     (!type?.length || type.includes(i.type)) &&
     (!status?.length || status.includes(i.status)) &&
     (!project?.length || project.includes(i.project_key ?? NO_PROJECT)) &&
+    (!repository?.length || repository.includes(i.repository ?? NO_REPOSITORY)) &&
     (!needle || i.title.toLowerCase().includes(needle) || needle.replace(/^#/, '') === String(i.id));
 }
 

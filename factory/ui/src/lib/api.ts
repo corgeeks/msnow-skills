@@ -1,5 +1,5 @@
-import type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateView, GateActionView, Direction, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, ActiveRun, ProjectSummary } from '../../../src/shared/types.ts';
-export type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateView, GateActionView, Direction, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, ActiveRun, ProjectSummary };
+import type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateView, GateActionView, Direction, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, RepositoryHealth, ActiveRun, ProjectSummary } from '../../../src/shared/types.ts';
+export type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateView, GateActionView, Direction, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, RepositoryHealth, ActiveRun, ProjectSummary };
 
 export type Path<T> = string & { readonly __response: T }; // phantom: ties a URL to its response type
 const path = <T>(p: string) => p as Path<T>;
@@ -11,7 +11,7 @@ export const api = {
   runs: () => path<Run[]>('/api/runs'),
   run: (id: number) => path<RunDetail>(`/api/runs/${id}`),
   activeRuns: () => path<ActiveRun[]>('/api/runs/active'),
-  health: () => path<{ main: MainHealth | null; maxParallel: number }>('/api/health'), // main is null until the daemon first checks origin/main
+  health: () => path<{ repositories: RepositoryHealth[]; maxParallel: number }>('/api/health'), // a repository's main is null until the daemon first checks its origin
   gates: () => path<GateView[]>('/api/gates'), // open first, then closed by closed_at desc (server limit 100)
 };
 

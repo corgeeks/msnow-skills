@@ -5,7 +5,7 @@ export const ITEM_STATUSES = Object.keys(ITEM) as ItemStatus[];
 export const SORT_KEYS = ['id', 'opened', 'closed', 'updated'] as const;
 export type SortKey = (typeof SORT_KEYS)[number];
 // Defaults are stored as undefined so they stay out of the URL.
-export type ItemsSearch = { type?: string[]; status?: ItemStatus[]; project?: string[]; q?: string; parents?: false; done?: true; sort?: SortKey; dir?: 'desc' };
+export type ItemsSearch = { type?: string[]; status?: ItemStatus[]; project?: string[]; repository?: string[]; q?: string; parents?: false; done?: true; sort?: SortKey; dir?: 'desc' };
 
 const str = (v: unknown) => (typeof v === 'number' ? String(v) : typeof v === 'string' && v.trim() ? v : undefined);
 // Accepts a scalar (old `?status=ready`) or an array (`?status=["ready","done"]`).
@@ -23,6 +23,7 @@ export const validateItemsSearch = (s: Record<string, unknown>): ItemsSearch => 
   type: list(s.type),
   status: statuses(list(s.status)),
   project: list(s.project),
+  repository: list(s.repository),
   q: str(s.q),
   parents: s.parents === false || s.parents === 'false' ? false : undefined,
   done: s.done === true || s.done === 'true' ? true : undefined,

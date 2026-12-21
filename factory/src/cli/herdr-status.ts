@@ -35,9 +35,13 @@ function scopeOf(items: WorkItem[], ids: number[]): Set<number> {
   return scope;
 }
 
-/** Scope status, most urgent first: blocked > error > working > done > idle. Pure: snapshot in, state out. */
-export function deriveStatus(snap: StatusSnapshot, ids: number[]): ReportedState {
+/**
+ * Scope status, most urgent first: blocked > error > working > done > idle. Pure: snapshot in, state out.
+ * `repo`: only the items in that repository count; ancestry is walked over every item first, so a descendant in `repo` under a parent elsewhere is in scope.
+ */
+export function deriveStatus(snap: StatusSnapshot, ids: number[], repo?: string): ReportedState {
   const scope = scopeOf(snap.items, ids);
+  if (repo !== undefined) for (const i of snap.items) if (i.repository !== repo) scope.delete(i.id);
   const runItem = new Map(snap.runs.map((r) => [r.id, r.item_id]));
   const gateOpen = snap.gates.some((g) => {
     const item = runItem.get(g.run_id);
