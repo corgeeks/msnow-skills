@@ -4,13 +4,12 @@ import { DAEMON_COMMIT_FLAGS, git } from './git.ts';
 
 export interface Worktree { path: string; branch: string }
 
-const dirOf = (root: string) => join(resolve(root), '.factory', 'worktrees');
-
-export function createWorktree(root: string, o: { itemId: number; attempt: number; base: string }): Worktree {
+/** `dir`: where the repository's run worktrees live (`repos/<name>/worktrees` in the state directory, D-175). */
+export function createWorktree(root: string, dir: string, o: { itemId: number; attempt: number; base: string }): Worktree {
   const name = `${o.itemId}-${o.attempt}`;
-  const path = join(dirOf(root), name);
+  const path = join(resolve(dir), name);
   const branch = `factory/${name}`;
-  mkdirSync(dirOf(root), { recursive: true });
+  mkdirSync(dir, { recursive: true });
   git(root, ['worktree', 'add', '--lock', '--reason', `factory item ${o.itemId} attempt ${o.attempt}`, '-b', branch, path, o.base]);
   return { path, branch };
 }
@@ -33,8 +32,8 @@ export function pruneWorktrees(root: string): void {
   git(root, ['worktree', 'prune']);
 }
 
-export function listWorktrees(root: string): Array<Worktree & { locked: boolean; prunable: boolean }> {
-  const dir = join(realpathSync(root), '.factory', 'worktrees');
+export function listWorktrees(root: string, worktreesDir: string): Array<Worktree & { locked: boolean; prunable: boolean }> {
+  const dir = realpathSync(worktreesDir);
   const out = git(root, ['worktree', 'list', '--porcelain', '-z']);
   return out.split('\0\0').filter(Boolean).flatMap((rec) => {
     const wt = { path: '', branch: '', locked: false, prunable: false };
@@ -46,7 +45,7 @@ export function listWorktrees(root: string): Array<Worktree & { locked: boolean;
       else if (key === 'locked') wt.locked = true;
       else if (key === 'prunable') wt.prunable = true;
     }
-    // Prunable entries have no dir, so compare the parent (.factory/worktrees itself) after realpath.
+    // Prunable entries have no dir, so compare the parent (the worktrees dir itself) after realpath.
     let parent = resolve(wt.path, '..');
     try { parent = realpathSync(parent); } catch { /* parent gone: outside our dir */ }
     return parent === dir ? [wt] : [];

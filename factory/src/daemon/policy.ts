@@ -8,9 +8,9 @@ export type Role = 'build' | 'review' | 'plan' | 'propose' | 'challenge';
 export interface ToolCall { toolName: string; input: Record<string, unknown> }
 export interface PolicyContext {
   worktree: string;      // the session's cwd
-  artifactsDir: string;  // the run's staging dir (D-112), the one place under .factory/ a session may write
+  artifactsDir: string;  // the run's staging dir (D-112), in the state directory's shared artifacts
   repoRoot: string;
-  userDirs: string[];    // the user config's directory and the state directory (D-182): machine settings and the database, never a session's to write
+  userDirs: string[];    // the user config's directory and the state directory (D-175): never a session's to write, except its own worktree and staging dir
   port: number;          // daemon port
   home: string;          // for `~` and `$HOME`; passed in so the function stays pure
 }
@@ -157,10 +157,11 @@ function writeRefusal(p: string | null, glob: boolean, recursive: boolean, what:
   if (READ_ONLY.has(role) && !(STAGES.has(role) && p !== null && within(p, ctx.artifactsDir))) return R.readOnlyWrite(role, what);
   if (p === null) return R.unknownTarget(what);
   if (within(p, ctx.artifactsDir)) return null;
-  // The worktree itself usually lives under <repo>/.factory/worktrees/; only its own .factory/ is protected there.
+  // The worktree lives in the state directory (repos/<name>/worktrees/, D-175); inside it only its own .factory/ is protected.
   if (overlaps(p, resolve(ctx.worktree, '.factory'), glob, recursive)
     || (overlaps(p, resolve(ctx.repoRoot, '.factory'), glob, recursive) && !within(p, ctx.worktree))) return R.factoryDir(what, p, ctx.artifactsDir);
-  if (ctx.userDirs.some((d) => overlaps(p, d, glob, recursive))) return R.userDir(what, p, ctx.artifactsDir);
+  // The rest of the state directory (the database, other runs' worktrees, every repository's main) and the user config are the daemon's.
+  if (ctx.userDirs.some((d) => overlaps(p, d, glob, recursive)) && !within(p, ctx.worktree)) return R.userDir(what, p, ctx.artifactsDir);
   return null;
 }
 

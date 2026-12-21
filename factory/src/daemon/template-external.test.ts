@@ -65,7 +65,7 @@ function setup(t: TestContext) {
   const store = createStore(db, bus);
   t.after(() => { db.close(); rmSync(repos.dir, { recursive: true, force: true }); });
   const item = store.createItem({ title: 'mockups', body: 'make mockups', status: 'active', template: 'external' });
-  const wt = worktrees.createWorktree(repos.root, { itemId: item.id, attempt: 1, base: 'origin/main' });
+  const wt = worktrees.createWorktree(repos.root, join(repos.dir, 'worktrees'), { itemId: item.id, attempt: 1, base: 'origin/main' });
   const run = store.createRun({ item_id: item.id, template: 'external', attempt: 1 });
   store.updateRun(run.id, { branch: wt.branch, worktree: wt.path });
   store.transitionRun(run.id, 'pending', 'running');
@@ -78,7 +78,7 @@ function setup(t: TestContext) {
   } as unknown as Forge;
   const ctx: ChangeContext = {
     runId: run.id, stopped: () => false, store, bus, config: { ...structuredClone(DEFAULT_CONFIG), defaultTestCmd: 'true' },
-    paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') },
+    paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts'), stateDir: join(repos.dir, 'state') },
     runSession: () => { throw new Error('an external run starts no model session'); },
     worktrees, forge,
   };

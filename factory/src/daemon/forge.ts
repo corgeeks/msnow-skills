@@ -67,6 +67,10 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
         git(o.root, ['worktree', 'add', '--detach', o.mainWorktree, `origin/${base}`]);
       } else resetNow();
     }),
+    /** Unregisters and deletes the main worktree (the repository leaves the registry); a repository already gone from disk leaves only the directory to delete. */
+    removeMainWorktree: () => run(() => {
+      try { git(o.root, ['worktree', 'remove', '--force', o.mainWorktree]); } catch { rmSync(o.mainWorktree, { recursive: true, force: true }); }
+    }),
     fetch: () => run(fetchNow),
     syncMain: () => run(syncNow),
     /** Syncs `.factory/main`, then runs `fn` with its HEAD sha and path inside the queue, so no state commit or merge can move it meanwhile. `due` is asked inside the queue, right before the fetch; false skips the sync and `fn` (resolves undefined). */

@@ -27,14 +27,14 @@ function fixture(): string {
 
 test('create, list, duplicate', () => {
   const root = fixture();
-  const wt = createWorktree(root, { itemId: 7, attempt: 1, base: 'origin/main' });
+  const wt = createWorktree(root, join(root, '.factory/worktrees'), { itemId: 7, attempt: 1, base: 'origin/main' });
   assert.deepEqual(wt, { path: join(root, '.factory/worktrees/7-1'), branch: 'factory/7-1' });
   assert.ok(existsSync(wt.path));
   assert.equal(headSha(wt.path), sh(root, 'rev-parse', 'origin/main'));
-  assert.throws(() => createWorktree(root, { itemId: 7, attempt: 1, base: 'origin/main' }));
+  assert.throws(() => createWorktree(root, join(root, '.factory/worktrees'), { itemId: 7, attempt: 1, base: 'origin/main' }));
   sh(root, 'worktree', 'add', '-q', join(root, '..', 'outside'));
   sh(root, 'worktree', 'add', '-q', '--lock', '--reason', 'two words', '-b', 'x', join(root, '.factory/worktrees/x'));
-  assert.deepEqual(listWorktrees(root), [
+  assert.deepEqual(listWorktrees(root, join(root, '.factory/worktrees')), [
     { path: realpathSync(wt.path), branch: 'factory/7-1', locked: true, prunable: false },
     { path: realpathSync(join(root, '.factory/worktrees/x')), branch: 'x', locked: true, prunable: false },
   ]);
@@ -42,7 +42,7 @@ test('create, list, duplicate', () => {
 
 test('commitAll, isClean, resetHard', () => {
   const root = fixture();
-  const { path } = createWorktree(root, { itemId: 1, attempt: 1, base: 'origin/main' });
+  const { path } = createWorktree(root, join(root, '.factory/worktrees'), { itemId: 1, attempt: 1, base: 'origin/main' });
   assert.equal(commitAll(path, 'noop'), null);
   writeFileSync(join(path, 'b'), 'b');
   assert.equal(isClean(path), false);
@@ -62,25 +62,25 @@ test('commitAll, isClean, resetHard', () => {
 
 test('removeWorktree locked+dirty, with and without branch delete', () => {
   const root = fixture();
-  const a = createWorktree(root, { itemId: 7, attempt: 1, base: 'origin/main' });
+  const a = createWorktree(root, join(root, '.factory/worktrees'), { itemId: 7, attempt: 1, base: 'origin/main' });
   writeFileSync(join(a.path, 'dirty'), 'x');
   removeWorktree(root, a.path, { deleteBranch: a.branch });
   assert.ok(!existsSync(a.path));
-  assert.deepEqual(listWorktrees(root), []);
+  assert.deepEqual(listWorktrees(root, join(root, '.factory/worktrees')), []);
   assert.equal(sh(root, 'branch', '--list', a.branch), '');
-  const b = createWorktree(root, { itemId: 7, attempt: 2, base: 'origin/main' });
+  const b = createWorktree(root, join(root, '.factory/worktrees'), { itemId: 7, attempt: 2, base: 'origin/main' });
   removeWorktree(root, b.path, { deleteBranch: null });
   assert.notEqual(sh(root, 'branch', '--list', b.branch), '');
 });
 
 test('removeWorktree is idempotent: dir already deleted, or only the branch left', () => {
   const root = fixture();
-  const a = createWorktree(root, { itemId: 8, attempt: 1, base: 'origin/main' });
+  const a = createWorktree(root, join(root, '.factory/worktrees'), { itemId: 8, attempt: 1, base: 'origin/main' });
   rmSync(a.path, { recursive: true, force: true }); // still registered and locked
   removeWorktree(root, a.path, { deleteBranch: a.branch });
-  assert.deepEqual(listWorktrees(root), []);
+  assert.deepEqual(listWorktrees(root, join(root, '.factory/worktrees')), []);
   assert.equal(sh(root, 'branch', '--list', a.branch), '');
-  const b = createWorktree(root, { itemId: 8, attempt: 2, base: 'origin/main' });
+  const b = createWorktree(root, join(root, '.factory/worktrees'), { itemId: 8, attempt: 2, base: 'origin/main' });
   removeWorktree(root, b.path, { deleteBranch: null });
   removeWorktree(root, b.path, { deleteBranch: b.branch }); // worktree gone, branch remains
   assert.equal(sh(root, 'branch', '--list', b.branch), '');
@@ -89,17 +89,17 @@ test('removeWorktree is idempotent: dir already deleted, or only the branch left
 
 test('pruneWorktrees', () => {
   const root = fixture();
-  const locked = createWorktree(root, { itemId: 1, attempt: 1, base: 'origin/main' });
-  const open = createWorktree(root, { itemId: 2, attempt: 1, base: 'origin/main' });
+  const locked = createWorktree(root, join(root, '.factory/worktrees'), { itemId: 1, attempt: 1, base: 'origin/main' });
+  const open = createWorktree(root, join(root, '.factory/worktrees'), { itemId: 2, attempt: 1, base: 'origin/main' });
   sh(root, 'worktree', 'unlock', open.path);
   rmSync(open.path, { recursive: true });
   rmSync(locked.path, { recursive: true });
-  assert.equal(listWorktrees(root).find((w) => w.branch === open.branch)?.prunable, true);
+  assert.equal(listWorktrees(root, join(root, '.factory/worktrees')).find((w) => w.branch === open.branch)?.prunable, true);
   pruneWorktrees(root);
-  assert.deepEqual(listWorktrees(root).map((w) => w.branch), [locked.branch]);
+  assert.deepEqual(listWorktrees(root, join(root, '.factory/worktrees')).map((w) => w.branch), [locked.branch]);
 });
 
 test('git failure carries stderr', () => {
   const root = fixture();
-  assert.throws(() => createWorktree(root, { itemId: 1, attempt: 1, base: 'nope' }), /invalid reference|not a valid/);
+  assert.throws(() => createWorktree(root, join(root, '.factory/worktrees'), { itemId: 1, attempt: 1, base: 'nope' }), /invalid reference|not a valid/);
 });

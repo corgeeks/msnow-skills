@@ -13,25 +13,22 @@ export const stateDir = (env: NodeJS.ProcessEnv = process.env) => join(xdg(env.X
 /** The per-user config file (D-175): `port`, `roles`, `caps`, `loop`. */
 export const userConfigFile = (env: NodeJS.ProcessEnv = process.env) => join(xdg(env.XDG_CONFIG_HOME, '.config'), APP, 'config.json');
 
-export function resolvePaths(root?: string) {
-  root = resolve(root ?? execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()); // absolute: sessions run in other cwds
+/** The factory package (independent of any repository) and its built UI. */
+export const PACKAGE_DIR = fileURLToPath(new URL('../..', import.meta.url));
+export const UI_DIR = fileURLToPath(new URL('../../ui/dist', import.meta.url));
+
+/** A repository's own `.factory/` files: what its person owns (D-175). Daemon runtime lives in the state directory (`repoPaths`). */
+export function resolvePaths(root: string) {
+  root = resolve(root);
   const factoryDir = join(root, '.factory');
-  const liveDir = join(factoryDir, 'live');
-  return {
-    root,
-    packageDir: fileURLToPath(new URL('../..', import.meta.url)), // the factory package; independent of the target repo
-    factoryDir,
-    configFile: join(factoryDir, 'config.json'),
-    localConfig: join(factoryDir, 'config.local.json'),
-    liveDir,
-    liveDb: join(liveDir, 'factory.db'),
-    mainWorktree: join(factoryDir, 'main'),
-    worktreesDir: join(factoryDir, 'worktrees'),
-    sessionsDir: join(factoryDir, 'sessions'),
-    artifactsDir: join(factoryDir, 'artifacts'),
-    uiDir: fileURLToPath(new URL('../../ui/dist', import.meta.url)),
-  };
+  return { root, factoryDir, configFile: join(factoryDir, 'config.json'), localConfig: join(factoryDir, 'config.local.json') };
 }
+
+/** The daemon's runtime for one registered repository, under the state directory (D-175). The database (`factory.db`) and gate artifacts (`artifacts/`) sit at its top, shared. */
+export const repoPaths = (state: string, name: string) => {
+  const dir = join(state, 'repos', name);
+  return { main: join(dir, 'main'), worktreesDir: join(dir, 'worktrees'), sessionsDir: join(dir, 'sessions') };
+};
 
 /** The main worktree of the repository at `cwd`: the checkout a daemon runs in, also when `cwd` is a linked worktree such as an item's. */
 export function mainWorktreeRoot(cwd?: string, env?: NodeJS.ProcessEnv): string {

@@ -287,7 +287,7 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null; a
   const store = createStore(db, bus);
   t.after(() => { db.close(); rmSync(repos.dir, { recursive: true, force: true }); });
   const item = store.createItem({ title: 'thing', body: 'do the thing', status: 'active', test_cmd: o.test_cmd ?? null });
-  const wt = worktrees.createWorktree(repos.root, { itemId: item.id, attempt: o.attempt ?? 1, base: 'origin/main' });
+  const wt = worktrees.createWorktree(repos.root, join(repos.dir, 'worktrees'), { itemId: item.id, attempt: o.attempt ?? 1, base: 'origin/main' });
   const run = store.createRun({ item_id: item.id, template: 'change', attempt: o.attempt ?? 1 });
   store.updateRun(run.id, { branch: wt.branch, worktree: wt.path });
   store.transitionRun(run.id, 'pending', 'running');
@@ -318,7 +318,7 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null; a
     decide: (decision: Gate['decision'] & string, note?: string) => store.decideGate(store.listGates({ run_id: run.id, open: true })[0].id, decision, note),
   };
   f.ctx = {
-    runId: run.id, stopped: () => f.stop, store, bus, config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') },
+    runId: run.id, stopped: () => f.stop, store, bus, config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts'), stateDir: join(repos.dir, 'state') },
     worktrees, forge,
     runSession: (prompt: string, opts: SessionOptions) => {
       const role = opts.model === config.roles.executor.standard ? 'build' : 'review';

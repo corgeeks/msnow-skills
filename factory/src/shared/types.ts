@@ -84,6 +84,8 @@ export interface FactoryEvent {
 }
 /** Health of `origin/main` under `config.defaultTestCmd`; in GET /api/health as `main` (null until first checked). */
 export interface MainHealth { sha: string; status: 'green' | 'red'; checked_at: string }
+/** `GET /api/health`'s `repositories` (D-175): each registered repository's main health (null until its first check), and why it is down. */
+export interface RepositoryHealth { name: string; path: string; main: MainHealth | null; error?: string }
 export interface Activity { run_id: number; node: string; text: string; at: string } // transient, never persisted
 export interface BatchItem {          // POST /api/items/batch input (import + CLI)
   ref: string; parent_ref?: string; depends_on_refs?: string[];

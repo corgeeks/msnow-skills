@@ -131,9 +131,9 @@ function setup(t: TestContext, vars: (n: number) => string[]) {
     prompts.push(prompt);
     return runSession(prompt, { ...opts, command: ['env', ...vars(prompts.length), process.execPath, fakeOmp], graceMs: { ready: 2000, exit: 500, abort: 500 } });
   };
-  const paths = { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') };
+  const paths = { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts'), stateDir: join(repos.dir, 'state') };
   const start = (attempt: number, wt_api: typeof worktrees = worktrees) => {
-    const wt = worktrees.createWorktree(repos.root, { itemId: item.id, attempt, base: 'origin/main' });
+    const wt = worktrees.createWorktree(repos.root, join(repos.dir, 'worktrees'), { itemId: item.id, attempt, base: 'origin/main' });
     const run = store.createRun({ item_id: item.id, template: 'plan', attempt });
     store.updateRun(run.id, { branch: wt.branch, worktree: wt.path });
     store.transitionRun(run.id, 'pending', 'running');
