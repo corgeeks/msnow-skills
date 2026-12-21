@@ -1,9 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, globSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { delimiter, join } from 'node:path';
-import { DEFAULT_CONFIG, loadRepoConfig, loadUserConfig } from '../shared/config.ts';
-import { mainWorktreeRoot, resolvePaths, userConfigFile } from '../daemon/paths.ts';
+import { DEFAULT_CONFIG, loadRepoConfig } from '../shared/config.ts';
+import { mainWorktreeRoot, resolvePaths } from '../daemon/paths.ts';
 
 type Env = NodeJS.ProcessEnv;
 
@@ -20,8 +19,6 @@ export interface Facts {
   currentBranch: string;
   /** Protection and rulesets on the base branch, as `gh api` reports them, or why they were not read. */
   mainProtection: string;
-  port: { port: number; source: 'config' | 'default'; free: boolean; health: { root: string | null; repositories: string[] } | null; error?: string };
-  firstFreePort: number;
   testCommands: string[];
   architectureDocs: string[];
 }
@@ -57,7 +54,7 @@ const tool = (bin: string, why: string, fix: string, env: Env, optional = false)
   return { name: bin, ok, detail: ok ? 'on PATH' : `not on PATH (${why})`, ...(ok ? {} : { fix }), ...(optional ? { optional: true as const } : {}) };
 };
 
-const shellWord = (s: string) => (/^[\w./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
+export const shellWord = (s: string) => (/^[\w./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
 
 /** Test commands a repo suggests, at its root and one directory down (`cd dir && ...`). */
 export function testCommands(root: string): string[] {
@@ -85,23 +82,6 @@ export function architectureDocs(root: string): string[] {
   const docs = globSync('docs/**/architecture*.md', { cwd: root }).sort();
   if (existsSync(join(root, 'ARCHITECTURE.md'))) docs.push('ARCHITECTURE.md');
   return docs;
-}
-
-function isFree(port: number): Promise<boolean> {
-  const { promise, resolve } = Promise.withResolvers<boolean>();
-  const s = createServer();
-  s.once('error', () => resolve(false));
-  s.listen(port, '127.0.0.1', () => s.close(() => resolve(true)));
-  return promise;
-}
-
-async function health(port: number): Promise<{ root: string | null; repositories: string[] } | null> {
-  try {
-    const r = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(2000) });
-    if (!r.ok) return null;
-    const j = await r.json().catch(() => null);
-    return { root: typeof j?.root === 'string' ? j.root : null, repositories: Array.isArray(j?.repositories) ? j.repositories.map((r: { name?: unknown }) => String(r.name)) : [] };
-  } catch { return null; }
 }
 
 function mainProtection(repo: string | null, ghReady: boolean, root: string, env: Env, base: string): string {
@@ -161,17 +141,6 @@ export async function checkInit(cwd: string, env: Env = process.env, baseFlag?: 
   const p = resolvePaths(root);
   const existing = ['config.json', 'config.local.json', '.gitignore', 'factory.db', 'main/', 'live/', 'worktrees/', 'sessions/', 'artifacts/']
     .filter((f) => existsSync(join(p.factoryDir, f)));
-  let port: Facts['port'];
-  try {
-    const userConfig = userConfigFile(env);
-    const n = loadUserConfig(userConfig).port;
-    port = { port: n, source: existsSync(userConfig) ? 'config' : 'default', free: await isFree(n), health: await health(n) };
-  } catch (e) {
-    const n = DEFAULT_CONFIG.port;
-    port = { port: n, source: 'default', free: await isFree(n), health: await health(n), error: (e as Error).message };
-  }
-  let firstFreePort = DEFAULT_CONFIG.port;
-  while (firstFreePort < 65535 && !(await isFree(firstFreePort))) firstFreePort++;
   return {
     root,
     checks,
@@ -180,8 +149,6 @@ export async function checkInit(cwd: string, env: Env = process.env, baseFlag?: 
       baseBranch: base,
       currentBranch: run('git', ['branch', '--show-current'], root, env).out.trim(),
       mainProtection: mainProtection(repo, gh.ok, root, env, base),
-      port,
-      firstFreePort,
       testCommands: testCommands(root),
       architectureDocs: architectureDocs(root),
     },
@@ -194,21 +161,17 @@ export function formatReport(r: InitReport): string {
   const lines = r.checks.map((c) => `${c.ok ? 'ok      ' : c.optional ? 'optional' : 'MISSING '} ${c.name}: ${c.detail}${c.fix ? `\n         fix: ${c.fix}` : ''}`);
   const f = r.facts;
   if (f) {
-    const { port: pt } = f;
-    const who = pt.health ? `a factory daemon answers /api/health (repositories: ${pt.health.repositories.join(', ') || 'none'})` : pt.free ? 'free' : 'in use, and not by a factory daemon';
     lines.push('', 'decide:',
       `  .factory/: ${f.existing.length ? `${f.existing.join(', ')} already exist` : 'nothing yet'}`,
       `  base branch: ${f.baseBranch}${f.currentBranch && f.currentBranch !== f.baseBranch ? ` (checked out now: ${f.currentBranch}; pass --base-branch ${f.currentBranch} to build from and merge into it)` : ''}`,
       `  ${f.baseBranch} on GitHub: ${f.mainProtection}`,
-      `  port ${pt.port} (${pt.source}): ${who}${pt.error ? `; config error: ${pt.error}` : ''}`,
-      `  first free port from ${DEFAULT_CONFIG.port}: ${f.firstFreePort}`,
       `  test commands found: ${f.testCommands.join(' | ') || 'none'}`,
       `  design docs found: ${f.architectureDocs.join(', ') || 'none'}`);
   }
   return lines.join('\n');
 }
 
-export const IGNORES = ['main/', 'live/', 'worktrees/', 'sessions/', 'artifacts/', '*.local.*'];
+export const IGNORES = ['*.local.*'];
 
 export interface InitOptions { testCmd: string; architectureDoc: string | null; force: boolean; baseBranch?: string }
 export interface FileChange { path: string; content: string; created: boolean }
@@ -234,12 +197,12 @@ export function planInit(root: string, o: InitOptions): FileChange[] {
   if (config !== null && !o.force) throw new InitRefused(`${p.configFile} already exists; pass --force to overwrite it`);
   put(p.configFile, json({ defaultTestCmd: o.testCmd, architectureDoc: o.architectureDoc, ...(o.baseBranch !== undefined && o.baseBranch !== DEFAULT_CONFIG.git.baseBranch && { git: { baseBranch: o.baseBranch } }) }), config);
 
-  // The database is personal and nothing under .factory/ is committed (D-175): a new .gitignore is `*`, which ignores everything there,
+  // The daemon keeps nothing in .factory/ (D-175) and the factory commits nothing there: a new .gitignore is `*`, which ignores everything,
   // itself included, so setup leaves the working tree clean on any branch. An existing .gitignore keeps its lines (it may be committed)
   // and gets the missing ones; one that already holds `*` is left alone.
   const ignore = readOrNull(ignorePath);
   const all = ignore === null || ignore.split('\n').some((l) => l.trimEnd() === '*');
-  const want = all ? ['*'] : [...IGNORES, 'factory.db'];
+  const want = all ? ['*'] : IGNORES;
   const kept = (ignore ?? '').split('\n').filter((l, i, a) => !(i === a.length - 1 && l === ''));
   const missing = want.filter((l) => !kept.some((k) => k.trimEnd() === l));
   if (missing.length) put(ignorePath, [...kept, ...missing].join('\n') + '\n', ignore);

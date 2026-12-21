@@ -45,6 +45,8 @@ const userConfig = (c: object) => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(c));
 };
+const NO_DAEMON = { port: 1 }; // nothing listens on port 1; never fall back to a real daemon on the default port
+userConfig(NO_DAEMON);
 
 let stdout = '', stderr = '';
 /** Runs the CLI in `cwd` (and with `PATH`, when given), capturing its output. */
@@ -105,7 +107,6 @@ test('--check: omp missing from PATH exits 1; with it the same repo passes, and 
   assert.equal(ok.code, 0, stdout);
   assert.equal(ok.item('jq').optional, true);
   assert.equal(ok.report.facts!.mainProtection, 'no branch protection; no rulesets');
-  assert.ok(ok.report.facts!.firstFreePort >= DEFAULT_CONFIG.port);
   // a bare 404 is also what a token without access to the settings gets: not proof of no protection
   assert.match((await check(dir, true, 'Not Found')).report.facts!.mainProtection, /^branch protection unknown \(gh: Not Found/);
 });
@@ -141,6 +142,7 @@ test('--dry-run writes nothing and prints both files with their contents', async
   assert.equal(fs.existsSync(path.join(dir, '.factory')), false);
   assert.match(stdout, /would create \.factory\/config\.json:\n\{\n {2}"defaultTestCmd": "npm test",\n {2}"architectureDoc": null\n\}\n/);
   assert.match(stdout, /would create \.factory\/\.gitignore:\n\*\n/);
+  assert.match(stdout, /would register .* with the daemon/);
   assert.doesNotMatch(stdout, /config\.local\.json/);
 });
 
@@ -153,7 +155,7 @@ test('a new .gitignore is `*`; an existing one keeps its lines and gets the miss
   // an existing .gitignore (it may be committed) keeps its own lines and gets the missing ones
   fs.mkdirSync(path.join(dir, '.factory'));
   fs.writeFileSync(path.join(dir, '.factory/.gitignore'), 'notes/\nfactory.db\nmain/\n');
-  assert.equal(file('.gitignore'), 'notes/\nfactory.db\nmain/\nlive/\nworktrees/\nsessions/\nartifacts/\n*.local.*\n');
+  assert.equal(file('.gitignore'), 'notes/\nfactory.db\nmain/\n*.local.*\n');
   // one that already ignores everything is left as it is
   fs.writeFileSync(path.join(dir, '.factory/.gitignore'), '*\n');
   assert.equal(planInit(dir, opts).some((c) => c.path.endsWith('.gitignore')), false);
@@ -161,7 +163,7 @@ test('a new .gitignore is `*`; an existing one keeps its lines and gets the miss
   assert.equal(planInit(dir, opts).some((c) => c.path.endsWith('.gitignore')), false);
   // ` *` is a different pattern to git (the space is part of it): it is not a catch-all
   fs.writeFileSync(path.join(dir, '.factory/.gitignore'), ' *\n');
-  assert.equal(file('.gitignore'), ' *\nmain/\nlive/\nworktrees/\nsessions/\nartifacts/\n*.local.*\nfactory.db\n');
+  assert.equal(file('.gitignore'), ' *\n*.local.*\n');
 });
 
 test('init on a feature branch with uncommitted work leaves git status as it was', async () => {
@@ -197,10 +199,11 @@ test('init takes no --port; a client command reads the port from the user config
   assert.equal(await init(dir), 0, stderr);
   assert.equal(fs.existsSync(path.join(dir, '.factory/config.local.json')), false);
   userConfig({ port: Number(d.port) });
-  t.after(() => fs.rmSync(userConfigFile()));
+  t.after(() => userConfig(NO_DAEMON));
   assert.equal(await cli(dir, ['status']), 0, stderr);
   assert.match(stdout, /no items/);
 
+  userConfig(NO_DAEMON); // the daemon would register the repository, which fails the check here
   assert.equal(await init(dir), 1);
   assert.match(stderr, /config\.json already exists; pass --force/);
   assert.equal(await init(dir, '--force', '--test-cmd', 'make test'), 0, stderr);
@@ -208,14 +211,64 @@ test('init takes no --port; a client command reads the port from the user config
 });
 
 
+test('init with no daemon answering writes the files and prints the commands to run', async () => {
+  const dir = repo();
+  assert.equal(await init(dir), 0, stderr);
+  assert.ok(fs.existsSync(path.join(dir, '.factory/config.json')));
+  assert.match(stdout, /no factory daemon answers on port 1, so \S+ is not registered yet/);
+  assert.match(stdout, /\n {2}factory daemon\n/);
+  assert.match(stdout, new RegExp(`\\n {2}factory repo add ${dir}\\n`));
+});
+
+test('init registers the repository with a running daemon; a second init finds it registered; one that fails the check is not registered', async (t) => {
+  const dir = repo('https://github.com/o/r.git', true);
+  const d = await daemonFor(dir);
+  t.after(() => { d.server.close(); userConfig(NO_DAEMON); });
+  userConfig({ port: Number(d.port) });
+  const PATH = stubPath(true);
+  const reg = async () => (await fetch(`http://127.0.0.1:${d.port}/api/repositories`)).json() as Promise<{ name: string; path: string }[]>;
+
+  assert.equal(await cli(dir, ['init', '--test-cmd', 'npm test', '--no-architecture-doc', '--dry-run'], PATH), 0, stderr);
+  assert.deepEqual(await reg(), []);
+  assert.equal(await cli(dir, ['init', '--test-cmd', 'npm test', '--no-architecture-doc'], PATH), 0, stderr);
+  assert.match(stdout, /^added \S+ /m);
+  assert.deepEqual((await reg()).map((r) => r.path), [dir]);
+  assert.equal(await cli(dir, ['init', '--force', '--test-cmd', 'make test', '--no-architecture-doc'], PATH), 0, stderr);
+  assert.match(stdout, /already registered as /);
+
+  const bare = repo(); // no origin: files are written, registration is refused
+  assert.equal(await cli(bare, ['init', '--test-cmd', 'npm test', '--no-architecture-doc'], PATH), 1);
+  assert.match(stderr, /not ready to register/);
+  assert.ok(fs.existsSync(path.join(bare, '.factory/config.json')));
+  assert.equal((await reg()).length, 1);
+});
+
+test('init with a broken user config writes nothing; a listener that is not a factory daemon is reported after the files', async (t) => {
+  const dir = repo();
+  fs.mkdirSync(path.dirname(userConfigFile()), { recursive: true });
+  fs.writeFileSync(userConfigFile(), '{ not json');
+  t.after(() => userConfig(NO_DAEMON));
+  assert.equal(await init(dir), 1);
+  assert.match(stderr, /config/);
+  assert.equal(fs.existsSync(path.join(dir, '.factory')), false);
+
+  const http = await import('node:http');
+  const other = http.createServer((_, res) => res.end('{"ok":true}')); // answers, but is no factory daemon
+  await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
+  t.after(() => other.close());
+  userConfig({ port: (other.address() as AddressInfo).port });
+  assert.equal(await init(dir), 1);
+  assert.match(stderr, /not a factory daemon of this release/);
+  assert.ok(fs.existsSync(path.join(dir, '.factory/config.json')));
+});
+
 test('without --port, an argument error is still exit 64 when no daemon listens', async () => {
   const dir = repo();
-  userConfig({ port: 1 }); // nothing listens on port 1
   try {
     assert.equal(await cli(dir, ['add']), 64);
     assert.match(stderr, /add requires --title/);
     assert.equal(await cli(dir, ['status']), 2);
-  } finally { fs.rmSync(userConfigFile()); }
+  } finally { userConfig(NO_DAEMON); }
 });
 
 test('init refuses symlinked targets', async () => {
