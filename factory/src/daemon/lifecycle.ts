@@ -1,27 +1,22 @@
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
 import { join } from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
+
+let stateLock: DatabaseSync | undefined; // held for the process lifetime; the OS drops the lock when the process ends, however it ends
 
 /**
- * D-185: one daemon owns a state directory, whatever port it binds: `<dir>/daemon.pid`, taken before the database is opened and removed on exit.
- * A file whose process is gone (a crash) is taken over.
+ * D-185: one daemon owns a state directory, whatever port it binds. The lock is SQLite's exclusive lock on `<dir>/daemon.lock`
+ * (`locking_mode=EXCLUSIVE`: never released while the connection is open), taken before the database is opened; a crashed owner leaves no stale lock.
  */
 export function acquireStateLock(dir: string): void {
-  const file = join(dir, 'daemon.pid');
-  for (;;) {
-    try {
-      writeFileSync(file, `${process.pid}\n`, { flag: 'wx' });
-      process.on('exit', () => rmSync(file, { force: true }));
-      return;
-    } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
-    const pid = Number.parseInt(readFileSync(file, 'utf8'), 10);
-    let alive = false;
-    try { alive = pid > 0 && process.kill(pid, 0); } catch (e) { alive = (e as NodeJS.ErrnoException).code === 'EPERM'; }
-    if (alive) throw new Error(`daemon ${pid} already owns ${dir}`);
-    // ponytail: two daemons taking over the same stale file at once can both win; an flock-based lock if that ever matters.
-    rmSync(file, { force: true });
+  const lock = new DatabaseSync(join(dir, 'daemon.lock'));
+  try {
+    lock.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT');
+  } catch (e) {
+    lock.close();
+    throw new Error(`another daemon owns ${dir} (${(e as Error).message})`);
   }
+  stateLock = lock;
 }
 
 /** The listening server is the port lock; the state directory has its own (`acquireStateLock`). */

@@ -1,9 +1,9 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { DAEMON_COMMIT_FLAGS, git, GitError, NON_FAST_FORWARD, type Queue } from './git.ts';
+import { DAEMON_COMMIT_FLAGS, git, gitAsync, GitError, NON_FAST_FORWARD, REMOTE_TIMEOUT_MS, type Queue } from './git.ts';
 
 export interface PrState { number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; mergeable: string; mergeStateStatus: string; headRefOid: string; checks: number }
 
@@ -13,54 +13,49 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
   const cmd = o.ghCommand ?? ['gh'];
   const run = <T>(fn: () => T | Promise<T>) => o.queue.run(fn);
 
-  const gh = (args: string[]): string => {
-    try {
-      return execFileSync(cmd[0], [...cmd.slice(1), ...args], {
-        cwd: o.root,
-        env: { ...process.env, GH_PROMPT_DISABLED: '1' },
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-    } catch (e) {
-      const stderr = String((e as { stderr?: string }).stderr ?? '').trim();
-      throw new Error(`gh ${args.join(' ')} failed: ${stderr}`);
-    }
-  };
-  const withBody = <T>(body: string, fn: (file: string) => T): T => {
+  // Remote calls run off the event loop with a bound, as `gitAsync` does: a slow forge stalls only this repository (D-185).
+  const gh = (args: string[]): Promise<string> => new Promise((resolve, reject) => {
+    const child = execFile(cmd[0], [...cmd.slice(1), ...args], { cwd: o.root, env: { ...process.env, GH_PROMPT_DISABLED: '1' }, encoding: 'utf8', timeout: REMOTE_TIMEOUT_MS }, (e, stdout, stderr) => {
+      if (e) reject(new Error(`gh ${args.join(' ')} failed: ${e.killed ? `timed out after ${REMOTE_TIMEOUT_MS / 1000} s` : String(stderr).trim()}`));
+      else resolve(stdout);
+    });
+    child.stdin?.end();
+  });
+  const withBody = async <T>(body: string, fn: (file: string) => Promise<T>): Promise<T> => {
     const dir = mkdtempSync(join(tmpdir(), 'factory-gh-'));
     try {
       const file = join(dir, 'body.md');
       writeFileSync(file, body);
-      return fn(file);
+      return await fn(file);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   };
 
   const base = o.baseBranch ?? 'main'; // config.git.baseBranch: what `.factory/main` tracks and PRs target
-  const fetchNow = () => { git(o.root, ['fetch', 'origin', '--prune']); };
+  const fetchNow = async () => { await gitAsync(o.root, ['fetch', 'origin', '--prune']); };
   const resetNow = () => {
     git(o.mainWorktree, ['reset', '--hard', `origin/${base}`]);
     git(o.mainWorktree, ['clean', '-fd']);
   };
-  const syncNow = () => { fetchNow(); resetNow(); };
+  const syncNow = async () => { await fetchNow(); resetNow(); };
 
-  const viewOnce = (n: number): PrState => {
-    const v = JSON.parse(gh(['pr', 'view', String(n), '--json', 'number,state,mergeable,mergeStateStatus,headRefOid,statusCheckRollup']));
+  const viewOnce = async (n: number): Promise<PrState> => {
+    const v = JSON.parse(await gh(['pr', 'view', String(n), '--json', 'number,state,mergeable,mergeStateStatus,headRefOid,statusCheckRollup']));
     return { number: v.number, state: v.state, mergeable: v.mergeable, mergeStateStatus: v.mergeStateStatus, headRefOid: v.headRefOid, checks: (v.statusCheckRollup ?? []).length };
   };
   const prState = async (n: number): Promise<PrState> => {
-    let s = viewOnce(n);
+    let s = await viewOnce(n);
     for (let i = 0; i < 5 && s.mergeable === 'UNKNOWN'; i++) {
       await sleep(2000);
-      s = viewOnce(n);
+      s = await viewOnce(n);
     }
     return s;
   };
 
   return {
-    ensureMainWorktree: () => run(() => {
-      fetchNow();
+    ensureMainWorktree: () => run(async () => {
+      await fetchNow();
       // A directory there that is not a worktree of this checkout (left by a removed repository of the same name) is replaced, never reset.
       if (existsSync(o.mainWorktree)) {
         const at = (cwd: string) => git(cwd, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']).split('\n').map((p) => realpathSync(p));
@@ -86,22 +81,22 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
     /** Syncs `.factory/main`, then runs `fn` with its HEAD sha and path inside the queue, so no state commit or merge can move it meanwhile. `due` is asked inside the queue, right before the fetch; false skips the sync and `fn` (resolves undefined). */
     withMain: <T>(fn: (m: { sha: string; path: string }) => Promise<T>, due?: () => boolean) => run(async () => {
       if (due && !due()) return undefined;
-      syncNow();
+      await syncNow();
       return fn({ sha: git(o.mainWorktree, ['rev-parse', 'HEAD']), path: o.mainWorktree });
     }),
     /** `sha` pushes exactly that commit to the branch (the override path); default pushes the branch tip. */
-    pushBranch: (worktreePath: string, branch: string, sha?: string) => run(() => {
-      git(worktreePath, ['push', '--force-with-lease', 'origin', sha ? `${sha}:refs/heads/${branch}` : branch]);
+    pushBranch: (worktreePath: string, branch: string, sha?: string) => run(async () => {
+      await gitAsync(worktreePath, ['push', '--force-with-lease', 'origin', sha ? `${sha}:refs/heads/${branch}` : branch]);
     }),
     /**
      * D-179: commits folder `dir` exactly as it is in commit `sha` (every file in it, nothing outside it) onto `origin/<branch>` from `.factory/main`,
      * with `subject`, and pushes it. A non-fast-forward push is retried once from a fresh fetch, as state commits are. Nothing is committed when the
      * branch already holds that folder (a re-run after the push). `.factory/main` is back on `origin/<base>` afterwards.
      */
-    commitDir: (sha: string, dir: string, subject: string, branch = base) => run(() => {
+    commitDir: (sha: string, dir: string, subject: string, branch = base) => run(async () => {
       const m = (args: string[]) => git(o.mainWorktree, args);
-      const once = () => {
-        fetchNow();
+      const once = async () => {
+        await fetchNow();
         // Someone else changed the folder on the base since the run forked: replacing it would drop their change.
         const tree = (rev: string) => { try { return git(o.root, ['rev-parse', '--verify', '-q', `${rev}:${dir}`]); } catch { return ''; } };
         const fork = git(o.root, ['merge-base', sha, `origin/${branch}`]);
@@ -113,31 +108,31 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
         m(['checkout', sha, '--', `:(literal)${dir}`]);
         try { m(['diff', '--cached', '--quiet']); return; } catch (e) { if (!(e instanceof GitError && e.status === 1)) throw e; }
         m([...DAEMON_COMMIT_FLAGS, 'commit', '-q', '-m', subject]);
-        m(['push', 'origin', `HEAD:refs/heads/${branch}`]);
+        await gitAsync(o.mainWorktree, ['push', 'origin', `HEAD:refs/heads/${branch}`]);
       };
       try {
-        try { once(); } catch (e) {
+        try { await once(); } catch (e) {
           if (!(e instanceof GitError && NON_FAST_FORWARD.test(e.stderr))) throw e;
-          once();
+          await once();
         }
       } finally { resetNow(); }
     }),
     /** Fetches origin and returns the tip of `origin/<branch>`, in the queue. Throws when origin has no such branch. */
-    remoteSha: (branch: string) => run(() => { fetchNow(); return git(o.root, ['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`]); }),
+    remoteSha: (branch: string) => run(async () => { await fetchNow(); return git(o.root, ['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`]); }),
     /** `base`: the branch the PR merges into; the forge's own base branch when absent. */
     openPr: async (p: { branch: string; title: string; body: string; base?: string }) => {
-      const out = withBody(p.body, (f) => gh(['pr', 'create', '--base', p.base ?? base, '--head', p.branch, '--title', p.title, '--body-file', f]));
+      const out = await withBody(p.body, (f) => gh(['pr', 'create', '--base', p.base ?? base, '--head', p.branch, '--title', p.title, '--body-file', f]));
       const url = out.trim().split('\n').at(-1)!.trim();
       const m = /\/pull\/(\d+)$/.exec(url);
       if (!m) throw new Error(`gh pr create: no PR URL in output: ${out}`);
       return { number: Number(m[1]), url };
     },
-    commentPr: async (n: number, body: string) => { withBody(body, (f) => gh(['pr', 'comment', String(n), '--body-file', f])); },
+    commentPr: async (n: number, body: string) => { await withBody(body, (f) => gh(['pr', 'comment', String(n), '--body-file', f])); },
     prState,
     /** Squash-merges under `<PR title> (#n)`, read from the PR at merge time (a title edited on GitHub counts), so the subject on `main` does not depend on the repository's squash setting or on the branch's commits (D-171). */
     mergePr: (n: number, headSha: string) => run(async () => {
-      const title = String(JSON.parse(gh(['pr', 'view', String(n), '--json', 'title'])).title ?? '').trim();
-      gh(['pr', 'merge', String(n), '--squash', '--match-head-commit', headSha, ...(title ? ['--subject', `${title} (#${n})`] : [])]);
+      const title = String(JSON.parse(await gh(['pr', 'view', String(n), '--json', 'title'])).title ?? '').trim();
+      await gh(['pr', 'merge', String(n), '--squash', '--match-head-commit', headSha, ...(title ? ['--subject', `${title} (#${n})`] : [])]);
       const deadline = Date.now() + 30_000;
       while ((await prState(n)).state !== 'MERGED') {
         if (Date.now() >= deadline) throw new Error(`PR #${n} not merged within 30s`);
@@ -145,11 +140,11 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
       }
     }),
     closePr: async (n: number, comment?: string) => {
-      gh(['pr', 'close', String(n), ...(comment ? ['--comment', comment] : [])]);
+      await gh(['pr', 'close', String(n), ...(comment ? ['--comment', comment] : [])]);
     },
-    deleteRemoteBranch: (branch: string) => run(() => {
+    deleteRemoteBranch: (branch: string) => run(async () => {
       try {
-        git(o.root, ['push', 'origin', '--delete', branch]);
+        await gitAsync(o.root, ['push', 'origin', '--delete', branch]);
       } catch (e) {
         if (!(e instanceof GitError && /remote ref does not exist/.test(e.stderr))) throw e;
       }

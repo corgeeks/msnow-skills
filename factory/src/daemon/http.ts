@@ -6,7 +6,7 @@ import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
 import { git, gitBlob } from './git.ts';
 import { isBranchName } from '../shared/config.ts';
-import { mainWorktreeRoot } from './paths.ts';
+import { isMainWorktree } from './paths.ts';
 import { buildBudget, checkedFolder, testedSha } from './template-change.ts';
 import { costGateSpend, itemCap, stepInput } from './run-kit.ts';
 import { RouteError, challengeOf, checkProjects, learnOf, resolveRoutes } from './template-learn.ts';
@@ -271,7 +271,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; a
         try {
           path = realpathSync(b.path as string);
           // a bare repository has no main worktree, though `git worktree list` names its directory first
-          if (mainWorktreeRoot(path) !== path || git(path, ['rev-parse', '--is-bare-repository']) === 'true') throw new Error('not the main worktree');
+          if (!isMainWorktree(path)) throw new Error('not the main worktree');
         } catch { return bad(`${b.path} is not the main worktree of a git repository`); }
         const name = (b.name as string | undefined) ?? basename(path);
         if (!REPO_NAME.test(name)) bad(`name must match ${REPO_NAME.source}`);

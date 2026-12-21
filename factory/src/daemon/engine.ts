@@ -7,7 +7,7 @@ import { runLearn } from './template-learn.ts';
 import { errorMessage, releaseItem } from './run-kit.ts';
 import type { RepoSetup } from './repo-context.ts';
 import type * as Worktrees from './worktrees.ts';
-import type { FactoryEvent, ItemStatus, MachineConfig, MainHealth, Repository, RepositoryHealth, Template, WorkItem } from '../shared/types.ts';
+import type { FactoryEvent, ItemStatus, MachineConfig, MainHealth, Repository, RepositoryHealth, Run, Template, WorkItem } from '../shared/types.ts';
 import type { ServedRepository } from './http.ts';
 
 export type Runner = (ctx: ChangeContext) => Promise<void>;
@@ -55,6 +55,7 @@ interface RepoContext {
   doneSeen: number;
   mainCovers: number;
   checkFailed: boolean; // the last checkMain threw: its items take no slot until a check succeeds
+  started: boolean; // false from start() until its runs are recovered: nothing of it launches or dispatches before
   opening?: Promise<void>; // open() in progress
   ticking?: Promise<void>; // this repository's dispatch pass in progress (passes of different repositories run concurrently)
   again: boolean; // run one more pass after the current one
@@ -75,7 +76,7 @@ export function createEngine(deps: EngineDeps) {
 
   const abort = new AbortController();
 
-  const context = (repository: Repository, setup?: RepoSetup): RepoContext => ({ repository, setup, openedAt: clock(), mainResults: new Map(), doneSeen: 0, mainCovers: 0, checkFailed: false, again: false });
+  const context = (repository: Repository, setup?: RepoSetup, started = true): RepoContext => ({ repository, setup, started, openedAt: clock(), mainResults: new Map(), doneSeen: 0, mainCovers: 0, checkFailed: false, again: false });
   const live = (c: RepoContext) => !stopped && contexts.get(c.repository.id) === c; // not stopped, nor removed meanwhile
   const contextOf = (repositoryId: number | null) => (repositoryId === null ? undefined : contexts.get(repositoryId));
 
@@ -175,6 +176,7 @@ export function createEngine(deps: EngineDeps) {
   function launch(runId: number) {
     if (stopped || inFlight.has(runId)) return;
     const run = store.getRun(runId);
+    if (contextOf(run.repository_id)?.started === false) return; // its repository is still opening at start, whose recovery launches it
     // Unsupported (e.g. persisted by a newer build), or nowhere to run: the run's repository is unknown or down.
     const runner = Object.hasOwn(runners, run.template) ? runners[run.template] : undefined;
     if (!runner) return failRun(runId, `unsupported template '${run.template}'`);
@@ -192,6 +194,7 @@ export function createEngine(deps: EngineDeps) {
    * so a slow check or busy forge queue in one repository never holds another's dispatch (D-175); they share only the global slots.
    */
   async function pass(c: RepoContext) {
+    if (!c.started) return;
     const setup = c.setup;
     if (!setup) {
       // Down: opened again once per poll interval; once up, the next pass dispatches.
@@ -302,6 +305,31 @@ export function createEngine(deps: EngineDeps) {
     }
   }
 
+  /** Restart recovery of one run: a running one has its running nodes marked interrupted and is relaunched; a paused one resumes if its last gate is closed. */
+  function recover(run: Run) {
+    if (run.status === 'running') {
+      for (const n of store.listNodeRuns(run.id)) {
+        if (n.status !== 'running') continue;
+        // One transaction: a crash between the two writes would leave a failed row no later start recognises as interrupted.
+        store.atomic(() => {
+          store.transitionNodeRun(n.id, 'running', 'failed');
+          store.updateNodeRun(n.id, { output: INTERRUPTED, ended_at: now() });
+        });
+      }
+      launch(run.id);
+    } else if (run.status === 'paused') {
+      const gates = store.listGates({ run_id: run.id });
+      const last = gates.reduce<(typeof gates)[number] | undefined>((m, g) => (!m || g.id > m.id ? g : m), undefined);
+      const why = nowhere(run.repository_id);
+      if (why) {
+        // Nowhere to run it: its open gates are closed (nothing left to decide) so the item is released, then the run fails
+        // (here, or already by the gate.closed relaunch).
+        for (const g of store.listGates({ run_id: run.id, open: true })) store.decideGate(g.id, 'reject', why);
+        if (store.getRun(run.id).status === 'paused') failRun(run.id, why);
+      } else if (last?.closed_at) launch(run.id);
+    }
+  }
+
   function onEvent(e: FactoryEvent) {
     if (stopped) return;
     try {
@@ -322,32 +350,18 @@ export function createEngine(deps: EngineDeps) {
 
   return {
     async start() {
-      await sync(); // every context opened (and its crash leftovers pruned) before recovery relaunches runs
-      for (const run of store.listRuns({})) {
-        if (run.status === 'running') {
-          for (const n of store.listNodeRuns(run.id)) {
-            if (n.status !== 'running') continue;
-            // One transaction: a crash between the two writes would leave a failed row no later start recognises as interrupted.
-            store.atomic(() => {
-              store.transitionNodeRun(n.id, 'running', 'failed');
-              store.updateNodeRun(n.id, { output: INTERRUPTED, ended_at: now() });
-            });
-          }
-          launch(run.id);
-        } else if (run.status === 'paused') {
-          const gates = store.listGates({ run_id: run.id });
-          const last = gates.reduce<(typeof gates)[number] | undefined>((m, g) => (!m || g.id > m.id ? g : m), undefined);
-          const why = nowhere(run.repository_id);
-          if (why) {
-            // Nowhere to run it: its open gates are closed (nothing left to decide) so the item is released, then the run fails.
-            for (const g of store.listGates({ run_id: run.id, open: true })) store.decideGate(g.id, 'reject', why);
-            failRun(run.id, why);
-          } else if (last?.closed_at) launch(run.id);
-        }
-      }
+      for (const r of store.listRepositories()) contexts.set(r.id, context(r, undefined, false));
+      const unfinished = store.listRuns({}).filter((r) => r.status === 'running' || r.status === 'paused');
+      for (const run of unfinished) if (!contextOf(run.repository_id)) recover(run); // no repository, or one no longer registered: failed now
       unsubscribe = bus.subscribe(onEvent);
       timer = setInterval(() => void tick(), deps.tickMs ?? 5000);
-      await tick();
+      // Each repository is opened (crash leftovers pruned), recovers its own runs and starts dispatching on its own: a slow or unreachable one holds no other (D-185).
+      await Promise.all([...contexts.values()].map(async (c) => {
+        await open(c);
+        c.started = true;
+        for (const run of unfinished) if (run.repository_id === c.repository.id) recover(store.getRun(run.id));
+        await tickRepo(c);
+      }));
     },
     async stop() {
       stopped = true;

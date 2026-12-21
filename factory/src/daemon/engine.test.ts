@@ -27,7 +27,7 @@ const paths = (repos: ReturnType<typeof makeRepos>) => ({
 });
 
 /** Two registered repositories, x and y, each with its own origin, main worktree and forge; runs hang until the test ends. */
-function setupTwo(t: TestContext, maxParallel: number, mainPollMs = 0, clock?: () => number, down?: string) {
+function setupTwo(t: TestContext, maxParallel: number, mainPollMs = 0, clock?: () => number, down?: string, hold: Record<string, Promise<void>> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'factory-engine-'));
   const db = openDb(join(dir, 'f.db'));
   const bus = createBus();
@@ -52,6 +52,7 @@ function setupTwo(t: TestContext, maxParallel: number, mainPollMs = 0, clock?: (
     store, bus, config, runSession, worktrees, tickMs: 60_000, mainPollMs, clock,
     runners: { change: (ctx) => { calls.push(ctx); return new Promise(() => {}); } },
     openRepository: async (repo) => {
+      await hold[repo.name];
       if (repo.name === down) throw new Error(`no ${repo.path}`);
       const r = [x, y].find((r) => r.row.path === repo.path)!;
       r.queue = createQueue(); // each open gets its own forge queue, as in production
@@ -701,6 +702,26 @@ test('D-150 per repository: a done item refetches only its own repository\'s mai
   assert.equal(git(x.repos.root, ['rev-parse', `factory/${xd.id}-1`]), x1);
   assert.equal(git(y.repos.root, ['rev-parse', `factory/${yd.id}-1`]), y0);
   assert.equal(store.getItem(yd.id).status, 'active');
+});
+
+test('a repository slow to open at start holds no other; its paused run resumes once it is open, not failed as down (D-185)', async (t) => {
+  const gate = Promise.withResolvers<void>();
+  const { store, engine, x, y, calls, item, repoOf } = setupTwo(t, 2, 0, undefined, undefined, { x: gate.promise });
+  const i = item(x, 'was paused');
+  store.transitionItem(i.id, 'queued', 'active');
+  const run = store.createRun({ item_id: i.id, template: 'change' });
+  store.transitionRun(run.id, 'pending', 'running');
+  store.transitionItem(i.id, 'active', 'blocked');
+  store.transitionRun(run.id, 'running', 'paused');
+  store.decideGate(store.openGate({ run_id: run.id, node: 'merge_gate', kind: 'merge', question: 'q', recommendation: '' }).id, 'approve');
+  item(y, 'y1');
+  const starting = engine.start();
+  await until(() => calls.length === 1);
+  assert.deepEqual(calls.map(repoOf), [y.row.id]);
+  assert.equal(store.getRun(run.id).status, 'paused');
+  gate.resolve();
+  await starting;
+  assert.deepEqual(calls.map((c) => c.runId).slice(1), [run.id]);
 });
 
 test('a repository that cannot be opened is down: its items stay queued, its running run and one without a repository fail with the reason; the other dispatches', async (t) => {

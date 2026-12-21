@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 
 // Daemon identity for every factory-made commit; unsigned (global signers block unattended) and without the repository's Git hooks
 // (a commit-msg or pre-commit hook must not stop an unattended commit; the subject that reaches `main` is the PR title, see `prTitle`).
@@ -55,6 +55,20 @@ export function git(cwd: string, args: string[], o?: { env?: NodeJS.ProcessEnv; 
     const stderr = (err.stderr ?? '').trim();
     throw new GitError(args, stderr, typeof err.status === 'number' ? err.status : null);
   }
+}
+
+/** Bound on one remote call (fetch, push, gh). ponytail: fixed; a config key if a slow origin ever needs more. */
+export const REMOTE_TIMEOUT_MS = 120_000;
+
+/** `git` for remote traffic (fetch, push): off the event loop and killed after `REMOTE_TIMEOUT_MS`, so a slow or hung origin stalls only its own repository's queue (D-185). */
+export function gitAsync(cwd: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile('git', args, { cwd, env: { ...process.env, ...gitRemoteEnv() }, encoding: 'utf8', timeout: REMOTE_TIMEOUT_MS }, (e, stdout, stderr) => {
+      if (!e) return resolve(stdout.trim());
+      reject(new GitError(args, e.killed ? `timed out after ${REMOTE_TIMEOUT_MS / 1000} s` : String(stderr).trim(), typeof e.code === 'number' ? e.code : null));
+    });
+    child.stdin?.end();
+  });
 }
 
 /** The bytes of blob `sha` (no text decoding: a wireframe may be an image), or undefined if it is larger than `max`. */

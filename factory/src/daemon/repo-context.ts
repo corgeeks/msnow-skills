@@ -1,10 +1,9 @@
-import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadRepoConfig } from '../shared/config.ts';
 import type { Config, MachineConfig } from '../shared/types.ts';
 import { createForge, type Forge } from './forge.ts';
 import { createQueue } from './git.ts';
-import { repoPaths, resolvePaths, unignoredLocalConfig } from './paths.ts';
+import { isMainWorktree, repoPaths, resolvePaths, unignoredLocalConfig } from './paths.ts';
 
 /** What one registered repository is served with (D-175): the user config ⊕ its own config, its paths, and a forge with its own git queue. */
 export interface RepoSetup {
@@ -17,7 +16,7 @@ export interface RepoSetup {
 
 /** Builds a repository's setup and prepares its main worktree (`repos/<name>/main`); throws with the reason when the repository cannot be served. */
 export async function openRepository(repo: { name: string; path: string }, o: { stateDir: string; machine: MachineConfig; packageDir: string; ghCommand?: string[] }): Promise<RepoSetup> {
-  if (!statSync(repo.path, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`${repo.path} is not a directory`);
+  if (!isMainWorktree(repo.path)) throw new Error(`${repo.path} is not the main worktree of a git repository`);
   const f = resolvePaths(repo.path);
   const unignored = unignoredLocalConfig(f.root, f.localConfig);
   if (unignored) throw new Error(unignored);

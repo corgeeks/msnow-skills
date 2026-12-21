@@ -36,6 +36,17 @@ export function mainWorktreeRoot(cwd?: string, env?: NodeJS.ProcessEnv): string 
   return resolve(out.slice('worktree '.length, out.indexOf('\n')));
 }
 
+/**
+ * True when `path` is the main worktree of a non-bare repository: what registration requires, and what every context open checks again (D-185),
+ * so a checkout removed from inside another repository, its directory left behind, never resolves to the enclosing repository.
+ */
+export function isMainWorktree(path: string): boolean {
+  try {
+    return mainWorktreeRoot(path) === path
+      && execFileSync('git', ['rev-parse', '--is-bare-repository'], { cwd: path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() !== 'true';
+  } catch { return false; }
+}
+
 /** Problem message when `file` exists but git does not ignore it (a per-user file must never be committed by accident); null when absent or ignored. */
 export function unignoredLocalConfig(root: string, file: string): string | null {
   try {

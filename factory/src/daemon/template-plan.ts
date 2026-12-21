@@ -1,4 +1,6 @@
 import { siblingOutputs } from './artifacts.ts';
+import { loadRepoConfig } from '../shared/config.ts';
+import { resolvePaths } from './paths.ts';
 import { buildPlannerPrompt } from './prompts.ts';
 import { costGate, drive, actionLabel, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
@@ -121,11 +123,25 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
   /** The plan gate's last paragraph: where the children merge (branch and repositories), and how to change the branch before approving. */
   const landing = (i: WorkItem, plan: Plan): string => {
     const itemId = i.id, children = plan.children.length;
-    const repos = [...new Set(plan.children.map((c) => c.repo ?? i.repository).filter((r) => r !== null))].map((r) => `\`${r}\``).join(', ');
-    const inRepos = repos ? ` in ${repos}` : '';
+    const names = [...new Set(plan.children.map((c) => c.repo ?? i.repository).filter((r) => r !== null))];
+    const repos = names.map((r) => `\`${r}\``).join(', ');
+    // A child lands on its own repository's base branch (D-185), which need not be the planner repository's.
+    const baseOf = (name: string): string | undefined => {
+      if (name === i.repository) return config.git.baseBranch;
+      try { const p = resolvePaths(store.getRepositoryByName(name).path); return loadRepoConfig(p.configFile, p.localConfig).git.baseBranch; } catch { return undefined; }
+    };
+    const bases = names.map((r) => ({ r, b: baseOf(r) }));
+    const distinct = [...new Set(bases.map((x) => x.b))];
     const set = store.baseBranchOf(itemId);
-    if (set && set !== config.git.baseBranch) return `**Where this lands:** the children are built from \`origin/${set}\` and merged into \`${set}\`${inRepos}. Merging \`${set}\` into \`${config.git.baseBranch}\` is yours to do when the feature is ready. \`factory base ${itemId} --none\` before you approve sends them to \`${config.git.baseBranch}\` instead.`;
-    return `**Where this lands:** each child merges into \`${config.git.baseBranch}\`${inRepos} on its own${children > 1 ? `, so \`${config.git.baseBranch}\` holds a part-built feature until the last of the ${children} is in` : ''}. To keep them together on a feature branch, create and push the branch, then run \`factory base ${itemId} --branch <name>\` before you approve; you merge that branch yourself when the feature is ready.`;
+    if (distinct.length > 1) {
+      const per = bases.map(({ r, b }) => `${b ? `\`${b}\`` : 'its base branch'} in \`${r}\``).join(', ');
+      if (set) return `**Where this lands:** the children are built from \`origin/${set}\` and merged into \`${set}\` in ${repos}. Merging \`${set}\` into each repository's base branch (${per}) is yours to do when the feature is ready. \`factory base ${itemId} --none\` before you approve sends each child to its repository's base branch instead.`;
+      return `**Where this lands:** each child merges into its repository's base branch (${per}) on its own${children > 1 ? `, so those branches hold a part-built feature until the last of the ${children} is in` : ''}. To keep them together on a feature branch, create and push the branch in each repository, then run \`factory base ${itemId} --branch <name>\` before you approve; you merge that branch yourself when the feature is ready.`;
+    }
+    const baseBranch = distinct[0] ?? config.git.baseBranch;
+    const inRepos = repos ? ` in ${repos}` : '';
+    if (set && set !== baseBranch) return `**Where this lands:** the children are built from \`origin/${set}\` and merged into \`${set}\`${inRepos}. Merging \`${set}\` into \`${baseBranch}\` is yours to do when the feature is ready. \`factory base ${itemId} --none\` before you approve sends them to \`${baseBranch}\` instead.`;
+    return `**Where this lands:** each child merges into \`${baseBranch}\`${inRepos} on its own${children > 1 ? `, so \`${baseBranch}\` holds a part-built feature until the last of the ${children} is in` : ''}. To keep them together on a feature branch, create and push the branch, then run \`factory base ${itemId} --branch <name>\` before you approve; you merge that branch yourself when the feature is ready.`;
   };
   const k = runKit(ctx);
   // Runs AFTER the terminal transaction, best-effort: the human's decision is already recorded, so a failing

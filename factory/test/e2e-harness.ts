@@ -60,9 +60,9 @@ type GhState = { prs: Record<string, { state: string; base?: string; branch: str
 /**
  * One daemon (store, engine, API) over the state directory `<T>/state`, serving one git repository per name in `repos` (default: one, `fixture`), each with
  * its own origin and fake gh. `later` names repositories made but not registered. `baseBranch`: each repository's base is that branch of origin, which holds
- * one file (`big.txt`) that `main` does not.
+ * one file (`big.txt`) that `main` does not; `bases` sets that per repository name.
  */
-export async function setupFactory(t: TestContext, opts: { script?: Script; baseBranch?: string; repos?: string[]; later?: string[]; maxParallel?: number } = {}) {
+export async function setupFactory(t: TestContext, opts: { script?: Script; baseBranch?: string; bases?: Record<string, string>; repos?: string[]; later?: string[]; maxParallel?: number } = {}) {
   const script = opts.script ?? defaultScript;
   const names = opts.repos ?? ['fixture'];
   const made = [...names, ...(opts.later ?? [])].map((name) => ({ name, ...makeRepos() }));
@@ -70,13 +70,14 @@ export async function setupFactory(t: TestContext, opts: { script?: Script; base
   const state = join(T, 'state');
 
   // Seed each main with factory/README.md, the repository's .factory/config.json and a test.sh driven by marker files in T.
-  for (const { dir, origin, root } of made) {
+  for (const { name, dir, origin, root } of made) {
+    const baseBranch = opts.bases?.[name] ?? opts.baseBranch;
     const seed = join(dir, 'seed');
     gitOut(dir, ['clone', '-q', origin, seed]);
     mkdirSync(join(seed, 'factory'));
     writeFileSync(join(seed, 'factory', 'README.md'), '# factory\n');
     mkdirSync(join(seed, '.factory'));
-    writeFileSync(join(seed, '.factory', 'config.json'), JSON.stringify({ defaultTestCmd: 'sh test.sh', git: { baseBranch: opts.baseBranch ?? 'main' } }));
+    writeFileSync(join(seed, '.factory', 'config.json'), JSON.stringify({ defaultTestCmd: 'sh test.sh', git: { baseBranch: baseBranch ?? 'main' } }));
     writeFileSync(join(seed, 'test.sh'),
       // Marker files make the item's tests fail, not the main-health check (also `defaultTestCmd`, run in the state directory's repos/<name>/main).
       `case "$PWD" in */main) echo main ok; exit 0;; esac\necho running tests\nif [ -e '${T}/fail' ]; then echo boom; exit 1; fi\n` +
@@ -84,12 +85,12 @@ export async function setupFactory(t: TestContext, opts: { script?: Script; base
     gitOut(seed, ['add', '-A']);
     gitOut(seed, ['commit', '-qm', 'seed']);
     gitOut(seed, ['push', '-q', 'origin', 'main']);
-    if (opts.baseBranch) {
-      gitOut(seed, ['checkout', '-q', '-b', opts.baseBranch]);
+    if (baseBranch) {
+      gitOut(seed, ['checkout', '-q', '-b', baseBranch]);
       writeFileSync(join(seed, 'big.txt'), 'only on the base branch\n');
       gitOut(seed, ['add', '-A']);
       gitOut(seed, ['commit', '-qm', 'big']);
-      gitOut(seed, ['push', '-q', 'origin', opts.baseBranch]);
+      gitOut(seed, ['push', '-q', 'origin', baseBranch]);
     }
     rmSync(seed, { recursive: true, force: true });
     gitOut(root, ['pull', '-q']);

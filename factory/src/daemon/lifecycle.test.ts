@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
 import { delimiter, join } from 'node:path';
@@ -47,13 +47,23 @@ test('hooks run in reverse; hung hook is cut at graceMs', async () => {
   assert.ok(!server.listening);
 });
 
-test('one process owns a state directory; a file left by a dead process is taken over', () => {
+test('of processes starting at once, exactly one owns a state directory, fresh or left by a killed owner', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'factory-lock-'));
-  const file = join(dir, 'daemon.pid');
-  writeFileSync(file, `${spawnSync(process.execPath, ['-e', '']).pid}\n`); // exited
-  acquireStateLock(dir);
-  assert.equal(readFileSync(file, 'utf8'), `${process.pid}\n`);
-  assert.throws(() => acquireStateLock(dir), { message: `daemon ${process.pid} already owns ${dir}` });
+  const script = `import { acquireStateLock } from ${JSON.stringify(join(import.meta.dirname, 'lifecycle.ts'))};
+    try { acquireStateLock(${JSON.stringify(dir)}); console.log('won'); setInterval(() => {}, 1000); } catch { console.log('lost'); }`;
+  const race = () => Promise.all(Array.from({ length: 4 }, async () => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const [line] = (await once(createInterface({ input: child.stdout! }), 'line')) as [string];
+    return { child, line };
+  }));
+  for (const round of ['fresh', 'after a SIGKILL']) {
+    const all = await race();
+    const won = all.filter((r) => r.line === 'won');
+    assert.equal(won.length, 1, round);
+    assert.throws(() => acquireStateLock(dir), /^Error: another daemon owns /);
+    won[0].child.kill('SIGKILL'); // no cleanup runs: the next round finds the lock file as a crash leaves it
+    await once(won[0].child, 'exit');
+  }
 });
 
 /** Isolated user config and state directories (never the developer's); `userConfig` is written when given. */
@@ -127,7 +137,7 @@ test('a daemon outside any repository serves the registered repositories, refuse
     second.stderr!.on('data', (d) => { stderr += d; });
     const [code] = await once(second, 'exit');
     assert.equal(code, 1);
-    assert.match(stderr, new RegExp(`already owns ${env.state}`));
+    assert.match(stderr, new RegExp(`another daemon owns ${env.state}`));
 
     // factory repo add (a stub gh and omp on PATH for its prerequisites) against the running daemon.
     const bin = mkdtempSync(join(tmpdir(), 'factory-bin-'));
@@ -144,5 +154,4 @@ test('a daemon outside any repository serves the registered repositories, refuse
     child.kill('SIGTERM');
     await once(child, 'exit');
   }
-  assert.equal(existsSync(join(env.state, 'daemon.pid')), false);
 });
