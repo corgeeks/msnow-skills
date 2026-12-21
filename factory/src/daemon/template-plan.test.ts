@@ -181,11 +181,11 @@ test('approve creates the children with mapped deps; item ready, run completed, 
   const [g] = f.store.listGates({ run_id: a.runId, open: true });
   assert.equal(g.kind, 'plan');
   assert.equal(g.question, `Plan for #${f.item.id} big: 3 children.`);
-  assert.match(g.recommendation!, /^split in three\n\n1\. \*\*first\*\* \(tier: light, template: change, depends on: none\)\n\n {3}\*\*Do:\*\* a/);
-  assert.match(g.recommendation!, /3\. \*\*third\*\* \(tier: standard, template: change, depends on: 1, 2, test: `npm test`\)/);
+  assert.match(g.recommendation!, /^split in three\n\n1\. \*\*first\*\* \(tier: light, template: change, repository: fixture, depends on: none\)\n\n {3}\*\*Do:\*\* a/);
+  assert.match(g.recommendation!, /3\. \*\*third\*\* \(tier: standard, template: change, repository: fixture, depends on: 1, 2, test: `npm test`\)/);
   assert.match(g.recommendation!, /changes were reverted/);
   // where the children land is said, with the command that changes it; nothing is done for the human
-  assert.match(g.recommendation!, /\*\*Where this lands:\*\* each child merges into `main` on its own, so `main` holds a part-built feature until the last of the 3 is in\. To keep them together on a feature branch, create and push the branch, then run `factory base \d+ --branch <name>` before you approve/);
+  assert.match(g.recommendation!, /\*\*Where this lands:\*\* each child merges into `main` in `fixture` on its own, so `main` holds a part-built feature until the last of the 3 is in\. To keep them together on a feature branch, create and push the branch, then run `factory base \d+ --branch <name>` before you approve/);
   assert.ok(f.prompts[0].includes(join(f.repos.dir, 'artifacts', 'runs', String(a.runId))));
   assert.deepEqual(g.artifacts.map((x) => [x.name, x.mime]), [['flow.mmd', 'text/vnd.mermaid']]);
   assert.match(g.recommendation!, /\n\nArtifacts skipped: ` a_b\.exe ` \(unsupported type\)\n\nArtifacts skipped: ` www\.example\.invalid\.exe ` \(unsupported type\)$/); // a Markdown code span on plan gates: never an autolink
@@ -221,7 +221,7 @@ test('plan with repo per child: the prompt lists the registry, the gate shows an
   f.db.prepare('UPDATE work_items SET repository_id = ? WHERE id = ?').run(app.id, f.item.id);
   const a = f.start(1);
   await a.run();
-  assert.match(f.prompts[0], /## Repositories\n\nEach child lands in one registered repository:\n\n- app: \/w\/app\n- lib: \/w\/lib\n\n[^\n]*A child without `repo` lands in this item's repository \(`app`\)\./);
+  assert.match(f.prompts[0], /## Repositories\n\nEach child lands in one registered repository:\n\n- app: \/w\/app\n- fixture: [^\n]+\n- lib: \/w\/lib\n\n[^\n]*A child without `repo` lands in this item's repository \(`app`\)\./);
   const [g] = f.store.listGates({ run_id: a.runId, open: true });
   assert.match(g.recommendation!, /\*\*first\*\* \(tier: standard, template: change, repository: lib,/);
   assert.match(g.recommendation!, /\*\*second\*\* \(tier: standard, template: change, repository: app,/);

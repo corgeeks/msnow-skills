@@ -2,11 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
-import { makeRepos } from '../../test/fixtures/git-repos.ts';
-import { git } from './git.ts';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { AddressInfo } from 'node:net';
@@ -39,54 +37,40 @@ test('hooks run in reverse; hung hook is cut at graceMs', async () => {
   assert.ok(!server.listening);
 });
 
-/** Runs the daemon with an isolated user config directory (never the developer's), holding `userConfig` when given. */
-async function startDaemon(root: string, args = ['--port', '0'], userConfig?: object) {
+/** Runs the daemon from a directory outside any repository, with isolated user config and state directories (never the developer's), holding `userConfig` when given. */
+async function startDaemon(args = ['--port', '0'], userConfig?: object) {
   const xdg = mkdtempSync(join(tmpdir(), 'factory-xdg-'));
   if (userConfig) {
     mkdirSync(join(xdg, 'corgeek.net/software-factory'), { recursive: true });
     writeFileSync(join(xdg, 'corgeek.net/software-factory/config.json'), JSON.stringify(userConfig));
   }
-  const child = spawn(process.execPath, [MAIN, '--root', root, ...args], { stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, XDG_CONFIG_HOME: xdg } });
+  const state = mkdtempSync(join(tmpdir(), 'factory-state-'));
+  const child = spawn(process.execPath, [MAIN, ...args], { cwd: tmpdir(), stdio: ['ignore', 'pipe', 'inherit'], env: { ...process.env, XDG_CONFIG_HOME: xdg, XDG_STATE_HOME: state } });
   const [line] = (await once(createInterface({ input: child.stdout! }), 'line')) as [string];
-  const m = line.match(/^factory daemon listening on (http:\/\/127\.0\.0\.1:\d+) \(root (.+)\)$/);
+  const m = line.match(/^factory daemon listening on (http:\/\/127\.0\.0\.1:\d+) \(state (.+)\)$/);
   assert.ok(m, line);
-  return { child, base: m[1] };
+  assert.equal(m[2], join(state, 'corgeek.net/software-factory'));
+  return { child, base: m[1], state: m[2] };
 }
 
-test('smoke: daemon starts, serves health, exits 0 on SIGTERM', async () => {
-  const { root, origin } = makeRepos(); // daemon needs an `origin` to prepare `.factory/main`
-  const before = git(origin, ['rev-parse', 'main']);
-  const { child, base } = await startDaemon(root);
+test('smoke: a daemon outside any repository starts, serves health, exits 0 on SIGTERM (D-175)', async () => {
+  const { child, base, state } = await startDaemon();
   const health = await (await fetch(`${base}/api/health`)).json();
   assert.equal(health.ok, true);
+  assert.deepEqual(health.repositories, []);
   child.kill('SIGTERM');
   const [code] = await once(child, 'exit');
   assert.equal(code, 0);
-  assert.ok(existsSync(join(root, '.factory/live/factory.db')));
-  assert.equal(git(origin, ['rev-parse', 'main']), before); // the daemon publishes nothing
+  assert.ok(existsSync(join(state, 'factory.db')));
 });
 
 test('the daemon binds the port of the user config when no --port is given', async () => {
-  const { root } = makeRepos();
   const probe = createServer();
   await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
   const port = (probe.address() as AddressInfo).port;
   await new Promise((r) => probe.close(r));
-  const { child, base } = await startDaemon(root, [], { port });
+  const { child, base } = await startDaemon([], { port });
   assert.equal(base, `http://127.0.0.1:${port}`);
   child.kill('SIGTERM');
   await once(child, 'exit');
-});
-
-test('a daemon started in a linked worktree refuses, naming the main worktree (D-173)', async () => {
-  const { root } = makeRepos();
-  const linked = `${root}-linked`;
-  git(root, ['worktree', 'add', '-q', '--detach', linked]);
-  const child = spawn(process.execPath, [MAIN, '--root', linked, '--port', '0'], { stdio: ['ignore', 'pipe', 'pipe'] });
-  let err = '';
-  child.stderr!.on('data', (d) => { err += d; });
-  const [code] = await once(child, 'exit');
-  assert.equal(code, 1);
-  assert.match(err, /is a linked worktree of .*Start the daemon from the main worktree/);
-  assert.equal(existsSync(join(linked, '.factory/live')), false);
 });
