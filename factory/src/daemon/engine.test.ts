@@ -1,6 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { openDb } from './db.ts';
@@ -20,11 +21,63 @@ async function until(cond: () => boolean, ms = 3000) {
   for (const end = Date.now() + ms; !cond(); await sleep(10)) if (Date.now() > end) throw new Error('timed out');
 }
 
+const paths = (repos: ReturnType<typeof makeRepos>) => ({
+  root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts'),
+  stateDir: join(repos.dir, 'state'), worktreesDir: join(repos.dir, 'worktrees'),
+});
+
+/** Two registered repositories, x and y, each with its own origin, main worktree and forge; runs hang until the test ends. */
+function setupTwo(t: TestContext, maxParallel: number, mainPollMs = 0, clock?: () => number, down?: string) {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-engine-'));
+  const db = openDb(join(dir, 'f.db'));
+  const bus = createBus();
+  const store = createStore(db, bus);
+  const config = structuredClone(DEFAULT_CONFIG);
+  config.loop.maxParallel = maxParallel;
+  config.defaultTestCmd = 'test ! -e BROKEN';
+  const [x, y] = ['x', 'y'].map((name) => {
+    const repos = makeRepos();
+    git(repos.root, ['worktree', 'add', '--detach', repos.mainWorktree, 'origin/main']);
+    const push = (file: string) => {
+      writeFileSync(join(repos.root, file), file);
+      git(repos.root, ['add', file]);
+      git(repos.root, ['commit', '-m', file]);
+      git(repos.root, ['push', 'origin', 'main']);
+      return git(repos.root, ['rev-parse', 'HEAD']);
+    };
+    return { repos, push, row: store.createRepository({ name, path: repos.root }) };
+  });
+  const calls: ChangeContext[] = [];
+  const engine = createEngine({
+    store, bus, config, runSession, worktrees, tickMs: 60_000, mainPollMs, clock,
+    runners: { change: (ctx) => { calls.push(ctx); return new Promise(() => {}); } },
+    openRepository: async (repo) => {
+      if (repo.name === down) throw new Error(`no ${repo.path}`);
+      const { repos } = [x, y].find((r) => r.row.path === repo.path)!;
+      return { config, mainDir: repos.mainWorktree, paths: paths(repos), forge: createForge({ root: repos.root, mainWorktree: repos.mainWorktree, queue: createQueue() }) };
+    },
+  });
+  t.after(async () => {
+    await engine.stop();
+    db.close();
+    for (const d of [dir, x.repos.dir, y.repos.dir]) rmSync(d, { recursive: true, force: true });
+  });
+  const item = (repo: { row: { id: number } }, title: string, o: { priority?: number; depends_on?: number[]; status?: 'queued' | 'done' } = {}) =>
+    store.createItem({ title, status: 'queued', repository_id: repo.row.id, ...o });
+  const repoOf = (ctx: ChangeContext) => store.getRun(ctx.runId).repository_id;
+  const health = (name: string) => engine.repositories().find((r) => r.name === name)?.main;
+  return { store, engine, x, y, calls, item, repoOf, health };
+}
+
 function setup(t: TestContext, maxParallel = 2, failFirst = false, mainPollMs = 0, clock?: () => number, extraRunners: Record<string, Runner> = {}) {
   const repos = makeRepos();
   const db = openDb(join(repos.dir, 'f.db'));
   const bus = createBus();
   const store = createStore(db, bus);
+  // Every item lands in the one registered repository unless a test says otherwise (D-175).
+  const repository = store.createRepository({ name: 'fixture', path: repos.root });
+  const createItem = store.createItem;
+  store.createItem = (i) => createItem({ repository_id: repository.id, ...i });
   const config = structuredClone(DEFAULT_CONFIG);
   config.loop.maxParallel = maxParallel;
   // Red while BROKEN exists on main; each run is logged outside the worktree.
@@ -42,8 +95,8 @@ function setup(t: TestContext, maxParallel = 2, failFirst = false, mainPollMs = 
   const queue = createQueue();
   const forge = createForge({ root: repos.root, mainWorktree: repos.mainWorktree, queue });
   const engine = createEngine({
-    store, bus, config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts') }, runSession,
-    worktrees, forge, runners: { change: runChange, ...extraRunners }, tickMs: 60_000, mainPollMs, clock,
+    store, bus, config, runSession, worktrees, runners: { change: runChange, ...extraRunners }, tickMs: 60_000, mainPollMs, clock,
+    openRepository: async () => ({ config, forge, mainDir: repos.mainWorktree, paths: paths(repos) }),
   });
   t.after(async () => { await engine.stop(); db.close(); rmSync(repos.dir, { recursive: true, force: true }); });
   const runIds = () => calls.map((c) => c.ctx.runId);
@@ -98,7 +151,7 @@ test('new attempt after a prior run', async (t) => {
   await engine.tick();
   const run = store.listRuns({ item_id: item.id }).at(-1)!;
   assert.equal(run.attempt, 2);
-  assert.equal(run.worktree, join(repos.root, '.factory', 'worktrees', `${item.id}-2`));
+  assert.equal(run.worktree, join(repos.dir, 'worktrees', `${item.id}-2`));
   assert.equal(run.branch, `factory/${item.id}-2`);
   assert.ok(run.started_at);
 });
@@ -223,7 +276,7 @@ test('red main blocks dispatch; rechecking an already-red SHA emits no duplicate
   assert.equal(e.data.sha, sha);
   assert.equal(e.data.exit_code, 1);
   assert.match(String(e.data.output), /broken main/);
-  assert.deepEqual({ sha: engine.mainHealth()?.sha, status: engine.mainHealth()?.status }, { sha, status: 'red' });
+  assert.deepEqual({ sha: (engine.repositories()[0]?.main ?? undefined)?.sha, status: (engine.repositories()[0]?.main ?? undefined)?.status }, { sha, status: 'red' });
 });
 
 test('the first green check emits main.green once, so a UI showing "unchecked" refetches', async (t) => {
@@ -244,8 +297,8 @@ test('a fix on origin/main resumes dispatch and emits main.green', async (t) => 
   await engine.tick();
   assert.equal(calls.length, 1);
   assert.deepEqual(mainEvents().map((e) => e.type), ['main.red', 'main.green']);
-  assert.equal(engine.mainHealth()?.sha, fixed);
-  assert.equal(engine.mainHealth()?.status, 'green');
+  assert.equal((engine.repositories()[0]?.main ?? undefined)?.sha, fixed);
+  assert.equal((engine.repositories()[0]?.main ?? undefined)?.status, 'green');
 });
 
 test('a new main SHA is re-tested, even when it changes only .factory/factory.db', async (t) => {
@@ -257,17 +310,17 @@ test('a new main SHA is re-tested, even when it changes only .factory/factory.db
   const dbSha = pushMain({ '.factory/factory.db': 'state' });
   await engine.tick();
   assert.equal(testRuns(), 2);
-  assert.equal(engine.mainHealth()?.sha, dbSha);
+  assert.equal((engine.repositories()[0]?.main ?? undefined)?.sha, dbSha);
 });
 
 test('health refreshes on a tick with nothing dispatchable', async (t) => {
   const { engine, pushMain, mainEvents } = setup(t);
   pushMain({ BROKEN: 'x' });
   await engine.tick();
-  assert.equal(engine.mainHealth()?.status, 'red');
+  assert.equal((engine.repositories()[0]?.main ?? undefined)?.status, 'red');
   const fixed = pushMain({ BROKEN: null });
   await engine.tick();
-  assert.deepEqual({ sha: engine.mainHealth()?.sha, status: engine.mainHealth()?.status }, { sha: fixed, status: 'green' });
+  assert.deepEqual({ sha: (engine.repositories()[0]?.main ?? undefined)?.sha, status: (engine.repositories()[0]?.main ?? undefined)?.status }, { sha: fixed, status: 'green' });
   assert.deepEqual(mainEvents().map((e) => e.type), ['main.red', 'main.green']);
 });
 
@@ -276,7 +329,7 @@ test('the worktree is created from the checked SHA', async (t) => {
   const sha = pushMain({ ok: 'x' });
   store.createItem({ title: 'a', status: 'queued' });
   await engine.tick();
-  assert.equal(engine.mainHealth()?.sha, sha);
+  assert.equal((engine.repositories()[0]?.main ?? undefined)?.sha, sha);
   assert.equal(git(calls[0].ctx.paths.root, ['rev-parse', 'factory/1-1']), sha);
 });
 
@@ -289,7 +342,7 @@ test('stop() kills a running main check', async (t) => {
   const started = Date.now();
   await engine.stop();
   assert.ok(Date.now() - started < 5000);
-  assert.equal(engine.mainHealth(), undefined);
+  assert.equal((engine.repositories()[0]?.main ?? undefined), undefined);
 });
 
 test('main returning to a cached red SHA re-emits main.red; re-checking while red emits nothing', async (t) => {
@@ -307,7 +360,7 @@ test('main returning to a cached red SHA re-emits main.red; re-checking while re
   assert.deepEqual(mainEvents().map((e) => [e.type, e.data.sha]), [['main.red', red], ['main.green', green], ['main.red', red]]);
   assert.equal(mainEvents()[2].data.exit_code, 1);
   assert.match(String(mainEvents()[2].data.output), /broken main/);
-  assert.deepEqual({ sha: engine.mainHealth()?.sha, status: engine.mainHealth()?.status }, { sha: red, status: 'red' });
+  assert.deepEqual({ sha: (engine.repositories()[0]?.main ?? undefined)?.sha, status: (engine.repositories()[0]?.main ?? undefined)?.status }, { sha: red, status: 'red' });
 });
 
 test('origin is fetched at most once per poll interval', async (t) => {
@@ -318,7 +371,7 @@ test('origin is fetched at most once per poll interval', async (t) => {
   pushMain({ BROKEN: 'x' });
   store.createItem({ title: 'b', status: 'queued' });
   await engine.tick();
-  assert.equal(engine.mainHealth()?.sha, first);
+  assert.equal((engine.repositories()[0]?.main ?? undefined)?.sha, first);
   assert.equal(calls.length, 2); // dispatched on the cached green result
 });
 
@@ -333,7 +386,7 @@ test('an item turning done makes the next check fetch: a dependent starts from m
   store.transitionItem(a.id, 'active', 'done');
   await until(() => calls.length === 2);
   assert.equal(calls[1].ctx.runId, store.listRuns({ item_id: b.id })[0].id);
-  assert.equal(engine.mainHealth()?.sha, merged);
+  assert.equal((engine.repositories()[0]?.main ?? undefined)?.sha, merged);
   assert.equal(git(calls[0].ctx.paths.root, ['rev-parse', `factory/${b.id}-1`]), merged);
 });
 
@@ -343,10 +396,10 @@ test('a green main is not fetched while nothing is dispatchable', async (t) => {
   await engine.tick();
   pushMain({ ok: '2' });
   await engine.tick();
-  assert.equal(engine.mainHealth()?.sha, first);
+  assert.equal((engine.repositories()[0]?.main ?? undefined)?.sha, first);
   store.createItem({ title: 'a', status: 'queued' });
   await engine.tick();
-  assert.notEqual(engine.mainHealth()?.sha, first);
+  assert.notEqual((engine.repositories()[0]?.main ?? undefined)?.sha, first);
 });
 
 test('a slot freeing while checkMain waits does not dispatch on the cached SHA', async (t) => {
@@ -364,7 +417,7 @@ test('a slot freeing while checkMain waits does not dispatch on the cached SHA',
   await held;
   await ticking;
   assert.equal(calls.length, 2);
-  assert.equal(engine.mainHealth()?.sha, fresh);
+  assert.equal((engine.repositories()[0]?.main ?? undefined)?.sha, fresh);
   assert.equal(git(calls[1].ctx.paths.root, ['rev-parse', 'factory/2-1']), fresh);
 });
 
@@ -493,7 +546,7 @@ test('red main keeps polling at the poll interval so main.green fires', async (t
   await engine.tick();
   pushMain({ BROKEN: null });
   await engine.tick();
-  assert.equal(engine.mainHealth()?.status, 'red'); // within the interval: no fetch
+  assert.equal((engine.repositories()[0]?.main ?? undefined)?.status, 'red'); // within the interval: no fetch
   now = 60_000;
   await engine.tick();
   assert.deepEqual(mainEvents().map((e) => e.type), ['main.red', 'main.green']);
@@ -509,10 +562,10 @@ test('a failed fetch with no cached result is not retried within the poll interv
   git(repos.root, ['remote', 'set-url', 'origin', good]);
   now = 59_999;
   await engine.tick();
-  assert.equal(engine.mainHealth(), undefined);
+  assert.equal((engine.repositories()[0]?.main ?? undefined), undefined);
   now = 60_000;
   await engine.tick();
-  assert.equal(engine.mainHealth()?.status, 'green');
+  assert.equal((engine.repositories()[0]?.main ?? undefined)?.status, 'green');
 });
 
 test('the poll interval counts from the fetch, not from the request that waited in the forge queue', async (t) => {
@@ -530,11 +583,11 @@ test('the poll interval counts from the fetch, not from the request that waited 
   pushMain({ ok: '2' });
   now = 130_000;
   await engine.tick();
-  assert.equal(engine.mainHealth()?.sha, first); // 30 s after the fetch: no new fetch
+  assert.equal((engine.repositories()[0]?.main ?? undefined)?.sha, first); // 30 s after the fetch: no new fetch
   now = 160_000;
   store.createItem({ title: 'b', status: 'queued' });
   await engine.tick();
-  assert.notEqual(engine.mainHealth()?.sha, first);
+  assert.notEqual((engine.repositories()[0]?.main ?? undefined)?.sha, first);
 });
 
 test('dispatch persists the item\'s template and launches that template\'s runner', async (t) => {
@@ -583,4 +636,90 @@ test('recovery fails runs whose template has no own registry entry (D-41: item r
   }
   assert.equal(calls.length, 1); // maxParallel 1: the queued item got the freed slot
   assert.equal(store.getRun(calls[0].ctx.runId).item_id, next.id);
+});
+
+test('a red main in one repository holds only its items: they take no slot, and the other repository fills them (D-175)', async (t) => {
+  const { store, engine, x, y, calls, item, repoOf, health } = setupTwo(t, 2);
+  y.push('BROKEN');
+  const held = item(y, 'held', { priority: 9 });
+  const xs = [item(x, 'x1'), item(x, 'x2')];
+  await engine.start();
+  assert.deepEqual(calls.map(repoOf), [x.row.id, x.row.id]);
+  assert.deepEqual(calls.map((c) => store.getRun(c.runId).item_id).sort(), xs.map((i) => i.id).sort());
+  assert.deepEqual(calls.map((c) => c.paths.root), [x.repos.root, x.repos.root]);
+  assert.deepEqual([health('x')?.status, health('y')?.status], ['green', 'red']);
+  assert.equal(store.getItem(held.id).status, 'queued');
+});
+
+test('maxParallel counts running runs across every repository', async (t) => {
+  const { engine, x, y, calls, item, repoOf } = setupTwo(t, 2);
+  item(x, 'x1', { priority: 3 });
+  item(y, 'y1', { priority: 2 });
+  item(x, 'x2', { priority: 1 });
+  item(y, 'y2');
+  await engine.start();
+  assert.deepEqual(calls.map(repoOf), [x.row.id, y.row.id]);
+  assert.equal(calls[1].paths.root, y.repos.root);
+  assert.notEqual(calls[0].forge, calls[1].forge);
+});
+
+test('D-150 per repository: a done item refetches only its own repository\'s main; a dependent in another repository starts on its cached main', async (t) => {
+  const { store, engine, x, y, calls, item, health } = setupTwo(t, 4, 60_000, () => 0);
+  item(x, 'x0');
+  item(y, 'y0');
+  await engine.start();
+  const [x0, y0] = [health('x')!.sha, health('y')!.sha];
+  const [x1, y1] = [x.push('later-x'), y.push('later-y')];
+  const dep = item(x, 'merged', { status: 'done' });
+  const xd = item(x, 'needs x', { depends_on: [dep.id] });
+  const yd = item(y, 'needs x too', { depends_on: [dep.id] });
+  await engine.tick();
+  assert.equal(calls.length, 4);
+  assert.deepEqual([health('x')!.sha, health('y')!.sha], [x1, y0]); // y was not fetched: x's merge says nothing about y's main
+  assert.notEqual(x0, x1);
+  assert.notEqual(y0, y1);
+  assert.equal(git(x.repos.root, ['rev-parse', `factory/${xd.id}-1`]), x1);
+  assert.equal(git(y.repos.root, ['rev-parse', `factory/${yd.id}-1`]), y0);
+  assert.equal(store.getItem(yd.id).status, 'active');
+});
+
+test('a repository that cannot be opened is down: its items stay queued, its running run and one without a repository fail with the reason; the other dispatches', async (t) => {
+  const { store, engine, x, y, calls, item, repoOf } = setupTwo(t, 3, 0, undefined, 'y');
+  const running = (repository_id: number | null) => {
+    const i = store.createItem({ title: 'was running', status: 'queued', repository_id });
+    store.transitionItem(i.id, 'queued', 'active');
+    const r = store.createRun({ item_id: i.id, template: 'change' });
+    store.transitionRun(r.id, 'pending', 'running');
+    return r;
+  };
+  const [inY, nowhere] = [running(y.row.id), running(null)];
+  const waits = item(y, 'waits');
+  item(x, 'goes');
+  await engine.start();
+  assert.deepEqual(calls.map(repoOf), [x.row.id]);
+  assert.equal(store.getItem(waits.id).status, 'queued');
+  for (const [r, why] of [[inY, /^repository y is down: no /], [nowhere, /^the run has no repository$/]] as const) {
+    assert.equal(store.getRun(r.id).status, 'failed');
+    assert.equal(store.getItem(r.item_id).status, 'ready');
+    assert.match(store.getRetro(r.id)!.notes!, why);
+  }
+  assert.deepEqual(engine.repositories().map((r) => [r.name, r.main, r.error]), [['x', engine.repositories()[0].main, undefined], ['y', null, `no ${y.repos.root}`]]);
+});
+
+test('addRepository builds the context before the row; one that fails leaves no row; removeRepository drops it', async (t) => {
+  const { store, engine, x, y, calls, item, repoOf } = setupTwo(t, 2);
+  store.deleteRepository('y');
+  await engine.start();
+  await assert.rejects(engine.addRepository({ name: 'x', path: '/elsewhere' }), /repository x already exists/);
+  await assert.rejects(engine.addRepository({ name: 'z', path: '/nowhere' }));
+  assert.deepEqual(store.listRepositories().map((r) => r.name), ['x']);
+  const again = await engine.addRepository({ name: 'y', path: y.repos.root });
+  const yi = item({ row: again }, 'in y');
+  await until(() => calls.length === 1);
+  assert.deepEqual(calls.map(repoOf), [again.id]);
+  assert.equal(store.getItem(yi.id).status, 'active');
+  store.deleteRepository('x');
+  engine.removeRepository('x');
+  assert.deepEqual(engine.repositories().map((r) => r.name), ['y']);
+  await until(() => !existsSync(x.repos.mainWorktree));
 });

@@ -121,8 +121,9 @@ function setup(t: TestContext, vars: (n: number) => string[]) {
   const bus = createBus();
   const store = createStore(db, bus);
   t.after(() => { db.close(); rmSync(repos.dir, { recursive: true, force: true }); });
-  const root = store.createItem({ title: 'root', body: 'ROOT BODY' });
-  const item = store.createItem({ title: 'big', body: 'BIG BODY', parent_id: root.id, template: 'plan', status: 'active' });
+  const repository = store.createRepository({ name: 'fixture', path: repos.root }); // a run launches only in a served repository (D-175)
+  const root = store.createItem({ title: 'root', body: 'ROOT BODY', repository_id: repository.id });
+  const item = store.createItem({ title: 'big', body: 'BIG BODY', parent_id: root.id, template: 'plan', status: 'active', repository_id: repository.id });
   const forgeCalls: string[] = [];
   const forge = new Proxy({}, { get: (_, name) => async () => { forgeCalls.push(String(name)); } }) as Forge;
   const prompts: string[] = [];
@@ -148,9 +149,10 @@ function setup(t: TestContext, vars: (n: number) => string[]) {
   /** Real dispatch: an engine on the same store starts (restart recovery first), ticks once, and is stopped once `done` holds. */
   const dispatch = async (done: () => boolean) => {
     git(repos.root, ['worktree', 'add', '--detach', repos.mainWorktree, 'origin/main']);
+    const forge = createForge({ root: repos.root, mainWorktree: repos.mainWorktree, queue: createQueue() });
     const engine = createEngine({
-      store, bus, config, paths, runSession: session, worktrees, tickMs: 60_000,
-      forge: createForge({ root: repos.root, mainWorktree: repos.mainWorktree, queue: createQueue() }),
+      store, bus, config, runSession: session, worktrees, tickMs: 60_000,
+      openRepository: async () => ({ config, forge, mainDir: repos.mainWorktree, paths: { ...paths, worktreesDir: join(repos.dir, 'worktrees') } }),
     });
     try {
       await engine.start();

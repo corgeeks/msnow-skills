@@ -8,6 +8,7 @@ import { openDb } from '../src/daemon/db.ts';
 import { createBus } from '../src/daemon/bus.ts';
 import { createStore } from '../src/daemon/store.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
+import { oneRepository } from './fixtures/served.ts';
 import { createApiServer } from '../src/daemon/http.ts';
 import { knownIn, learnMarkdown, type Challenge, type Learn } from '../src/daemon/template-learn.ts';
 import { planMarkdown } from '../src/daemon/template-plan.ts';
@@ -20,14 +21,16 @@ const dir = mkdtempSync(join(tmpdir(), 'factory-ui-seed-'));
 const db = openDb(join(dir, 'factory.db'));
 const bus = createBus();
 const store = createStore(db, bus);
-const mainHealth = values['main-red'] ? () => ({ sha: 'deadbeefcafe', status: 'red' as const, checked_at: new Date().toISOString() }) : undefined;
+const main = values['main-red'] ? { sha: 'deadbeefcafe', status: 'red' as const, checked_at: new Date().toISOString() } : null;
 // The eligible review-budget gate needs its run branch at the tested commit: a throwaway repo stands in for the daemon's root.
 const repo = join(dir, 'repo');
 const sh = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'seed', GIT_AUTHOR_EMAIL: 'seed@example.com', GIT_COMMITTER_NAME: 'seed', GIT_COMMITTER_EMAIL: 'seed@example.com' } }).trim();
 execFileSync('git', ['init', '-q', repo]);
 sh('commit', '-q', '--allow-empty', '-m', 'seed');
 const tipSha = sh('rev-parse', 'HEAD');
-const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), root: repo, maxParallel: 2, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts'), mainDir: join(dir, 'main'), mainHealth });
+const served = oneRepository(store, { root: repo, mainDir: join(dir, 'main'), config: DEFAULT_CONFIG });
+const repos = { ...served, repositories: () => served.repositories().map((r) => ({ ...r, main })) };
+const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), maxParallel: 2, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts'), repos: () => repos });
 await new Promise<void>((r) => server.listen(port, '127.0.0.1', r));
 const base = `http://127.0.0.1:${port}`;
 

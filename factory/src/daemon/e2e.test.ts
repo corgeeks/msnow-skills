@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 import { main } from '../cli/main.ts';
 import { killAllSessions } from './omp.ts';
 import { testText } from './retro.ts';
@@ -22,6 +23,64 @@ async function toMergeGate(f: F) {
 }
 
 test('e2e', { concurrency: 1 }, async (t) => {
+  await t.test('one daemon outside any repository: an item in each of two repositories lands in its own, a plan\'s children land in both, and a repository added while it runs dispatches (D-175)', async (t) => {
+    const cwd = process.cwd();
+    process.chdir(tmpdir()); // the daemon reads no repository from its cwd
+    t.after(() => process.chdir(cwd));
+    const child = (title: string, repo?: string) => ({ title, body: `**Do:** ${title}`, tier: 'light', template: 'change', depends_on: [], ...(repo && { repo }) });
+    const plan = { summary: 'one in each', children: [child('feat: here'), child('feat: there', 'b')] };
+    const f = await setupFactory(t, { repos: ['a', 'b'], later: ['c'], maxParallel: 2, script: (c) => c.role === 'plan' ? proposes(plan) : defaultScript(c) });
+    const [a, b] = ['a', 'b'].map((n) => f.store.getRepositoryByName(n));
+    const health = async () => (await (await fetch(`${f.base}/api/health`)).json() as { repositories: { name: string; path: string; main: { status: string } | null }[] }).repositories;
+    const features = (name: string) => {
+      f.repos[name].git(['fetch', '-q', 'origin']);
+      return f.repos[name].git(['ls-tree', '-r', '--name-only', 'origin/main']).split('\n').filter((p) => p.startsWith('factory/feature-'));
+    };
+    const merge = async (n: number) => {
+      const gates = await waitFor(() => { const g = f.store.listGates({ open: true }).filter((x) => x.kind === 'merge'); return g.length === n ? g : null; });
+      for (const g of gates) await f.decide(g.id, 'approve');
+    };
+
+    // One item in each: built in its own worktree under repos/<name>/, a PR against its own origin, merged there.
+    const ia = f.queueItem('feat: in a');
+    const ib = f.queueItem('feat: in b', { repository_id: b.id });
+    await waitFor(() => f.store.listGates({ open: true }).length === 2);
+    assert.equal(f.store.listRuns({ item_id: ia.id })[0].worktree, join(f.state, 'repos', 'a', 'worktrees', `${ia.id}-1`));
+    assert.equal(f.store.listRuns({ item_id: ib.id })[0].worktree, join(f.state, 'repos', 'b', 'worktrees', `${ib.id}-1`));
+    assert.equal(f.repos.a.gh().prs['1'].branch, `factory/${ia.id}-1`);
+    assert.equal(f.repos.b.gh().prs['1'].branch, `factory/${ib.id}-1`);
+    assert.deepEqual((await health()).map((r) => [r.name, r.path, r.main?.status]), [['a', a.path, 'green'], ['b', b.path, 'green']]);
+    await merge(2);
+    await waitFor(() => [ia, ib].every((i) => f.store.getItem(i.id).status === 'done'));
+    const [fa, fb] = [features('a'), features('b')];
+    assert.deepEqual([fa.length, fb.length], [1, 1]);
+    assert.notDeepEqual(fa, fb);
+
+    // A plan in a: the child without a repository stays in a, the other lands in b.
+    const parent = f.store.createItem({ title: 'feat: both', body: 'b', template: 'plan', repository_id: a.id });
+    f.store.transitionItem(parent.id, 'draft', 'ready');
+    f.store.transitionItem(parent.id, 'ready', 'queued');
+    await f.decide((await waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === 'plan'))).id, 'approve');
+    const kids = await waitFor(() => { const k = f.store.getChildren(parent.id); return k.length === 2 ? k : null; });
+    assert.deepEqual(kids.map((k) => k.repository_id), [a.id, b.id]);
+    assert.equal(await main(['start', String(parent.id), '--port', String(f.port)]), 0);
+    await merge(2);
+    await waitFor(() => f.store.getItem(parent.id).status === 'done');
+    assert.deepEqual([features('a').length, features('b').length], [2, 2]);
+    assert.equal(f.repos.b.gh().prs['2'].branch, `factory/${kids[1].id}-1`);
+
+    // Registered while the daemon runs: its context is built before the row, and its items dispatch without a restart.
+    const res = await fetch(`${f.base}/api/repositories`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: f.repos.c.root }) });
+    assert.equal(res.status, 200, await res.clone().text());
+    const c = await res.json() as { id: number; name: string };
+    assert.equal(c.name, basename(f.repos.c.root));
+    assert.ok(existsSync(join(f.state, 'repos', c.name, 'main', 'test.sh')));
+    const ic = f.queueItem('feat: in c', { repository_id: c.id });
+    await waitFor(() => f.store.listGates({ open: true }).length === 1);
+    assert.equal(f.repos.c.gh().prs['1'].branch, `factory/${ic.id}-1`);
+    assert.deepEqual((await health()).map((r) => r.name), ['a', 'b', c.name]);
+  });
+
   await t.test('happy path to merged', async (t) => {
     const f = await setupFactory(t);
     const { item, gate, run } = await toMergeGate(f);
@@ -41,7 +100,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     }
     f.git(['fetch', '-q', 'origin']);
     assert.match(f.git(['ls-tree', '-r', '--name-only', 'origin/main']), /^factory\/feature-1\.txt$/m);
-    assert.equal(existsSync(join(f.root, '.factory', 'worktrees', `${item.id}-1`)), false);
+    assert.equal(existsSync(join(f.state, 'repos', 'fixture', 'worktrees', `${item.id}-1`)), false);
     assert.equal(f.git(['branch', '--list', `factory/${item.id}-1`]), '');
     assert.equal(f.git(['ls-remote', 'origin', `factory/${item.id}-1`]), '');
     const retro = f.store.getRetro(run.id)!;
@@ -235,7 +294,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     const wt2 = (await waitFor(() => f.store.getRun(run2.id).worktree))!;
     await openGate(f);
     assert.notEqual(wt2, wt1);
-    assert.equal(wt2, join(f.root, '.factory', 'worktrees', `${item.id}-2`));
+    assert.equal(wt2, join(f.state, 'repos', 'fixture', 'worktrees', `${item.id}-2`));
     assert.equal(f.store.getRun(run2.id).branch, `factory/${item.id}-2`);
     f.git(['fetch', '-q', 'origin']);
     const base = f.git(['rev-parse', 'origin/main']);
@@ -255,7 +314,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
         : c.role === 'review' && c.n === 1 ? { FAKE_OMP_SCENARIO: 'complete', FAKE_OMP_TEXT: challenge } : defaultScript(c),
     });
     writeFileSync(join(f.root, '.git', 'info', 'exclude'), '.factory/*.local.*\n');
-    const item = f.store.createItem({ title: 'retro', template: 'learn' });
+    const item = f.store.createItem({ title: 'retro', template: 'learn', repository_id: f.repository.id });
     f.store.transitionItem(item.id, 'draft', 'ready');
     f.store.transitionItem(item.id, 'ready', 'queued');
     const gate = await openGate(f);

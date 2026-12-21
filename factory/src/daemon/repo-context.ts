@@ -11,6 +11,8 @@ export interface RepoSetup {
   config: Config;
   paths: { root: string; packageDir: string; sessionsDir: string; artifactsDir: string; stateDir: string; worktreesDir: string };
   forge: Forge;
+  /** Its main worktree in the state directory (`repos/<name>/main`): the base branch's tip, which gate views and item outputs read. */
+  mainDir: string;
 }
 
 /** Builds a repository's setup and prepares its main worktree (`repos/<name>/main`); throws with the reason when the repository cannot be served. */
@@ -24,7 +26,7 @@ export async function openRepository(repo: { name: string; path: string }, o: { 
   const forge = createForge({ root: f.root, mainWorktree: rp.main, queue: createQueue(), baseBranch: config.git.baseBranch, ...(o.ghCommand && { ghCommand: o.ghCommand }) });
   await forge.ensureMainWorktree();
   return {
-    config, forge,
+    config, forge, mainDir: rp.main,
     paths: { root: f.root, packageDir: o.packageDir, sessionsDir: rp.sessionsDir, worktreesDir: rp.worktreesDir, artifactsDir: join(o.stateDir, 'artifacts'), stateDir: o.stateDir },
   };
 }

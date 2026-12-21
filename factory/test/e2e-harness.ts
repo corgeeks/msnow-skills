@@ -1,20 +1,19 @@
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { createBus } from '../src/daemon/bus.ts';
 import { openDb } from '../src/daemon/db.ts';
 import { createEngine } from '../src/daemon/engine.ts';
-import { createForge } from '../src/daemon/forge.ts';
-import { createQueue } from '../src/daemon/git.ts';
+import type { Forge } from '../src/daemon/forge.ts';
 import { createApiServer } from '../src/daemon/http.ts';
 import { GATE_ACTIONS, gateClass } from '../src/shared/gate-actions.ts';
-import type { Direction } from '../src/shared/types.ts';
+import type { Direction, MachineConfig, Repository } from '../src/shared/types.ts';
 import { killAllSessions, runSession } from '../src/daemon/omp.ts';
-import { resolvePaths } from '../src/daemon/paths.ts';
+import { openRepository } from '../src/daemon/repo-context.ts';
 import { createStore } from '../src/daemon/store.ts';
 import * as worktrees from '../src/daemon/worktrees.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
@@ -56,55 +55,55 @@ export async function waitFor<T>(pred: () => T, timeoutMs = 15000): Promise<NonN
   }
 }
 
-/** `baseBranch`: the factory's base is that branch of origin, which holds one file (`big.txt`) that `main` does not. */
-export async function setupFactory(t: TestContext, opts: { script?: Script; baseBranch?: string } = {}) {
+type GhState = { prs: Record<string, { state: string; base?: string; branch: string; body: string; comments: string[] }> };
+
+/**
+ * One daemon (store, engine, API) over the state directory `<T>/state`, serving one git repository per name in `repos` (default: one, `fixture`), each with
+ * its own origin and fake gh. `later` names repositories made but not registered. `baseBranch`: each repository's base is that branch of origin, which holds
+ * one file (`big.txt`) that `main` does not.
+ */
+export async function setupFactory(t: TestContext, opts: { script?: Script; baseBranch?: string; repos?: string[]; later?: string[]; maxParallel?: number } = {}) {
   const script = opts.script ?? defaultScript;
-  const repos = makeRepos();
-  const T = repos.dir;
-  const { root, origin } = repos;
+  const names = opts.repos ?? ['fixture'];
+  const made = [...names, ...(opts.later ?? [])].map((name) => ({ name, ...makeRepos() }));
+  const T = made[0].dir;
+  const state = join(T, 'state');
 
-  // Seed main with factory/README.md and a test.sh driven by marker files in T.
-  const seed = join(T, 'seed');
-  gitOut(T, ['clone', '-q', origin, seed]);
-  mkdirSync(join(seed, 'factory'));
-  writeFileSync(join(seed, 'factory', 'README.md'), '# factory\n');
-  writeFileSync(join(seed, 'test.sh'),
-    // Marker files make the item's tests fail, not the main-health check (also `defaultTestCmd`, run in .factory/main).
-    `case "$PWD" in */.factory/main) echo main ok; exit 0;; esac\necho running tests\nif [ -e '${T}/fail' ]; then echo boom; exit 1; fi\n` +
-    `if [ -e '${T}/fail-once' ]; then rm '${T}/fail-once'; echo boom-once; exit 1; fi\necho ok\n`);
-  gitOut(seed, ['add', '-A']);
-  gitOut(seed, ['commit', '-qm', 'seed']);
-  gitOut(seed, ['push', '-q', 'origin', 'main']);
-  if (opts.baseBranch) {
-    gitOut(seed, ['checkout', '-q', '-b', opts.baseBranch]);
-    writeFileSync(join(seed, 'big.txt'), 'only on the base branch\n');
+  // Seed each main with factory/README.md, the repository's .factory/config.json and a test.sh driven by marker files in T.
+  for (const { dir, origin, root } of made) {
+    const seed = join(dir, 'seed');
+    gitOut(dir, ['clone', '-q', origin, seed]);
+    mkdirSync(join(seed, 'factory'));
+    writeFileSync(join(seed, 'factory', 'README.md'), '# factory\n');
+    mkdirSync(join(seed, '.factory'));
+    writeFileSync(join(seed, '.factory', 'config.json'), JSON.stringify({ defaultTestCmd: 'sh test.sh', git: { baseBranch: opts.baseBranch ?? 'main' } }));
+    writeFileSync(join(seed, 'test.sh'),
+      // Marker files make the item's tests fail, not the main-health check (also `defaultTestCmd`, run in the state directory's repos/<name>/main).
+      `case "$PWD" in */main) echo main ok; exit 0;; esac\necho running tests\nif [ -e '${T}/fail' ]; then echo boom; exit 1; fi\n` +
+      `if [ -e '${T}/fail-once' ]; then rm '${T}/fail-once'; echo boom-once; exit 1; fi\necho ok\n`);
     gitOut(seed, ['add', '-A']);
-    gitOut(seed, ['commit', '-qm', 'big']);
-    gitOut(seed, ['push', '-q', 'origin', opts.baseBranch]);
+    gitOut(seed, ['commit', '-qm', 'seed']);
+    gitOut(seed, ['push', '-q', 'origin', 'main']);
+    if (opts.baseBranch) {
+      gitOut(seed, ['checkout', '-q', '-b', opts.baseBranch]);
+      writeFileSync(join(seed, 'big.txt'), 'only on the base branch\n');
+      gitOut(seed, ['add', '-A']);
+      gitOut(seed, ['commit', '-qm', 'big']);
+      gitOut(seed, ['push', '-q', 'origin', opts.baseBranch]);
+    }
+    rmSync(seed, { recursive: true, force: true });
+    gitOut(root, ['pull', '-q']);
   }
-  rmSync(seed, { recursive: true, force: true });
-  gitOut(root, ['pull', '-q']);
 
-  const paths = { ...resolvePaths(root), packageDir: join(root, 'factory') }; // the fixture repo hosts a fake factory/ dir
-  mkdirSync(paths.liveDir, { recursive: true });
-  const db = openDb(paths.liveDb);
+  mkdirSync(state, { recursive: true });
+  const db = openDb(join(state, 'factory.db'));
   const bus = createBus();
   const store = createStore(db, bus);
-  const repository = store.createRepository({ name: 'fixture', path: root }); // items start only in a repository (D-175)
-  const queue = createQueue();
-  const ghState = join(T, 'gh.json');
-  const forge = createForge({
-    root, mainWorktree: paths.mainWorktree, queue,
-    ghCommand: ['env', `FAKE_GH_REMOTE=${origin}`, `FAKE_GH_STATE=${ghState}`, 'GH_PROMPT_DISABLED=1', process.execPath, FAKE_GH],
-    baseBranch: opts.baseBranch,
-  });
-  await forge.ensureMainWorktree();
-  const config = {
+  const registered = names.map((name) => store.createRepository({ name, path: made.find((m) => m.name === name)!.root }));
+  const config: MachineConfig = {
     ...structuredClone(DEFAULT_CONFIG),
-    loop: { ...DEFAULT_CONFIG.loop, maxParallel: 1 },
+    loop: { ...DEFAULT_CONFIG.loop, maxParallel: opts.maxParallel ?? 1 },
     caps: { ...DEFAULT_CONFIG.caps, sessionMinutes: 1 },
-    defaultTestCmd: 'sh test.sh',
-    git: { ...DEFAULT_CONFIG.git, baseBranch: opts.baseBranch ?? DEFAULT_CONFIG.git.baseBranch },
   };
 
   const prompts: { role: Role; n: number; prompt: string }[] = [];
@@ -118,13 +117,26 @@ export async function setupFactory(t: TestContext, opts: { script?: Script; base
     return runSession(prompt, { ...o, command: ['env', ...vars, process.execPath, FAKE_OMP], graceMs: { ready: 2000, exit: 500, abort: 500 } })
       .finally(() => counts.settled++);
   };
-  const newEngine = () => createEngine({ store, bus, config, paths, runSession: recordingRunSession, worktrees, forge, tickMs: 50 });
-
-  const server = createApiServer({ store, bus, uiDir: paths.uiDir, root, maxParallel: config.loop.maxParallel, config, artifactsDir: paths.artifactsDir, mainDir: paths.mainWorktree });
+  const ghState = (dir: string) => join(dir, 'gh.json');
+  const forges = new Map<string, Forge>(); // the forge each repository was last opened with
+  // The current engine: a test may replace f.engine (a restart).
+  const server = createApiServer({ store, bus, uiDir: join(T, 'ui'), maxParallel: config.loop.maxParallel, config, artifactsDir: join(state, 'artifacts'), repos: () => f.engine });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = (server.address() as AddressInfo).port;
   const base = `http://127.0.0.1:${port}`;
+  const newEngine = () => createEngine({
+    store, bus, config: { ...config, port }, runSession: recordingRunSession, worktrees, tickMs: 50,
+    openRepository: async (repo) => {
+      const m = made.find((x) => realpathSync(x.root) === realpathSync(repo.path))!;
+      const setup = await openRepository(repo, {
+        stateDir: state, machine: { ...config, port }, packageDir: join(repo.path, 'factory'), // each fixture repo hosts a fake factory/ dir
+        ghCommand: ['env', `FAKE_GH_REMOTE=${m.origin}`, `FAKE_GH_STATE=${ghState(m.dir)}`, 'GH_PROMPT_DISABLED=1', process.execPath, FAKE_GH],
+      });
+      forges.set(repo.name, setup.forge);
+      return setup;
+    },
+  });
 
   /** The `{action}` body for a stored decision: the direction its gate class maps it from (an unmapped decision is sent as is and refused). */
   const actionFor = (gateId: number, decision: string) => {
@@ -132,9 +144,14 @@ export async function setupFactory(t: TestContext, opts: { script?: Script; base
     const row: Partial<Record<Direction, { decision: string }>> = cls ? GATE_ACTIONS[cls] : { forward: { decision: 'approve' }, stop: { decision: 'reject' } };
     return Object.entries(row).find(([, a]) => a!.decision === decision)?.[0] ?? decision;
   };
+  const gh = (dir: string): GhState => existsSync(ghState(dir)) ? JSON.parse(readFileSync(ghState(dir), 'utf8')) : { prs: {} };
 
   const f = {
-    T, root, origin, port, base, paths, db, store, repository, bus, forge, config, prompts, engine: newEngine(), newEngine,
+    T, state, root: made[0].root, origin: made[0].origin, port, base, db, store, repository: registered[0] as Repository, bus, config, prompts, engine: newEngine(), newEngine,
+    /** Every repository made, by name: its checkout, origin and fake gh's pull requests. */
+    repos: Object.fromEntries(made.map((m) => [m.name, { root: m.root, origin: m.origin, gh: () => gh(m.dir), git: (args: string[]) => gitOut(m.root, args) }])),
+    /** The first repository's forge, as the engine opened it. */
+    get forge(): Forge { return forges.get(names[0])!; },
     sessionsSettled: () => counts.settled,
     waitFor,
     async decide(gateId: number, decision: 'approve' | 'reject' | 'override', note?: string) {
@@ -151,13 +168,12 @@ export async function setupFactory(t: TestContext, opts: { script?: Script; base
       });
       return { status: res.status, json: await res.json() as { error?: { code: string; message: string } } };
     },
-    gh(): { prs: Record<string, { state: string; base?: string; branch: string; body: string; comments: string[] }> } {
-      return existsSync(ghState) ? JSON.parse(readFileSync(ghState, 'utf8')) : { prs: {} };
-    },
+    gh: () => gh(made[0].dir),
     nodes(runId: number) { return store.listNodeRuns(runId); },
-    git: (args: string[]) => gitOut(root, args),
-    queueItem(title = 'add feature', over: { base_branch?: string; parent_id?: number } = {}) {
-      const item = store.createItem({ title, body: 'b', repository_id: repository.id, ...over } as never);
+    git: (args: string[]) => gitOut(made[0].root, args),
+    /** A queued leaf in the first repository, or in `repository_id`. */
+    queueItem(title = 'add feature', over: { base_branch?: string; parent_id?: number; repository_id?: number } = {}) {
+      const item = store.createItem({ title, body: 'b', repository_id: registered[0].id, ...over } as never);
       store.transitionItem(item.id, 'draft', 'ready');
       store.transitionItem(item.id, 'ready', 'queued');
       return item;
@@ -170,7 +186,7 @@ export async function setupFactory(t: TestContext, opts: { script?: Script; base
     server.close();
     server.closeAllConnections();
     db.close();
-    rmSync(T, { recursive: true, force: true });
+    for (const m of made) rmSync(m.dir, { recursive: true, force: true });
   });
   await f.engine.start();
   return f;

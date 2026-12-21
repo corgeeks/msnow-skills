@@ -7,7 +7,8 @@ import { runLearn } from './template-learn.ts';
 import { errorMessage, releaseItem } from './run-kit.ts';
 import type { RepoSetup } from './repo-context.ts';
 import type * as Worktrees from './worktrees.ts';
-import type { Config, FactoryEvent, ItemStatus, MachineConfig, MainHealth, Repository, RepositoryHealth, Template, WorkItem } from '../shared/types.ts';
+import type { FactoryEvent, ItemStatus, MachineConfig, MainHealth, Repository, RepositoryHealth, Template, WorkItem } from '../shared/types.ts';
+import type { ServedRepository } from './http.ts';
 
 export type Runner = (ctx: ChangeContext) => Promise<void>;
 
@@ -73,6 +74,16 @@ export function createEngine(deps: EngineDeps) {
 
   const context = (repository: Repository, setup?: RepoSetup): RepoContext => ({ repository, setup, openedAt: clock(), mainResults: new Map(), doneSeen: 0, mainCovers: 0 });
   const contextOf = (repositoryId: number | null) => (repositoryId === null ? undefined : contexts.get(repositoryId));
+
+  /** Gives every registered repository without a context one (at start, and a row committed by anything but `addRepository`), opened now. */
+  async function sync(): Promise<void> {
+    const fresh = store.listRepositories().filter((r) => !contexts.has(r.id)).map((r) => {
+      const c = context(r);
+      contexts.set(r.id, c);
+      return c;
+    });
+    await Promise.all(fresh.map(open));
+  }
 
   /** Opens (or reopens) a context's setup; a failure keeps the repository down with its error. Worktrees left by a crash are pruned on the way up. */
   async function open(c: RepoContext): Promise<void> {
@@ -162,6 +173,8 @@ export function createEngine(deps: EngineDeps) {
   }
 
   async function dispatch() {
+    await sync();
+    if (stopped) return;
     // An item under its own base branch (D-174b) is cut from that branch's tip, fetched now. That branch has no health check:
     // the person who set it owns its state, and the item's own test run still decides. Such items do not wait for a green main.
     const ownBranch = (i: WorkItem, c: RepoContext) => {
@@ -285,8 +298,7 @@ export function createEngine(deps: EngineDeps) {
 
   return {
     async start() {
-      for (const r of store.listRepositories()) contexts.set(r.id, context(r));
-      await Promise.all([...contexts.values()].map(open));
+      await sync(); // every context opened (and its crash leftovers pruned) before recovery relaunches runs
       for (const run of store.listRuns({})) {
         if (run.status === 'running') {
           for (const n of store.listNodeRuns(run.id)) {
@@ -326,7 +338,11 @@ export function createEngine(deps: EngineDeps) {
       adding.add(r.name).add(r.path);
       let setup: RepoSetup;
       try { setup = await deps.openRepository(r); } finally { adding.delete(r.name); adding.delete(r.path); }
-      const repo = store.createRepository(r);
+      let repo: Repository;
+      try { repo = store.createRepository(r); } catch (e) {
+        await setup.forge.removeMainWorktree().catch((e2) => log(`removing the main worktree of ${r.name} failed`, e2));
+        throw e;
+      }
       contexts.set(repo.id, context(repo, setup));
       void tick();
       return repo;
@@ -343,8 +359,11 @@ export function createEngine(deps: EngineDeps) {
     repositories: (): RepositoryHealth[] => [...contexts.values()].map((c) => ({
       name: c.repository.name, path: c.repository.path, main: c.main ?? null, ...(c.error !== undefined && { error: c.error }),
     })),
-    /** A repository's merged config while it is up. */
-    repoConfig: (repositoryId: number): Config | undefined => contexts.get(repositoryId)?.setup?.config,
+    /** A repository's checkout, main worktree and merged config while it is up; undefined for none, unknown or down. */
+    repository(repositoryId: number | null): ServedRepository | undefined {
+      const s = contextOf(repositoryId)?.setup;
+      return s && { root: s.paths.root, mainDir: s.mainDir, config: s.config };
+    },
     /** @internal for tests */
     tick,
   };
