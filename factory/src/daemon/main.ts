@@ -8,7 +8,7 @@ import { createBus } from './bus.ts';
 import { openDb } from './db.ts';
 import { createEngine } from './engine.ts';
 import { createApiServer } from './http.ts';
-import { acquireInstanceLock, installSignalHandlers, onShutdown } from './lifecycle.ts';
+import { acquireInstanceLock, acquireStateLock, installSignalHandlers, onShutdown } from './lifecycle.ts';
 import { killAllSessions, runSession } from './omp.ts';
 import { PACKAGE_DIR, UI_DIR, stateDir, userConfigFile } from './paths.ts';
 import { openRepository } from './repo-context.ts';
@@ -26,6 +26,12 @@ try {
 }
 const state = stateDir();
 mkdirSync(state, { recursive: true });
+try {
+  acquireStateLock(state); // before the database: a second daemon on another port must not open it, nor recover its runs
+} catch (e) {
+  console.error(`factory: ${(e as Error).message}`);
+  process.exit(1);
+}
 
 const db = openDb(join(state, 'factory.db'));
 const bus = createBus();

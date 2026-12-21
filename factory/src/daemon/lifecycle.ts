@@ -1,7 +1,30 @@
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server } from 'node:http';
+import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 
-/** The listening server is the single-instance lock; no pidfile. */
+/**
+ * D-185: one daemon owns a state directory, whatever port it binds: `<dir>/daemon.pid`, taken before the database is opened and removed on exit.
+ * A file whose process is gone (a crash) is taken over.
+ */
+export function acquireStateLock(dir: string): void {
+  const file = join(dir, 'daemon.pid');
+  for (;;) {
+    try {
+      writeFileSync(file, `${process.pid}\n`, { flag: 'wx' });
+      process.on('exit', () => rmSync(file, { force: true }));
+      return;
+    } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
+    const pid = Number.parseInt(readFileSync(file, 'utf8'), 10);
+    let alive = false;
+    try { alive = pid > 0 && process.kill(pid, 0); } catch (e) { alive = (e as NodeJS.ErrnoException).code === 'EPERM'; }
+    if (alive) throw new Error(`daemon ${pid} already owns ${dir}`);
+    // ponytail: two daemons taking over the same stale file at once can both win; an flock-based lock if that ever matters.
+    rmSync(file, { force: true });
+  }
+}
+
+/** The listening server is the port lock; the state directory has its own (`acquireStateLock`). */
 export function acquireInstanceLock(server: Server, port: number): Promise<void> {
   return new Promise((resolve, reject) => {
     server.once('error', (e: NodeJS.ErrnoException) =>

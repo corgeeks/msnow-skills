@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -61,6 +61,16 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
   return {
     ensureMainWorktree: () => run(() => {
       fetchNow();
+      // A directory there that is not a worktree of this checkout (left by a removed repository of the same name) is replaced, never reset.
+      if (existsSync(o.mainWorktree)) {
+        const at = (cwd: string) => git(cwd, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']).split('\n').map((p) => realpathSync(p));
+        let mine = false;
+        try {
+          const [top, common] = at(o.mainWorktree);
+          mine = top === realpathSync(o.mainWorktree) && common === at(o.root)[1];
+        } catch { /* not a git worktree */ }
+        if (!mine) rmSync(o.mainWorktree, { recursive: true, force: true });
+      }
       // Missing dir = not registered; `worktree prune` clears stale admin entries first.
       if (!existsSync(o.mainWorktree)) {
         git(o.root, ['worktree', 'prune']);

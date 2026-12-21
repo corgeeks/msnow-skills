@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createForge } from './forge.ts';
 import { createQueue, DAEMON_COMMIT_FLAGS, git } from './git.ts';
@@ -46,6 +46,23 @@ test('ensureMainWorktree creates, re-syncs, and follows origin without touching 
   await s.forge.ensureMainWorktree();
   assert.equal(git(s.mainWorktree, ['rev-parse', 'HEAD']), git(other, ['rev-parse', 'HEAD']));
   assert.deepEqual(rootSnap(), before);
+});
+
+test('ensureMainWorktree replaces a directory there that is not a worktree of this checkout, without touching its owner', async () => {
+  using s = setup();
+  const other = join(s.dir, 'other');
+  git(s.dir, ['clone', s.origin, other]);
+  git(other, ['worktree', 'add', '--detach', s.mainWorktree, 'HEAD']); // a removed repository's main worktree, same name
+  const common = (cwd: string) => realpathSync(git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
+  await s.forge.ensureMainWorktree();
+  assert.equal(common(s.mainWorktree), common(s.root));
+  assert.equal(git(other, ['status', '--porcelain']), '');
+  rmSync(s.mainWorktree, { recursive: true });
+  mkdirSync(s.mainWorktree);
+  writeFileSync(join(s.mainWorktree, 'stray.txt'), 'x\n'); // a plain directory
+  await s.forge.ensureMainWorktree();
+  assert.equal(common(s.mainWorktree), common(s.root));
+  assert.equal(existsSync(join(s.mainWorktree, 'stray.txt')), false);
 });
 
 test('syncMain discards dirty and untracked files', async () => {

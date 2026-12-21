@@ -45,7 +45,7 @@ function setupTwo(t: TestContext, maxParallel: number, mainPollMs = 0, clock?: (
       git(repos.root, ['push', 'origin', 'main']);
       return git(repos.root, ['rev-parse', 'HEAD']);
     };
-    return { repos, push, row: store.createRepository({ name, path: repos.root }) };
+    return { repos, push, row: store.createRepository({ name, path: repos.root }), queue: createQueue() };
   });
   const calls: ChangeContext[] = [];
   const engine = createEngine({
@@ -53,8 +53,11 @@ function setupTwo(t: TestContext, maxParallel: number, mainPollMs = 0, clock?: (
     runners: { change: (ctx) => { calls.push(ctx); return new Promise(() => {}); } },
     openRepository: async (repo) => {
       if (repo.name === down) throw new Error(`no ${repo.path}`);
-      const { repos } = [x, y].find((r) => r.row.path === repo.path)!;
-      return { config, mainDir: repos.mainWorktree, paths: paths(repos), forge: createForge({ root: repos.root, mainWorktree: repos.mainWorktree, queue: createQueue() }) };
+      const r = [x, y].find((r) => r.row.path === repo.path)!;
+      r.queue = createQueue(); // each open gets its own forge queue, as in production
+      const forge = createForge({ root: r.repos.root, mainWorktree: r.repos.mainWorktree, queue: r.queue });
+      await forge.ensureMainWorktree();
+      return { config, mainDir: r.repos.mainWorktree, paths: paths(r.repos), forge };
     },
   });
   t.after(async () => {
@@ -652,15 +655,32 @@ test('a red main in one repository holds only its items: they take no slot, and 
 });
 
 test('maxParallel counts running runs across every repository', async (t) => {
-  const { engine, x, y, calls, item, repoOf } = setupTwo(t, 2);
-  item(x, 'x1', { priority: 3 });
-  item(y, 'y1', { priority: 2 });
-  item(x, 'x2', { priority: 1 });
-  item(y, 'y2');
+  const { engine, x, y, calls, item, repoOf } = setupTwo(t, 3);
+  item(x, 'x1');
+  item(x, 'x2');
   await engine.start();
-  assert.deepEqual(calls.map(repoOf), [x.row.id, y.row.id]);
-  assert.equal(calls[1].paths.root, y.repos.root);
-  assert.notEqual(calls[0].forge, calls[1].forge);
+  item(y, 'y1', { priority: 2 });
+  item(y, 'y2', { priority: 1 });
+  await engine.tick();
+  assert.deepEqual(calls.map(repoOf), [x.row.id, x.row.id, y.row.id]); // the one slot left, by priority within y
+  assert.equal(calls[2].paths.root, y.repos.root);
+  assert.notEqual(calls[0].forge, calls[2].forge);
+});
+
+test('a slow main check in one repository does not hold another\'s dispatch (D-175)', async (t) => {
+  const { engine, x, y, calls, item, repoOf } = setupTwo(t, 2);
+  await engine.start();
+  const gate = Promise.withResolvers<void>();
+  const held = x.queue.run(() => gate.promise); // x's check waits in its busy forge queue
+  item(x, 'x1', { priority: 9 });
+  item(y, 'y1');
+  const ticking = engine.tick();
+  await until(() => calls.length === 1);
+  assert.deepEqual(calls.map(repoOf), [y.row.id]);
+  gate.resolve();
+  await held;
+  await ticking;
+  assert.deepEqual(calls.map(repoOf), [y.row.id, x.row.id]);
 });
 
 test('D-150 per repository: a done item refetches only its own repository\'s main; a dependent in another repository starts on its cached main', async (t) => {
@@ -729,8 +749,19 @@ test('addRepository builds the context before the row; one that fails leaves no 
   await until(() => calls.length === 1);
   assert.deepEqual(calls.map(repoOf), [again.id]);
   assert.equal(store.getItem(yi.id).status, 'active');
+  // Removed while its forge queue is busy, then added again at once: the new context waits for the old main worktree's removal, so it is not deleted under it.
+  const gate = Promise.withResolvers<void>();
+  const held = x.queue.run(() => gate.promise);
   store.deleteRepository('x');
   engine.removeRepository('x');
   assert.deepEqual(engine.repositories().map((r) => r.name), ['y']);
-  await until(() => !existsSync(x.repos.mainWorktree));
+  let added = false;
+  const readd = engine.addRepository({ name: 'x', path: x.repos.root }).then(() => { added = true; });
+  await sleep(50);
+  assert.equal(added, false);
+  gate.resolve();
+  await held;
+  await readd;
+  assert.equal(git(x.repos.mainWorktree, ['rev-parse', 'HEAD']), git(x.repos.root, ['rev-parse', 'origin/main']));
+  assert.deepEqual(engine.repositories().map((r) => r.name).sort(), ['x', 'y']);
 });

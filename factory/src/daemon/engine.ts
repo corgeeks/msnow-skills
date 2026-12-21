@@ -55,6 +55,9 @@ interface RepoContext {
   doneSeen: number;
   mainCovers: number;
   checkFailed: boolean; // the last checkMain threw: its items take no slot until a check succeeds
+  opening?: Promise<void>; // open() in progress
+  ticking?: Promise<void>; // this repository's dispatch pass in progress (passes of different repositories run concurrently)
+  again: boolean; // run one more pass after the current one
 }
 
 export function createEngine(deps: EngineDeps) {
@@ -65,8 +68,6 @@ export function createEngine(deps: EngineDeps) {
   const adding = new Set<string>(); // names and paths being added
   const removing = new Map<string, Promise<void>>(); // name → its dropped context's main-worktree removal, awaited by a re-add of that name
   let stopped = false;
-  let ticking: Promise<void> | undefined;
-  let again = false;
   let unsubscribe: (() => void) | undefined;
   let timer: NodeJS.Timeout | undefined;
   const clock = deps.clock ?? (() => performance.now());
@@ -74,7 +75,8 @@ export function createEngine(deps: EngineDeps) {
 
   const abort = new AbortController();
 
-  const context = (repository: Repository, setup?: RepoSetup): RepoContext => ({ repository, setup, openedAt: clock(), mainResults: new Map(), doneSeen: 0, mainCovers: 0, checkFailed: false });
+  const context = (repository: Repository, setup?: RepoSetup): RepoContext => ({ repository, setup, openedAt: clock(), mainResults: new Map(), doneSeen: 0, mainCovers: 0, checkFailed: false, again: false });
+  const live = (c: RepoContext) => !stopped && contexts.get(c.repository.id) === c; // not stopped, nor removed meanwhile
   const contextOf = (repositoryId: number | null) => (repositoryId === null ? undefined : contexts.get(repositoryId));
 
   /** Gives every registered repository without a context one (at start, and a row committed by anything but `addRepository`), opened now. */
@@ -88,17 +90,21 @@ export function createEngine(deps: EngineDeps) {
   }
 
   /** Opens (or reopens) a context's setup; a failure keeps the repository down with its error. Worktrees left by a crash are pruned on the way up. */
-  async function open(c: RepoContext): Promise<void> {
+  function open(c: RepoContext): Promise<void> {
     c.openedAt = clock();
-    try {
-      const setup = await deps.openRepository(c.repository);
-      wt.pruneWorktrees(setup.paths.root);
-      c.setup = setup;
-      c.error = undefined;
-    } catch (e) {
-      c.error = errorMessage(e);
-      log(`repository ${c.repository.name} (${c.repository.path}) is down; its items stay queued`, e);
-    }
+    c.opening ??= (async () => {
+      try {
+        await removing.get(c.repository.name); // a removed repository of that name: its main worktree is gone before this one is opened
+        const setup = await deps.openRepository(c.repository);
+        wt.pruneWorktrees(setup.paths.root);
+        c.setup = setup;
+        c.error = undefined;
+      } catch (e) {
+        c.error = errorMessage(e);
+        log(`repository ${c.repository.name} (${c.repository.path}) is down; its items stay queued`, e);
+      } finally { c.opening = undefined; }
+    })();
+    return c.opening;
   }
 
   /**
@@ -181,58 +187,57 @@ export function createEngine(deps: EngineDeps) {
     inFlight.set(runId, p);
   }
 
-  async function dispatch() {
-    await sync();
-    if (stopped) return;
+  /**
+   * One dispatch pass of one repository: its main check, then its eligible items. Passes of different repositories run concurrently,
+   * so a slow check or busy forge queue in one repository never holds another's dispatch (D-175); they share only the global slots.
+   */
+  async function pass(c: RepoContext) {
+    const setup = c.setup;
+    if (!setup) {
+      // Down: opened again once per poll interval; once up, the next pass dispatches.
+      if (c.opening || clock() - c.openedAt < mainPollMs) return;
+      await open(c);
+      if (c.setup) c.again = true;
+      return;
+    }
+    const free = () => config.loop.maxParallel - store.listRuns({}).filter((r) => r.status === 'running').length; // global (D-175)
     // An item under its own base branch (D-174b) is cut from that branch's tip, fetched now. That branch has no health check:
     // the person who set it owns its state, and the item's own test run still decides. Such items do not wait for a green main.
-    const ownBranch = (i: WorkItem, c: RepoContext) => {
+    const ownBranch = (i: WorkItem) => {
       const b = store.baseBranchOf(i.id);
-      return b !== null && b !== c.setup!.config.git.baseBranch ? b : undefined;
+      return b !== null && b !== setup.config.git.baseBranch ? b : undefined;
     };
-    // Leaves of up repositories, by priority, up to the free slots (global). A red repository's items on its base branch, and a repository whose last check threw, are left out, so they hold no slot.
-    const eligible = () => {
-      const free = config.loop.maxParallel - store.listRuns({}).filter((r) => r.status === 'running').length;
-      return store.dispatchableItems().filter((i) => {
-        const c = contextOf(i.repository_id);
-        return c?.setup && !c.checkFailed && store.getChildren(i.id).length === 0 && (c.main?.status !== 'red' || ownBranch(i, c) !== undefined);
-      }).slice(0, Math.max(0, free));
-    };
-    // Health first, every tick, for every repository; eligibility and capacity are re-read after the (slow) checks.
+    // This repository's leaves, by priority, up to the free slots. On a red main its items on its base branch are left out, and after a check
+    // that threw all of them are, so they hold no slot.
+    const eligible = () => (c.checkFailed ? [] : store.dispatchableItems().filter((i) =>
+      i.repository_id === c.repository.id && store.getChildren(i.id).length === 0 && (c.main?.status !== 'red' || ownBranch(i) !== undefined),
+    ).slice(0, Math.max(0, free())));
+    // Health first, every pass; eligibility and capacity are re-read after the (slow) check.
     const first = eligible();
     const sampled = new Set(first.map((i) => i.id));
-    const asked = new Set(first.map((i) => i.repository_id));
-    await Promise.all([...contexts.values()].map((c) => {
-      // A failed repository asks as dispatchable, so a cached green main does not skip the fetch it needs to recover; only a completed check clears it.
-      if (c.setup) return checkMain(c, asked.has(c.repository.id) || c.checkFailed).catch((e) => { c.checkFailed = true; log(`main check of ${c.repository.name} failed`, e); });
-      return clock() - c.openedAt >= mainPollMs ? open(c) : undefined;
-    }));
-    if (stopped) return;
+    // A failed repository asks as dispatchable, so a cached green main does not skip the fetch it needs to recover; only a completed check clears it.
+    try { await checkMain(c, first.length > 0 || c.checkFailed); } catch (e) { c.checkFailed = true; log(`main check of ${c.repository.name} failed`, e); }
+    if (!live(c)) return;
     // Only items eligible when the check was asked: with `dispatchable=false` a green main was not fetched, so the base may be stale.
     const ready = eligible();
     // Stop at the first unsampled item: later ones wait for the next pass, so priority order holds.
     const cut = ready.findIndex((i) => !sampled.has(i.id));
-    const items = (cut < 0 ? ready : ready.slice(0, cut)).flatMap((item) => {
-      const c = contextOf(item.repository_id)!;
-      return [{ item, c, branch: ownBranch(item, c) }];
-    });
-    if (cut >= 0) again = true; // became eligible during the check (even with no base to dispatch on): tick again, now asking with dispatchable=true
-    const tips = new Map<string, string>(); // `<repository id> <branch>` → tip
-    for (const { c, branch } of items) {
-      const key = `${c.repository.id} ${branch}`;
-      if (branch === undefined || tips.has(key)) continue;
-      try { tips.set(key, await c.setup!.forge.remoteSha(branch)); } catch (e) { log(`base branch ${branch} of ${c.repository.name} is not on origin; its items wait`, e); }
-      if (stopped) return;
+    const items = (cut < 0 ? ready : ready.slice(0, cut)).map((item) => ({ item, branch: ownBranch(item) }));
+    if (cut >= 0) c.again = true; // became eligible during the check (even with no base to dispatch on): pass again, now asking with dispatchable=true
+    const tips = new Map<string, string>(); // branch → tip
+    for (const { branch } of items) {
+      if (branch === undefined || tips.has(branch)) continue;
+      try { tips.set(branch, await setup.forge.remoteSha(branch)); } catch (e) { log(`base branch ${branch} of ${c.repository.name} is not on origin; its items wait`, e); }
+      if (!live(c)) return;
     }
-    // From here to the dispatches: one synchronous stretch, so each repository's greenBase() still holds.
-    for (const { item, c, branch } of items) {
-      if (stopped) return;
-      if (!c.setup || contexts.get(c.repository.id) !== c) continue; // removed while the checks ran
-      const base = branch === undefined ? greenBase(c) : tips.get(`${c.repository.id} ${branch}`);
+    // From here to the dispatches: one synchronous stretch, so greenBase() and the free slots still hold.
+    for (const { item, branch } of items) {
+      if (free() <= 0) return; // taken by another repository's pass meanwhile
+      const base = branch === undefined ? greenBase(c) : tips.get(branch);
       if (!base) continue;
       // Re-read after the awaits: an item moved to another repository or base branch and queued again meanwhile waits for the next pass.
       const fresh = store.getItem(item.id);
-      if (fresh.repository_id !== c.repository.id || ownBranch(fresh, c) !== branch) continue;
+      if (fresh.repository_id !== c.repository.id || ownBranch(fresh) !== branch) continue;
       try {
         store.transitionItem(item.id, 'queued', 'active');
       } catch (e) {
@@ -241,7 +246,7 @@ export function createEngine(deps: EngineDeps) {
       }
       try {
         const attempt = Math.max(0, ...store.listRuns({ item_id: item.id }).map((r) => r.attempt)) + 1;
-        const { root, worktreesDir } = c.setup.paths;
+        const { root, worktreesDir } = setup.paths;
         const w = wt.createWorktree(root, worktreesDir, { itemId: item.id, attempt, base }); // the tested SHA, never a moving origin/main
         const run = store.createRun({ item_id: item.id, template: item.template, attempt, base_branch: branch ?? null });
         store.updateRun(run.id, { branch: w.branch, worktree: w.path, started_at: now() });
@@ -254,23 +259,30 @@ export function createEngine(deps: EngineDeps) {
     }
   }
 
-  /** Never overlaps: a request during a tick runs exactly one more tick afterwards. */
-  function tick(): Promise<void> {
-    if (stopped) return Promise.resolve();
-    if (ticking) { again = true; return ticking; }
+  /** A repository's passes never overlap: a request during a pass runs exactly one more pass afterwards. */
+  function tickRepo(c: RepoContext): Promise<void> {
+    if (!live(c)) return Promise.resolve();
+    if (c.ticking) { c.again = true; return c.ticking; }
     const { promise, resolve } = Promise.withResolvers<void>();
-    ticking = promise; // set before dispatch runs: its store writes emit events that re-enter tick() synchronously
+    c.ticking = promise; // set before the pass runs: its store writes emit events that re-enter tick() synchronously
     void (async () => {
       try {
-        do { again = false; await dispatch(); } while (again && !stopped);
+        do { c.again = false; await pass(c); } while (c.again && live(c));
       } catch (e) {
-        log('tick failed', e);
+        log(`dispatch of ${c.repository.name} failed`, e);
       } finally {
-        ticking = undefined;
+        c.ticking = undefined;
         resolve();
       }
     })();
     return promise;
+  }
+
+  /** Opens new registrations, then runs a pass per repository; resolves once every repository's pass has settled. */
+  async function tick(): Promise<void> {
+    if (stopped) return;
+    try { await sync(); } catch (e) { log('tick failed', e); }
+    await Promise.all([...contexts.values()].map(tickRepo));
   }
 
   function rollUp(itemId: number) {
@@ -342,7 +354,7 @@ export function createEngine(deps: EngineDeps) {
       abort.abort();
       unsubscribe?.();
       clearInterval(timer);
-      await ticking;
+      await Promise.all([...contexts.values()].map((c) => c.ticking));
     },
     /**
      * Registers a repository (D-175): its context is built first (config, ignore guard, main worktree), and only then is the row committed.
@@ -356,7 +368,7 @@ export function createEngine(deps: EngineDeps) {
       let setup: RepoSetup;
       try {
         await removing.get(r.name); // a removed repository of that name: its main worktree is gone before this one is opened
-        setup = await deps.openRepository(r);
+        setup = await deps.openRepository(r); // an existing `repos/<name>/main` of another checkout is replaced (forge.ensureMainWorktree)
       } finally { adding.delete(r.name); adding.delete(r.path); }
       let repo: Repository;
       try { repo = store.createRepository(r); } catch (e) {
