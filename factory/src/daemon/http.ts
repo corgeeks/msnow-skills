@@ -4,6 +4,7 @@ import { basename, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import { artifactMime, CONVENTIONAL_HEADER, itemOutputs, MAX_FILE, MAX_README, symlinked } from './artifacts.ts';
 import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
+import { isFileName, readGateFolder, removeGateFile, writeGateFile } from './gate-folder.ts';
 import { git, gitBlob } from './git.ts';
 import { isBranchName } from '../shared/config.ts';
 import { isMainWorktree } from './paths.ts';
@@ -93,16 +94,20 @@ function intParam(q: URLSearchParams, k: string): number | undefined {
   return Number(v);
 }
 
-async function readBody(req: http.IncomingMessage): Promise<Body> {
+async function readBytes(req: http.IncomingMessage, max: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let n = 0;
   for await (const c of req as AsyncIterable<Buffer>) {
     n += c.length;
-    if (n > MAX_BODY) throw new TooLarge('body exceeds 1 MiB');
+    if (n > max) throw new TooLarge(`body exceeds ${max >> 20} MiB`);
     chunks.push(c);
   }
+  return Buffer.concat(chunks);
+}
+async function readBody(req: http.IncomingMessage): Promise<Body> {
+  const data = await readBytes(req, MAX_BODY);
   let v: unknown;
-  try { v = n ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}; } catch { bad('invalid JSON'); }
+  try { v = data.length ? JSON.parse(data.toString('utf8')) : {}; } catch { bad('invalid JSON'); }
   if (!v || typeof v !== 'object' || Array.isArray(v)) bad('body must be a JSON object');
   return v as Body;
 }
@@ -118,7 +123,7 @@ function sendMarkdown(res: http.ServerResponse, md: string): void {
 const sendErr = (res: http.ServerResponse, status: number, code: string, message: string) =>
   send(res, status, { error: { code, message } });
 
-/** Mutation guard: JSON-only (a cross-site <form> cannot send it) and same-origin when a browser sends Origin (the CLI sends none). */
+/** Mutation guard: a content type a cross-site <form> cannot send (JSON, or raw bytes for a PUT, which carries a file) and same-origin when a browser sends Origin (the CLI sends none). */
 function guardMutation(req: http.IncomingMessage, res: http.ServerResponse): boolean {
   const origin = req.headers.origin, port = req.socket.localPort;
   // URL.origin drops the default port, as browsers do in the Origin header (port 80 sends none).
@@ -126,8 +131,9 @@ function guardMutation(req: http.IncomingMessage, res: http.ServerResponse): boo
     sendErr(res, 403, 'forbidden_origin', `origin ${origin} is not this daemon`);
     return false;
   }
-  if (req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
-    sendErr(res, 415, 'unsupported_media_type', 'Content-Type must be application/json');
+  const type = req.method === 'PUT' ? 'application/octet-stream' : 'application/json';
+  if (req.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== type) {
+    sendErr(res, 415, 'unsupported_media_type', `Content-Type must be ${type}`);
     return false;
   }
   return true;
@@ -190,6 +196,13 @@ function gateDocument(store: Store, root: string | undefined, g: Gate): GateDocu
   const readme = f.files.find((x) => x.path === 'README.md');
   const text = readme && readme.size <= MAX_README ? gitBlob(root, readme.blob, MAX_README)?.toString('utf8') ?? null : null;
   return { dir: f.dir, head_sha: f.head_sha, readme: text, files: f.files.filter((x) => x !== readme).map(({ path, size }) => ({ path, size })) };
+}
+
+/** The file name of a gate folder URL. */
+function fileName(encoded: string): string {
+  let name = '';
+  try { name = decodeURIComponent(encoded); } catch { /* malformed: not a name */ }
+  return isFileName(name) ? name : bad('the file name must be a plain name of at most 200 bytes, without a path or a leading dot');
 }
 
 const DIRECTIONS: readonly Direction[] = ['forward', 'back', 'stop'];
@@ -409,6 +422,9 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; a
         return store.decideGate(id, decision, note);
       },
     },
+    { method: 'GET', pattern: /^\/api\/gates\/(\d+)\/folder$/, handler: ({ m }) => readGateFolder(store, Number(m[1])) },
+    { method: 'PUT', pattern: /^\/api\/gates\/(\d+)\/folder\/([^/]+)$/, handler: async ({ req, m }) => { const name = fileName(m[2]); return writeGateFile(store, Number(m[1]), name, await readBytes(req, MAX_FILE)); } },
+    { method: 'DELETE', pattern: /^\/api\/gates\/(\d+)\/folder\/([^/]+)$/, handler: ({ m }) => removeGateFile(store, Number(m[1]), fileName(m[2])) },
     { method: 'GET', pattern: /^\/api\/events$/, handler: ({ q }) => store.listEvents({ after: intParam(q, 'after'), limit: intParam(q, 'limit') }) },
   ];
 
@@ -509,7 +525,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; a
     const url = new URL(req.url ?? '/', 'http://localhost');
     const method = req.method ?? 'GET';
     try {
-      if ((method === 'POST' || method === 'PATCH' || method === 'DELETE') && !guardMutation(req, res)) return;
+      if ((method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') && !guardMutation(req, res)) return;
       if (url.pathname === '/api' || url.pathname.startsWith('/api/')) {
         const art = method === 'GET' ? url.pathname.match(/^\/api\/artifacts\/(\d+)$/) : null;
         if (art) return serveArtifact(res, Number(art[1]));

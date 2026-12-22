@@ -283,8 +283,9 @@ export function createEngine(deps: EngineDeps) {
     },
 
     async checked(c) {
-      // The check costs a run of the repository's tests, so it waits for an item that needs it. A red main is polled either way, so a fix clears it.
-      if (!leaves(c, 'checked').length && c.main?.status !== 'red') return;
+      // The check costs a run of the repository's tests, so there is none without an item that needs it, a red main included: many red mains that
+      // keep moving would otherwise load the machine for nobody. The last result stands, with its commit and time, until an item asks again.
+      if (!leaves(c, 'checked').length) return;
       // Up to the free slots. On a red main, and after a check that threw, none: they hold no slot.
       const eligible = () => (c.checkFailed || c.main?.status === 'red' ? [] : leaves(c, 'checked').slice(0, Math.max(0, free())));
       // Health first, every pass; eligibility and capacity are re-read after the (slow) check.

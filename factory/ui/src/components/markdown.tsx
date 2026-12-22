@@ -1,9 +1,11 @@
 import { useEffect, useId, useState, useSyncExternalStore, type ComponentProps } from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { remarkDoneWhen } from '@/lib/done-when';
 import { codeHref, linkHref } from '@/lib/gate-document';
+import { CheckIcon, CopyIcon } from 'lucide-react';
 import { Surface } from '@/components/layout';
+import { Button } from '@/components/ui/button';
 
 // Raw HTML is escaped by react-markdown by default; never add rehype-raw here.
 
@@ -76,6 +78,33 @@ function MermaidBlock({ code }: { code: string }) {
   return <div className="my-4 overflow-x-auto [&_svg]:mx-auto" dangerouslySetInnerHTML={{ __html: out.svg }} />;
 }
 
+/** A code block with a button that copies `code`, its text without the final newline: pasted into a terminal, that newline would run it. */
+function CodeBlock({ code, ...props }: ComponentProps<'pre'> & { code: string }) {
+  const [state, setState] = useState<'Copy' | 'Copied' | 'Copy failed'>('Copy');
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(code); setState('Copied'); } catch { setState('Copy failed'); }
+    setTimeout(() => setState('Copy'), 2000);
+  };
+  return (
+    <div className="relative">
+      <pre {...props} />
+      <Button variant="outline" size="xs" className="absolute top-2 right-2 text-foreground dark:bg-background" onClick={() => void copy()}>
+        {state === 'Copied' ? <CheckIcon /> : <CopyIcon />}<span aria-live="polite">{state}</span>
+      </Button>
+    </div>
+  );
+}
+
+// Defined once, not per render: a new component identity would remount every block when its page re-renders, losing the button's state and focus.
+const preOf = (inert: boolean) => function Pre({ node, ...props }: ComponentProps<'pre'> & ExtraProps) {
+  const code = node?.children[0];
+  if (code?.type !== 'element') return <pre {...props} />;
+  const text = code.children.map((c) => (c.type === 'text' ? c.value : '')).join('');
+  if (!inert && [code.properties.className].flat().includes('language-mermaid')) return <MermaidBlock code={text} />;
+  return <CodeBlock code={text.replace(/\n$/, '')} {...props} />;
+};
+const Pre = preOf(false), InertPre = preOf(true);
+
 const PROSE = 'prose prose-sm dark:prose-invert max-w-none';
 
 // `acceptance`: the two parts of an item body (D-85) are Surfaces, siblings in the page's Stack. Any other section (GFM's footnotes) keeps its markup and prose styling, without a Surface.
@@ -134,13 +163,7 @@ export function Markdown({ text, acceptance = false, inert = false, links }: { t
             return href ? <a href={href} target="_blank" rel="noreferrer">{code}</a> : code;
           },
         }),
-        pre: ({ node, ...props }) => {
-          const code = node?.children[0];
-          if (!inert && code?.type === 'element' && [code.properties.className].flat().includes('language-mermaid')) {
-            return <MermaidBlock code={code.children.map((c) => (c.type === 'text' ? c.value : '')).join('')} />;
-          }
-          return <pre {...props} />;
-        },
+        pre: inert ? InertPre : Pre,
         table: ({ node: _node, ...props }) => (
           <div className="w-0 min-w-full overflow-x-auto">
             <table {...props} />

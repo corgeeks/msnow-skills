@@ -265,7 +265,7 @@ export function nextExternalStep({ run, nodeRuns, gates, retro }: StepInput): St
 const ASK = 'put the results in ';
 const ASK_END = '/, then approve';
 /** The folder the first human gate asked for, which a later title edit must not move (the gate's question is the record); the item's own folder before any gate. */
-const humanDir = (gates: Gate[], w: string, i: WorkItem): string => {
+export const humanDir = (gates: Gate[], w: string, i: WorkItem): string => {
   const q = gates.find((g) => g.node === 'human_gate')?.question ?? '';
   const at = q.lastIndexOf(`${ASK}${w}/`);
   const end = at < 0 ? -1 : q.indexOf(ASK_END, at);

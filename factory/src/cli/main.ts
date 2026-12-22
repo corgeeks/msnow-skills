@@ -30,7 +30,7 @@ commands:
   show <id> [--json]                      item detail with runs and gates
   brief <id>                              markdown brief: item, children, runs, gates, latest plan proposal, last retro
   add --title T [--type task] [--parent id] [--project KEY] [--body B] [--spec path]
-      [--tier heavy|standard|light] [--template change|plan|learn|research|decision|design] [--test-cmd c] [--depends-on 1,2] [--ready]
+      [--tier heavy|standard|light] [--template change|plan|learn|research|decision|design|external] [--test-cmd c] [--depends-on 1,2] [--ready]
       [--base-branch B]                   build the item and its descendants from origin/B and merge them into B, not the repository's base branch
       [--repo NAME]                       the registered repository it lands in (default: the repository of this directory if registered, else none; with --parent, the parent's)
   edit <id> [--title T] [--body B | --body-file PATH]
