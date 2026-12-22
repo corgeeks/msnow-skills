@@ -4,7 +4,7 @@ import type { ItemStatus, NodeStatus, RunStatus } from '@/lib/api';
 
 // HMI palette: grey is normal, blue-grey is in progress, amber needs a human, red is abnormal.
 export const TONE = {
-  normal: 'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-100',
+  normal: 'bg-slate-100 text-slate-800 dark:bg-slate-700 dark:text-slate-100',
   progress: 'bg-[oklch(0.9_0.04_250)] text-[oklch(0.3_0.06_250)] dark:bg-[oklch(0.35_0.05_250)] dark:text-[oklch(0.95_0.02_250)]',
   attention: 'bg-amber-200 text-amber-950 dark:bg-amber-800 dark:text-amber-50',
   abnormal: 'bg-red-700 text-white dark:bg-red-800',

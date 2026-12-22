@@ -1,9 +1,9 @@
-import { createFileRoute, Link } from '@tanstack/react-router';
+import { Stack } from '@/components/layout';
 import { GateCard } from '@/components/runs/gate-card';
-import { Stack, Surface } from '@/components/layout';
 import { Skeleton } from '@/components/ui/skeleton';
 import { api, type Gate } from '@/lib/api';
 import { useResource } from '@/lib/events';
+import { createFileRoute, Link } from '@tanstack/react-router';
 
 export const Route = createFileRoute('/gates')({ component: Page });
 
@@ -30,13 +30,11 @@ function Page() {
   return (
     <Stack space="300">
       <h1 className="text-2xl font-semibold">Gates</h1>
-      <Surface title="Open">
-        {open.length === 0 && <p className="text-muted-foreground text-sm">No open gates</p>}
-        {open.map((g) => <GateCard key={g.id} gate={g} context={context(g)} template={templateOf(g)} />)}
-      </Surface>
-      <Surface title="Recently closed">
-        {closed.map((g) => <GateCard key={g.id} gate={g} context={context(g)} template={templateOf(g)} />)}
-      </Surface>
+      <h2 className="text-2xl font-semibold">Open</h2>
+      {open.length === 0 && <p className="text-muted-foreground text-sm">No open gates</p>}
+      {open.map((g) => <GateCard key={g.id} gate={g} context={context(g)} template={templateOf(g)} />)}
+      <h2 className="text-2xl font-semibold">Recently Closed</h2>
+      {closed.map((g) => <GateCard key={g.id} gate={g} context={context(g)} template={templateOf(g)} />)}
     </Stack>
   );
 }

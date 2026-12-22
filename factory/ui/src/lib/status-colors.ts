@@ -12,7 +12,7 @@ const BAR: Record<Tone, string> = {
   abnormal: 'bg-red-700 dark:bg-red-500',
 };
 const CARD: Record<Tone, string> = {
-  normal: 'border-slate-300 bg-slate-100 dark:border-slate-600 dark:bg-slate-800',
+  normal: 'border-slate-300 bg-slate-100 dark:border-slate-500 dark:bg-slate-700',
   progress: 'border-[oklch(0.6_0.06_250)] bg-[oklch(0.9_0.04_250)] dark:border-[oklch(0.5_0.05_250)] dark:bg-[oklch(0.35_0.05_250)]',
   attention: 'border-amber-500 bg-amber-200 dark:border-amber-600 dark:bg-amber-800',
   abnormal: 'border-red-700 bg-red-200 dark:border-red-500 dark:bg-red-900',

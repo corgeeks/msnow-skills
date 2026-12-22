@@ -8,10 +8,12 @@ Four surface levels after [Atlassian elevation](https://atlassian.design/foundat
 
 | Level | Use | Light | Dark |
 |-------|-----|-------|------|
-| `surface-sunken` | App canvas behind everything | grey | darkest |
-| `surface` | Default container (`Surface`) | white | dark grey |
-| `surface-raised` | Cards on a surface or canvas (`--card`, the `Card` primitive) | white, subtle shadow (`shadow-raised`) | lighter, no shadow |
-| `surface-overlay` | Popovers, menus, dialogs (`--popover`) | white | lightest |
+| `surface-sunken` | App canvas behind everything | grey | slate-900, the darkest color in dark mode |
+| `surface` | Default container (`Surface`) | white | between slate-900 and slate-800 |
+| `surface-raised` | Cards on a surface or canvas (`--card`, the `Card` primitive) | white, subtle shadow (`shadow-raised`) | slate-800, no shadow |
+| `surface-overlay` | Popovers, menus, dialogs (`--popover`) | white | lighter than slate-800 |
+
+Dark mode uses Tailwind's slate ramp, never black: nothing is darker than slate-900.
 
 Rule: a container sits one level above what it is placed on.
 

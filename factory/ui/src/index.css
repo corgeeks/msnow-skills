@@ -94,43 +94,56 @@
     --sidebar-ring: oklch(0.708 0 0);
 }
 
+/* Dark mode is the slate ramp; nothing is darker than slate-900 (no black canvas). */
 .dark {
-    --background: oklch(0.145 0 0);
-    --foreground: oklch(0.985 0 0);
-    --surface-sunken: oklch(0.145 0 0);
-    --surface: oklch(0.205 0 0);
-    --surface-raised: oklch(0.245 0 0);
-    --surface-overlay: oklch(0.285 0 0);
+    color-scheme: dark; /* native controls (select, scrollbars) follow the theme */
+    --background: oklch(0.208 0.042 265.755); /* slate-900 */
+    --foreground: oklch(0.984 0.003 247.858); /* slate-50 */
+    --surface-sunken: oklch(0.208 0.042 265.755); /* slate-900 */
+    --surface: oklch(0.245 0.042 263); /* between slate-900 and slate-800 */
+    --surface-raised: oklch(0.279 0.041 260.031); /* slate-800 */
+    --surface-overlay: oklch(0.32 0.043 259);
     --elevation-raised: 0 0 #0000;
     --card: var(--surface-raised);
-    --card-foreground: oklch(0.985 0 0);
+    --card-foreground: oklch(0.984 0.003 247.858);
     --popover: var(--surface-overlay);
-    --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --secondary: oklch(0.269 0 0);
-    --secondary-foreground: oklch(0.985 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.708 0 0);
-    --accent: oklch(0.269 0 0);
-    --accent-foreground: oklch(0.985 0 0);
+    --popover-foreground: oklch(0.984 0.003 247.858);
+    --primary: oklch(0.929 0.013 255.508); /* slate-200 */
+    --primary-foreground: oklch(0.208 0.042 265.755);
+    --secondary: oklch(0.372 0.044 257.287); /* slate-700 */
+    --secondary-foreground: oklch(0.984 0.003 247.858);
+    --muted: oklch(0.372 0.044 257.287);
+    --muted-foreground: oklch(0.704 0.04 256.788); /* slate-400: AA on every surface */
+    --accent: oklch(0.372 0.044 257.287);
+    --accent-foreground: oklch(0.984 0.003 247.858);
     --destructive: oklch(0.704 0.191 22.216);
     --border: oklch(1 0 0 / 10%);
     --input: oklch(1 0 0 / 15%);
-    --ring: oklch(0.556 0 0);
+    --ring: oklch(0.554 0.046 257.417); /* slate-500 */
     --chart-1: oklch(0.87 0 0);
     --chart-2: oklch(0.556 0 0);
     --chart-3: oklch(0.439 0 0);
     --chart-4: oklch(0.371 0 0);
     --chart-5: oklch(0.269 0 0);
-    --sidebar: oklch(0.205 0 0);
-    --sidebar-foreground: oklch(0.985 0 0);
+    --sidebar: var(--surface);
+    --sidebar-foreground: oklch(0.984 0.003 247.858);
     --sidebar-primary: oklch(0.488 0.243 264.376);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.269 0 0);
-    --sidebar-accent-foreground: oklch(0.985 0 0);
+    --sidebar-primary-foreground: oklch(0.984 0.003 247.858);
+    --sidebar-accent: var(--accent);
+    --sidebar-accent-foreground: oklch(0.984 0.003 247.858);
     --sidebar-border: oklch(1 0 0 / 10%);
-    --sidebar-ring: oklch(0.556 0 0);
+    --sidebar-ring: var(--ring);
+}
+
+/* prose-invert puts code blocks on 50% black; keep them on the slate canvas. */
+.dark .prose {
+    --tw-prose-invert-pre-bg: var(--surface-sunken);
+}
+
+/* xyflow's dark defaults (via light-dark()) are #141414; the graph sits on its surface instead. */
+.dark .react-flow {
+    --xy-background-color: transparent;
+    --xy-edge-label-background-color: var(--surface);
 }
 
 @layer base {
