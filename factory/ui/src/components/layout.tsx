@@ -1,5 +1,5 @@
-import type { ComponentProps, ReactNode } from 'react';
 import { cn } from '@/lib/utils';
+import type { ComponentProps, ReactNode } from 'react';
 
 // Spacing scale after Atlassian space tokens (1 unit = 8px); values are full class names so Tailwind sees them.
 const GAP = {
@@ -26,7 +26,7 @@ export function Inline({ space = '100', align = 'center', wrap = true, className
 
 export function Surface({ title, space = '150', children, className, ...props }: Omit<BoxProps, 'title'> & { title?: ReactNode }) {
   return (
-    <div className={cn('rounded-xl bg-surface p-4 ring-1 ring-foreground/10', className)} {...props}>
+    <div className={cn('rounded-lg bg-surface p-4 ring-1 ring-foreground/10', className)} {...props}>
       <Stack space={space}>
         {title && <h2 className="text-lg font-semibold">{title}</h2>}
         {children}

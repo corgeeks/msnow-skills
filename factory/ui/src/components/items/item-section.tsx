@@ -1,12 +1,12 @@
-import { Link } from '@tanstack/react-router';
+import { StatusBadge } from '@/components/status-badge';
+import type { ItemSummary } from '@/lib/api';
+import type { Progress, Section, SectionRow } from '@/lib/item-sections';
+import { itemLabel } from '@/lib/item-tree';
+import { cn } from '@/lib/utils';
 import { Collapsible } from '@base-ui/react/collapsible';
+import { Link } from '@tanstack/react-router';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { useId, type CSSProperties } from 'react';
-import type { ItemSummary } from '@/lib/api';
-import { StatusBadge } from '@/components/status-badge';
-import { cn } from '@/lib/utils';
-import { itemLabel } from '@/lib/item-tree';
-import type { Progress, Section, SectionRow } from '@/lib/item-sections';
 
 const ring = 'focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none';
 const track = 'h-2 w-[90px] shrink-0 overflow-hidden rounded-full border border-muted-foreground bg-surface sm:w-[140px]';
@@ -88,7 +88,7 @@ export function ItemSection({ section: { head, progress, hidden }, expanded, onT
     <p className="border-t px-3 py-1.5 pl-11 text-xs text-muted-foreground">{hidden} done {hidden === 1 ? 'item' : 'items'} hidden</p>
   );
   return (
-    <section aria-labelledby={`${id}-title`} className="overflow-hidden rounded-xl bg-surface ring-1 ring-foreground/10">
+    <section aria-labelledby={`${id}-title`} className="overflow-hidden rounded-lg bg-surface ring-1 ring-foreground/10 shadow">
       <Collapsible.Root open={collapsible && expanded} onOpenChange={onToggle}>
         <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2', !head.matched && 'text-muted-foreground')}>
           {collapsible ? (
