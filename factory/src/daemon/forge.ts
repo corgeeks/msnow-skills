@@ -4,7 +4,7 @@ import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { DAEMON_COMMIT_FLAGS, git, gitAsync, GitError, NON_FAST_FORWARD, REMOTE_TIMEOUT_MS, type Queue } from './git.ts';
+import { DAEMON_COMMIT_FLAGS, git, gitAsync, createQueue, GitError, NON_FAST_FORWARD, REMOTE_TIMEOUT_MS, type Queue } from './git.ts';
 
 export interface PrState { number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; mergeable: string; mergeStateStatus: string; headRefOid: string; checks: number }
 
@@ -34,7 +34,9 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
   };
 
   const base = o.baseBranch ?? 'main'; // config.git.baseBranch: what `.factory/main` tracks and PRs target
-  const fetchNow = async () => { await gitAsync(o.root, ['fetch', 'origin', '--prune']); };
+  // Fetches have a queue of their own, so one can run while a main check, which may take minutes, holds the forge queue (D-46a).
+  const fetches = createQueue();
+  const fetchNow = async () => { await fetches.run(() => gitAsync(o.root, ['fetch', 'origin', '--prune'])); };
   const resetNow = async () => {
     await gitAsync(o.mainWorktree, ['reset', '--hard', `origin/${base}`], 0);
     await gitAsync(o.mainWorktree, ['clean', '-fd'], 0);
@@ -99,11 +101,12 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
       const once = async () => {
         await fetchNow();
         // Someone else changed the folder on the base since the run forked: replacing it would drop their change.
+        const tip = git(o.root, ['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`]); // pinned: a fetch outside this queue may move the ref
         const tree = (rev: string) => { try { return git(o.root, ['rev-parse', '--verify', '-q', `${rev}:${dir}`]); } catch { return ''; } };
-        const fork = git(o.root, ['merge-base', sha, `origin/${branch}`]);
-        const now = tree(`origin/${branch}`);
+        const fork = git(o.root, ['merge-base', sha, tip]);
+        const now = tree(tip);
         if (now !== tree(fork) && now !== tree(sha)) throw new Error(`${dir}/ changed on ${branch} since the run forked; not replacing it`);
-        m(['reset', '--hard', `origin/${branch}`]);
+        m(['reset', '--hard', tip]);
         m(['clean', '-fd']);
         m(['rm', '-r', '-q', '--ignore-unmatch', '--', `:(literal)${dir}`]);
         m(['checkout', sha, '--', `:(literal)${dir}`]);
@@ -118,8 +121,8 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
         }
       } finally { await resetNow(); }
     }),
-    /** Fetches origin and returns the tip of `origin/<branch>`, in the queue. Throws when origin has no such branch. */
-    remoteSha: (branch: string) => run(async () => { await fetchNow(); return git(o.root, ['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`]); }),
+    /** Fetches origin and returns the tip of `origin/<branch>`, outside the queue: it touches no worktree, so it need not wait for a main check. Throws when origin has no such branch. */
+    remoteSha: async (branch: string) => { await fetchNow(); return git(o.root, ['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`]); },
     /** `base`: the branch the PR merges into; the forge's own base branch when absent. */
     openPr: async (p: { branch: string; title: string; body: string; base?: string }) => {
       const out = await withBody(p.body, (f) => gh(['pr', 'create', '--base', p.base ?? base, '--head', p.branch, '--title', p.title, '--body-file', f]));

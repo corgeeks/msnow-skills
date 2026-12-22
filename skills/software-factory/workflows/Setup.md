@@ -59,7 +59,7 @@ factory repo add <path>... --dry-run --json
 
 It writes nothing and prints one report per path: `checks[]` as above, `config` (the `defaultTestCmd`, `architectureDoc` and `baseBranch` it would use), `facts`, and `changes[]`, the files it would write with their contents.
 
-**Settle the test command yourself.** It is the check each item, and the base branch itself, runs in a **fresh worktree** (nothing installed yet), so it must install what it needs. `config.defaultTestCmd` is a guess from files such as `package.json` and lockfiles. The repository's own rules win: read its `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `README.md` and CI workflows for how its tests run, and use that when it differs. Do not run it to find out. For many repositories, do this for all of them before you say anything.
+**Settle the test command yourself.** It is the check each code change, and the base branch before one starts, runs in a **fresh worktree** (nothing installed yet), so it must install what it needs. It must finish **within 10 minutes**, or it is killed and counts as failed: when a repository's own rules or CI show that the full suite is long (hours, sharded jobs, an integration or end-to-end stage), choose its quick checks (build, lint, unit tests) and say so in the table; the full suite stays with CI. Planning, research, decisions and designs never run it. `config.defaultTestCmd` is a guess from files such as `package.json` and lockfiles. The repository's own rules win: read its `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `README.md` and CI workflows for how its tests run, and use that when it differs. Do not run it to find out. For many repositories, do this for all of them before you say anything.
 
 Then sort them:
 
@@ -127,7 +127,7 @@ Each prints `added <name> <path> (test command: …)` once the daemon has fetche
 
 Protection, only if agreed in step 4: run exactly the calls shown there.
 
-Then `factory status` must exit 0 and show a `<name> main:` line for each repository. `main: unchecked` is normal at first: the daemon runs each repository's test command once, a few at a time, so many repositories take a while; do not wait for all of them. `(down: …)` after the line means the daemon cannot serve that one: report the reason. `main: red` means the test command failed on the base branch, and no item starts there until it passes: report it, with the command, as something to correct (`factory repo add <path> --test-cmd '…'`, then a daemon restart).
+Then `factory status` must exit 0 and show a `<name> main:` line for each repository. `main: unchecked` is normal: adding a repository runs no tests, and the daemon tests the base branch only when a code change is queued there. `(down: …)` after the line means the daemon cannot serve that one: report the reason. `main: red`, seen later, means the test command failed or ran over 10 minutes on the base branch, and no code change starts there until it passes (other work does): report it, with the command, as something to correct (`factory repo add <path> --test-cmd '…'`, then a daemon restart).
 
 ## 7. Stop
 

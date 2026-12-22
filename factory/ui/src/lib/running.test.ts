@@ -28,13 +28,17 @@ test('queueReasons: each item is judged by its own repository; a held leaf takes
     [2, []], [3, []], [4, ['2 items ahead of it for 2 free slots']],
   ]);
   assert.deepEqual(why([item(1, 'c'), item(2, 'd'), item(3, null), item(4, 'gone')]), [
-    [1, ['waiting for the first main check']], [2, ['repository down: config broken']], [3, ['no repository']], [4, ['repository not registered']],
+    [1, ['waiting for the main check']], [2, ['repository down: config broken']], [3, ['no repository']], [4, ['repository not registered']],
   ]);
+});
+
+test('queueReasons: only a change on the repository\'s base branch waits for main', () => {
+  assert.deepEqual(why([item(1, 'b', { template: 'plan' }), item(2, 'b', { base_branch: 'feat/x' }), item(3, 'c', { template: 'research' })]), [[1, []], [2, []], [3, []]]);
 });
 
 test('queueReasons: another repository\'s queued items are never ahead, whatever their priority', () => {
   const items = [item(1, 'c', { priority: 5 }), item(2, 'a'), item(3, 'a')];
-  assert.deepEqual(why(items, repos, running(1), 2), [[1, ['waiting for the first main check']], [2, []], [3, ['1 item ahead of it for 1 free slot']]]);
+  assert.deepEqual(why(items, repos, running(1), 2), [[1, ['waiting for the main check']], [2, []], [3, ['1 item ahead of it for 1 free slot']]]);
 });
 
 test('queueReasons: slots are shared by every repository; health not loaded yet is unknown capacity', () => {
