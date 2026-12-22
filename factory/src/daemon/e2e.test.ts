@@ -268,11 +268,10 @@ test('e2e', { concurrency: 1 }, async (t) => {
     const { item, gate, run } = await toMergeGate(f);
     const wt = f.store.getRun(run.id).worktree!;
     await f.decide(gate.id, 'reject', 'wrong approach');
-    await waitFor(() => f.store.getRetro(run.id));
+    await waitFor(() => f.store.getRetro(run.id) && !existsSync(wt)); // cleanup runs after the retro commits; the worktree goes last
     assert.equal(f.gh().prs['1'].state, 'CLOSED');
     assert.equal(f.store.getRun(run.id).status, 'cancelled');
     assert.equal(f.store.getItem(item.id).status, 'cancelled');
-    assert.equal(existsSync(wt), false);
     assert.equal(f.git(['branch', '--list', `factory/${item.id}-1`]), '');
     assert.equal(f.git(['ls-remote', 'origin', `factory/${item.id}-1`]), '');
     f.git(['fetch', '-q', 'origin']);
