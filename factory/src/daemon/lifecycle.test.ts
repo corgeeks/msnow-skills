@@ -144,10 +144,10 @@ test('a daemon outside any repository serves the registered repositories, refuse
     writeFileSync(join(bin, 'gh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     writeFileSync(join(bin, 'omp'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     const port = new URL(base).port;
-    const out = execFileSync(process.execPath, [CLI, 'repo', 'add', c.root, '--name', 'c', '--port', port], {
+    const out = execFileSync(process.execPath, [CLI, 'repo', 'add', c.root, '--name', 'c', '--test-cmd', 'true', '--port', port], {
       cwd: tmpdir(), encoding: 'utf8', env: { ...process.env, ...env, PATH: `${bin}${delimiter}${process.env.PATH}` },
     });
-    assert.equal(out.trim(), `added c ${c.root}`);
+    assert.equal(out.trim(), `added c ${c.root} (test command: true)`);
     await waitFor(async () => (await health()).repositories.find((r) => r.name === 'c')?.main);
     assert.equal((await health()).repositories.find((r) => r.name === 'c')!.main!.sha, shaOf(c));
   } finally {

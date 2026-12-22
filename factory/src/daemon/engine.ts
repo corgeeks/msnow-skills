@@ -108,6 +108,31 @@ export function createEngine(deps: EngineDeps) {
     return c.opening;
   }
 
+  // Item id → when it may be dispatched again after a dispatch that failed (its worktree could not be created, say). Requeuing it emits an event that
+  // starts another pass at once, so without this the failure repeats in a loop of synchronous git calls and the daemon answers nothing (D-185a).
+  const retryAt = new Map<number, number>();
+
+  // A main check runs a repository's whole test command, and registering repositories (or a restart, which forgets the results) makes one due for
+  // each at once: only this many run together (D-185a). At least two, so one slow suite does not hold every other repository's dispatch.
+  const checkSlots = Math.max(2, config.loop.maxParallel);
+  let checking = 0;
+  const waiting: { id: number; go: () => void }[] = [];
+  /** Runs `fn` in a check slot. A freed slot goes to the first waiting repository with work (an item to dispatch, or a run its git queue may be holding up), else to the first waiting. */
+  async function inCheckSlot(id: number, fn: () => Promise<void>): Promise<void> {
+    if (checking < checkSlots) checking++;
+    else {
+      const { promise, resolve: go } = Promise.withResolvers<void>();
+      waiting.push({ id, go }); // the finishing check hands its slot over
+      await promise;
+    }
+    try { await fn(); } finally {
+      const busy = waiting.length > 1 && !stopped
+        ? new Set([...store.dispatchableItems(), ...store.listRuns({}).filter((r) => r.status === 'running')].map((w) => w.repository_id)) : undefined;
+      const next = waiting.splice(Math.max(0, waiting.findIndex((w) => busy?.has(w.id))), 1)[0];
+      if (next) next.go(); else checking--;
+    }
+  }
+
   /**
    * Syncs the repository's main worktree (in its forge queue) and tests it unless its SHA was already tested.
    * Fetches at most once per `mainPollMs`; a green main is not re-fetched while nothing of the repository is dispatchable.
@@ -126,13 +151,14 @@ export function createEngine(deps: EngineDeps) {
       return true;
     };
     await forge.withMain(async ({ sha, path }) => {
-      let r = c.mainResults.get(sha);
-      if (!r) {
+      if (!c.mainResults.has(sha)) await inCheckSlot(c.repository.id, async () => {
+        if (!live(c)) return; // stopped, or removed while it waited for the slot
         const t = await runTest(rc.defaultTestCmd, path, abort.signal);
         if (stopped) return; // killed by stop(): the result is meaningless
-        r = { status: t.code === 0 ? 'green' : 'red', checked_at: now(), exit_code: t.code, output: t.tail.split('\n').slice(-50).join('\n') };
-        c.mainResults.set(sha, r);
-      }
+        c.mainResults.set(sha, { status: t.code === 0 ? 'green' : 'red', checked_at: now(), exit_code: t.code, output: t.tail.split('\n').slice(-50).join('\n') });
+      });
+      const r = c.mainResults.get(sha);
+      if (!r) return;
       // Events fire on status transitions only; a cached result counts (main went back to a red SHA).
       // The first check counts as a transition from unknown, so clients waiting on 'unchecked' learn the result.
       const was = c.main?.status;
@@ -213,7 +239,8 @@ export function createEngine(deps: EngineDeps) {
     // This repository's leaves, by priority, up to the free slots. On a red main its items on its base branch are left out, and after a check
     // that threw all of them are, so they hold no slot.
     const eligible = () => (c.checkFailed ? [] : store.dispatchableItems().filter((i) =>
-      i.repository_id === c.repository.id && store.getChildren(i.id).length === 0 && (c.main?.status !== 'red' || ownBranch(i) !== undefined),
+      i.repository_id === c.repository.id && store.getChildren(i.id).length === 0 && (c.main?.status !== 'red' || ownBranch(i) !== undefined)
+      && clock() >= (retryAt.get(i.id) ?? -Infinity),
     ).slice(0, Math.max(0, free())));
     // Health first, every pass; eligibility and capacity are re-read after the (slow) check.
     const first = eligible();
@@ -254,9 +281,11 @@ export function createEngine(deps: EngineDeps) {
         const run = store.createRun({ item_id: item.id, template: item.template, attempt, base_branch: branch ?? null });
         store.updateRun(run.id, { branch: w.branch, worktree: w.path, started_at: now() });
         store.transitionRun(run.id, 'pending', 'running');
+        retryAt.delete(item.id);
         launch(run.id);
       } catch (e) {
-        log(`dispatch of item ${item.id} failed`, e);
+        log(`dispatch of item ${item.id} failed; trying again in ${mainPollMs / 1000} s`, e);
+        retryAt.set(item.id, clock() + mainPollMs); // before the requeue, whose event re-enters tick()
         try { store.transitionItem(item.id, 'active', 'queued'); } catch (e2) { log(`requeue of item ${item.id} failed`, e2); }
       }
     }

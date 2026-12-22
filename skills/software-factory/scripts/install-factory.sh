@@ -7,6 +7,8 @@
 # factory-vX.Y.Z release, or the one --version names, downloads that release's own
 # install-factory.sh and SHA256SUMS, checks the hash and runs it with --from. So the installer
 # that unpacks a release always comes from that release.
+# Listing releases uses your GitHub login when there is one (GH_TOKEN, GITHUB_TOKEN or `gh auth login`), because GitHub
+# allows few API requests an hour without one. No login is needed: the repository is public.
 # With --from URL (that release's installer): downloads the payload from URL, checks it, extracts it to
 # <data>/<version> (<data> is ${XDG_DATA_HOME:-$HOME/.local/share}/msnow-factory), points `current` at it
 # and writes the shim <bin>/factory (<bin> is ${XDG_BIN_HOME:-$HOME/.local/bin}). Keeps the previous
@@ -28,6 +30,18 @@ check() {
     || die "$1 does not match SHA256SUMS"
 }
 
+# The release list, into file $1. The token goes only to api.github.com, and on stdin, so it is never in a process list;
+# one GitHub refuses (expired, or not authorized for the organization) falls back to the public request.
+list_releases() {
+  local token=''
+  if [[ $API == https://api.github.com/* ]]; then
+    token=${GH_TOKEN:-${GITHUB_TOKEN:-}}
+    [[ -n $token ]] || token=$(gh auth token --hostname github.com 2>/dev/null) || token=''
+  fi
+  if [[ -n $token ]] && curl -fsSL -H @- "$API?per_page=100" -o "$1" 2>/dev/null <<<"Authorization: Bearer $token"; then return; fi
+  curl -fsSL "$API?per_page=100" -o "$1"
+}
+
 version='' from=''
 while (($#)); do
   case $1 in
@@ -43,7 +57,7 @@ need node
 
 if [[ -z $from ]]; then
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-  curl -fsSL "$API?per_page=100" -o "$tmp/releases.json" || die "cannot list releases at $API"
+  list_releases "$tmp/releases.json" || die "cannot list releases at $API (a 403 is GitHub's limit for requests without a login: run gh auth login, or set GH_TOKEN, and try again)"
   # Published (not draft, not prerelease) factory-vX.Y.Z releases, newest by semver; prints "<version> <asset dir URL>".
   pick=$(node -e '
     const fs = require("node:fs");

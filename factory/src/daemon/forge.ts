@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -34,11 +35,11 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
 
   const base = o.baseBranch ?? 'main'; // config.git.baseBranch: what `.factory/main` tracks and PRs target
   const fetchNow = async () => { await gitAsync(o.root, ['fetch', 'origin', '--prune']); };
-  const resetNow = () => {
-    git(o.mainWorktree, ['reset', '--hard', `origin/${base}`]);
-    git(o.mainWorktree, ['clean', '-fd']);
+  const resetNow = async () => {
+    await gitAsync(o.mainWorktree, ['reset', '--hard', `origin/${base}`], 0);
+    await gitAsync(o.mainWorktree, ['clean', '-fd'], 0);
   };
-  const syncNow = async () => { await fetchNow(); resetNow(); };
+  const syncNow = async () => { await fetchNow(); await resetNow(); };
 
   const viewOnce = async (n: number): Promise<PrState> => {
     const v = JSON.parse(await gh(['pr', 'view', String(n), '--json', 'number,state,mergeable,mergeStateStatus,headRefOid,statusCheckRollup']));
@@ -64,17 +65,17 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
           const [top, common] = at(o.mainWorktree);
           mine = top === realpathSync(o.mainWorktree) && common === at(o.root)[1];
         } catch { /* not a git worktree */ }
-        if (!mine) rmSync(o.mainWorktree, { recursive: true, force: true });
+        if (!mine) await rm(o.mainWorktree, { recursive: true, force: true });
       }
       // Missing dir = not registered; `worktree prune` clears stale admin entries first.
       if (!existsSync(o.mainWorktree)) {
         git(o.root, ['worktree', 'prune']);
-        git(o.root, ['worktree', 'add', '--detach', o.mainWorktree, `origin/${base}`]);
-      } else resetNow();
+        await gitAsync(o.root, ['worktree', 'add', '--detach', o.mainWorktree, `origin/${base}`], 0);
+      } else await resetNow();
     }),
     /** Unregisters and deletes the main worktree (the repository leaves the registry); a repository already gone from disk leaves only the directory to delete. */
-    removeMainWorktree: () => run(() => {
-      try { git(o.root, ['worktree', 'remove', '--force', o.mainWorktree]); } catch { rmSync(o.mainWorktree, { recursive: true, force: true }); }
+    removeMainWorktree: () => run(async () => {
+      try { await gitAsync(o.root, ['worktree', 'remove', '--force', o.mainWorktree], 0); } catch { await rm(o.mainWorktree, { recursive: true, force: true }); }
     }),
     fetch: () => run(fetchNow),
     syncMain: () => run(syncNow),
@@ -115,7 +116,7 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
           if (!(e instanceof GitError && NON_FAST_FORWARD.test(e.stderr))) throw e;
           await once();
         }
-      } finally { resetNow(); }
+      } finally { await resetNow(); }
     }),
     /** Fetches origin and returns the tip of `origin/<branch>`, in the queue. Throws when origin has no such branch. */
     remoteSha: (branch: string) => run(async () => { await fetchNow(); return git(o.root, ['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`]); }),

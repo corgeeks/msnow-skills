@@ -60,12 +60,15 @@ export function git(cwd: string, args: string[], o?: { env?: NodeJS.ProcessEnv; 
 /** Bound on one remote call (fetch, push, gh). ponytail: fixed; a config key if a slow origin ever needs more. */
 export const REMOTE_TIMEOUT_MS = 120_000;
 
-/** `git` for remote traffic (fetch, push): off the event loop and killed after `REMOTE_TIMEOUT_MS`, so a slow or hung origin stalls only its own repository's queue (D-185). */
-export function gitAsync(cwd: string, args: string[]): Promise<string> {
+/**
+ * `git` off the event loop, killed after `timeout` ms (0: never), so a slow or hung origin stalls only its own repository's queue (D-185).
+ * For remote traffic, and with no bound for a checkout: a large one takes many seconds, during which the daemon must still answer (D-185a).
+ */
+export function gitAsync(cwd: string, args: string[], timeout = REMOTE_TIMEOUT_MS): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = execFile('git', args, { cwd, env: { ...process.env, ...gitRemoteEnv() }, encoding: 'utf8', timeout: REMOTE_TIMEOUT_MS }, (e, stdout, stderr) => {
+    const child = execFile('git', args, { cwd, env: { ...process.env, ...gitRemoteEnv() }, encoding: 'utf8', timeout }, (e, stdout, stderr) => {
       if (!e) return resolve(stdout.trim());
-      reject(new GitError(args, e.killed ? `timed out after ${REMOTE_TIMEOUT_MS / 1000} s` : String(stderr).trim(), typeof e.code === 'number' ? e.code : null));
+      reject(new GitError(args, e.killed && timeout ? `timed out after ${timeout / 1000} s` : String(stderr).trim(), typeof e.code === 'number' ? e.code : null));
     });
     child.stdin?.end();
   });

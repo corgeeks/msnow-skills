@@ -48,6 +48,22 @@ test('ensureMainWorktree creates, re-syncs, and follows origin without touching 
   assert.deepEqual(rootSnap(), before);
 });
 
+test('a slow checkout of the main worktree does not block the event loop (D-185a)', async () => {
+  using s = setup();
+  const hooks = join(s.dir, 'hooks');
+  mkdirSync(hooks);
+  writeFileSync(join(hooks, 'post-checkout'), '#!/bin/sh\nsleep 1\n', { mode: 0o755 }); // stands in for a large checkout
+  git(s.root, ['config', 'core.hooksPath', hooks]);
+  let last = performance.now(), gap = 0;
+  const timer = setInterval(() => { const t = performance.now(); gap = Math.max(gap, t - last); last = t; }, 10);
+  const from = performance.now();
+  await s.forge.ensureMainWorktree();
+  gap = Math.max(gap, performance.now() - last);
+  clearInterval(timer);
+  assert.ok(performance.now() - from > 1000, 'the hook did not run');
+  assert.ok(gap < 700, `blocked for ${Math.round(gap)} ms`);
+});
+
 test('ensureMainWorktree replaces a directory there that is not a worktree of this checkout, without touching its owner', async () => {
   using s = setup();
   const other = join(s.dir, 'other');
