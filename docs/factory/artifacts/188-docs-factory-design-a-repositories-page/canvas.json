@@ -1,0 +1,172 @@
+{
+  "v": 3,
+  "attachments": {},
+  "boards": {
+    "A-Dark.dc.html": {
+      "expand": "fill",
+      "h": 1340,
+      "is_interactive": true,
+      "title": "A · 15 repositories, dark",
+      "w": 1280,
+      "x": 1360,
+      "y": 820
+    },
+    "A-Empty.dc.html": {
+      "expand": "fill",
+      "h": 480,
+      "title": "A · No repositories yet",
+      "w": 1280,
+      "x": 5440,
+      "y": 820
+    },
+    "A-Phone.dc.html": {
+      "expand": "fill",
+      "h": 2260,
+      "title": "A · Phone, 320px",
+      "w": 320,
+      "x": 6800,
+      "y": 820
+    },
+    "A-Repository.dc.html": {
+      "expand": "fill",
+      "h": 660,
+      "is_interactive": true,
+      "title": "A · One repository, its own page",
+      "w": 1280,
+      "x": 2720,
+      "y": 820
+    },
+    "A-Two.dc.html": {
+      "expand": "fill",
+      "h": 480,
+      "title": "A · 2 repositories",
+      "w": 1280,
+      "x": 4080,
+      "y": 820
+    },
+    "B-Dark.dc.html": {
+      "expand": "fill",
+      "h": 2040,
+      "is_interactive": true,
+      "title": "B · 15 repositories, dark",
+      "w": 1280,
+      "x": 1360,
+      "y": 3500
+    },
+    "B-Empty.dc.html": {
+      "expand": "fill",
+      "h": 480,
+      "title": "B · No repositories yet",
+      "w": 1280,
+      "x": 4080,
+      "y": 3500
+    },
+    "B-Fifteen.dc.html": {
+      "expand": "fill",
+      "h": 2040,
+      "is_interactive": true,
+      "title": "B · 15 repositories",
+      "w": 1280,
+      "x": 0,
+      "y": 3500
+    },
+    "B-Phone.dc.html": {
+      "expand": "fill",
+      "h": 3340,
+      "is_interactive": true,
+      "title": "B · Phone, 320px",
+      "w": 320,
+      "x": 5440,
+      "y": 3500
+    },
+    "B-Two.dc.html": {
+      "expand": "fill",
+      "h": 480,
+      "is_interactive": true,
+      "title": "B · 2 repositories",
+      "w": 1280,
+      "x": 2720,
+      "y": 3500
+    },
+    "Header-Attention.dc.html": {
+      "h": 240,
+      "is_interactive": true,
+      "title": "Header · 2 of 15 need attention",
+      "w": 1280,
+      "x": 1360,
+      "y": 0
+    },
+    "Header-Clear.dc.html": {
+      "h": 240,
+      "title": "Header · all is well",
+      "w": 1280,
+      "x": 0,
+      "y": 0
+    },
+    "Main.dc.html": {
+      "expand": "fill",
+      "h": 1340,
+      "is_interactive": true,
+      "title": "A · 15 repositories",
+      "w": 1280,
+      "x": 0,
+      "y": 820
+    }
+  },
+  "createdOnFiles": {
+    "at": "2026-12-22T12:00:00Z",
+    "v": 1
+  },
+  "designSystems": [],
+  "launch": {
+    "view": "canvas"
+  },
+  "noteOrder": [
+    "head",
+    "dirA",
+    "dirB"
+  ],
+  "notes": {
+    "dirA": {
+      "kind": "title1",
+      "maxW": 4000,
+      "text": "A · One table, a page per repository",
+      "w": 240,
+      "x": 0,
+      "y": 520
+    },
+    "dirB": {
+      "kind": "title1",
+      "maxW": 4000,
+      "text": "B · Attention first, rows that expand",
+      "w": 240,
+      "x": 0,
+      "y": 3200
+    },
+    "head": {
+      "kind": "title1",
+      "maxW": 2640,
+      "text": "Header",
+      "w": 240,
+      "x": 0,
+      "y": -300
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "A-Dark.dc.html",
+    "A-Repository.dc.html",
+    "A-Two.dc.html",
+    "A-Empty.dc.html",
+    "A-Phone.dc.html",
+    "B-Fifteen.dc.html",
+    "B-Dark.dc.html",
+    "B-Two.dc.html",
+    "B-Empty.dc.html",
+    "B-Phone.dc.html",
+    "Header-Clear.dc.html",
+    "Header-Attention.dc.html"
+  ],
+  "pages": [],
+  "title": "Repositories page for Software Factory"
+}
