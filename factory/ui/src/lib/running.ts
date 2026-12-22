@@ -40,7 +40,7 @@ export function groupByRepository<T>(entries: T[], repositoryOf: (e: T) => strin
 
 /**
  * Queued items in dispatch order, each with why it is not dispatching (empty: eligible for the next tick), following the engine for what the page
- * can see: open deps, container (has children), then its repository (none, down, main red, no green SHA yet), then priority order into the free
+ * can see: open deps, container (has children), then its repository (none, down, and for a change item main red or not tested yet), then priority order into the free
  * slots. Occupancy is global, but each repository fills its own queue in priority order (D-185), so only leaves of the same repository count as
  * ahead, and a leaf held by its repository counts for no one.
  * `repositories` undefined: health not loaded yet. One pass per snapshot.
@@ -57,17 +57,20 @@ export function queueReasons(items: ItemSummary[], runs: ActiveRun[], repositori
     const repo = repositories?.find((r) => r.name === item.repository);
     if (item.open_deps > 0) why.push(`${item.open_deps} open dep${item.open_deps > 1 ? 's' : ''}`);
     if (container) why.push('container: never dispatched, rolls up from its children');
-    if (repo?.main?.status === 'red') why.push('main red');
+    // Only a change on the repository's own base branch waits for main (engine.ts, D-46a); an ancestor's base branch is not visible here.
+    const needsMain = item.template === 'change' && item.base_branch === null;
+    const red = needsMain && repo?.main?.status === 'red';
+    if (red) why.push('main red');
     if (item.open_deps > 0 || container) return { item, why };
     if (item.repository === null) { why.push('no repository'); return { item, why }; }
     if (repositories === undefined || free === undefined) { why.push('capacity unknown'); return { item, why }; } // health not loaded yet
     if (!repo) { why.push('repository not registered'); return { item, why }; }
     if (repo.error !== undefined) { why.push(`repository down: ${repo.error}`); return { item, why }; }
-    if (repo.main?.status === 'red') return { item, why }; // held: takes no slot
+    if (red) return { item, why }; // held: takes no slot
+    if (needsMain && repo.main === null) { why.push('waiting for the main check'); return { item, why }; } // no green SHA to branch from yet: takes no slot either
     const before = ahead.get(item.repository) ?? 0;
     ahead.set(item.repository, before + 1);
-    if (repo.main === null) why.push('waiting for the first main check'); // no green SHA to branch from (engine.ts checkMain)
-    else if (free === 0) why.push(`all ${Math.floor(maxParallel!)} slot${Math.floor(maxParallel!) === 1 ? "" : "s"} in use`);
+    if (free === 0) why.push(`all ${Math.floor(maxParallel!)} slot${Math.floor(maxParallel!) === 1 ? "" : "s"} in use`);
     else if (before >= free) why.push(`${before} item${before > 1 ? 's' : ''} ahead of it for ${free} free slot${free > 1 ? 's' : ''}`);
     return { item, why };
   });

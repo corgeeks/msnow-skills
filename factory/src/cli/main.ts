@@ -13,7 +13,7 @@ import { takenAction } from '../shared/gate-actions.ts';
 import { nodeLabel } from '../shared/node-labels.ts';
 import { ApiError, createClient, DaemonUnreachableError, eventPages, latestSeq, retryTransient, type Client, type Frame } from './client.ts';
 import { buildImportBatch } from './import.ts';
-import { applyInit, checkInit, failed, formatReport, InitRefused, planInit, shellWord, type FileChange } from './init.ts';
+import { applyChanges, checkMachine, failed, formatChecks, formatRepo, inspectRepo, type Check, type RepoOptions } from './init.ts';
 import { deriveStatus, statusSequence, type ReportedState, type StatusSnapshot } from './herdr-status.ts';
 
 const USAGE = `usage: factory <command> [--port n]
@@ -24,13 +24,8 @@ commands:
   upgrade [--version X.Y.Z]               install the newest published release (or that one); then restart the daemon
   link [checkout]                         run the factory on PATH from a msnow-skills checkout (default: the one this command runs from): no release, no upgrade
   unlink                                  go back to the newest installed release
-  init --check [--json] [--base-branch B]
-                                          check this repository's prerequisites (writes nothing; exit 1 if any is missing)
-  init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) [--base-branch B] [--dry-run] [--force]
-                                          write .factory/config.json and .factory/.gitignore, then register the repository
-                                          (factory repo add, through the daemon; with none answering it prints the commands to run);
-                                          git ignores all of .factory/ (or the lines an existing .factory/.gitignore lacks); nothing is committed
-                                          --base-branch: the branch of origin that items are built from and merged into (default main)
+  init [--json]                           set this machine up: check node, git, omp, gh, the user config and whether the daemon answers, from any directory
+                                          (writes nothing; exit 1 if anything is missing). Then register repositories with repo add
   status [--repo NAME] [--json]           main health per repository, counts, active items, open gates, waiting items (--repo: that repository's only)
   show <id> [--json]                      item detail with runs and gates
   brief <id>                              markdown brief: item, children, runs, gates, latest plan proposal, last retro
@@ -44,7 +39,11 @@ commands:
   project add KEY --name N [--description D]
                                           create a project (KEY: A-Z then 1-9 of A-Z0-9)
   projects                                projects with item counts by status
-  repo add [path] [--name N]              register a repository (default: this one; its main worktree, with the factory init --check prerequisites met; name: its directory name)
+  repo add [path...] [--name N] [--test-cmd C] [--architecture-doc PATH | --no-architecture-doc] [--base-branch B] [--dry-run [--json]]
+                                          register repositories (default: this one). One without .factory/config.json gets one, git-ignored, from what is found in it:
+                                          its test command, design doc and base branch main. A flag replaces what was found, or changes that key of an existing config;
+                                          --name, --test-cmd and --architecture-doc take one repository. --dry-run prints checks and files, writes nothing.
+                                          One that fails its checks is reported and skipped (exit 1); one already registered is fine
   repo list [--json]                      registered repositories: name, path
   repo remove <name>                      unregister a repository; refused while it has an item that is not done or cancelled
   repo <id> --name N | --none             set or clear an item's repository (only while it is draft or ready; a leaf needs one to start)
@@ -81,10 +80,7 @@ const err = (s: string) => void process.stderr.write(s + '\n');
 type Opts = NonNullable<ParseArgsConfig['options']>;
 const COMMANDS: Record<string, Opts> = {
   daemon: {},
-  init: {
-    check: { type: 'boolean' }, json: { type: 'boolean' }, 'test-cmd': { type: 'string' }, 'architecture-doc': { type: 'string' },
-    'no-architecture-doc': { type: 'boolean' }, 'base-branch': { type: 'string' }, 'dry-run': { type: 'boolean' }, force: { type: 'boolean' },
-  },
+  init: { json: { type: 'boolean' } },
   status: { json: { type: 'boolean' }, repo: { type: 'string' } },
   show: { json: { type: 'boolean' } },
   brief: {},
@@ -95,7 +91,10 @@ const COMMANDS: Record<string, Opts> = {
   },
   project: { name: { type: 'string' }, description: { type: 'string' } },
   projects: {},
-  repo: { name: { type: 'string' }, json: { type: 'boolean' }, none: { type: 'boolean' } },
+  repo: {
+    name: { type: 'string' }, json: { type: 'boolean' }, none: { type: 'boolean' },
+    'test-cmd': { type: 'string' }, 'architecture-doc': { type: 'string' }, 'no-architecture-doc': { type: 'boolean' }, 'base-branch': { type: 'string' }, 'dry-run': { type: 'boolean' },
+  },
   move: { project: { type: 'string' }, none: { type: 'boolean' } },
   base: { branch: { type: 'string' }, none: { type: 'boolean' } },
   edit: { title: { type: 'string' }, body: { type: 'string' }, 'body-file': { type: 'string' } },
@@ -824,76 +823,75 @@ function printTree(items: BatchItem[]): void {
   }
 }
 
+/** The machine, once; repositories are `repo add`'s. */
 async function init(v: Record<string, string | boolean | undefined>, port: number | undefined, pos: string[]): Promise<number> {
-  if (port !== undefined) throw new UsageError(`init takes no --port: the daemon's port is "port" in the user config, ${userConfigFile()}`);
-  if (pos.length) throw new UsageError('init takes no positional arguments');
-  const base = v['base-branch'] as string | undefined;
-  if (base !== undefined && !isBranchName(base)) throw new UsageError('--base-branch must be a branch name such as main or feat/big-thing');
-  const writes = ['test-cmd', 'architecture-doc', 'no-architecture-doc', 'dry-run', 'force'].filter((k) => v[k] !== undefined);
-  if (v.check) {
-    if (writes.length) throw new UsageError(`init --check takes no --${writes.join(', --')}`);
-    const report = await checkInit(process.cwd(), process.env, base);
-    out(v.json ? JSON.stringify(report) : formatReport(report));
-    return failed(report) ? 1 : 0;
-  }
-  if (v.json) throw new UsageError('--json goes with init --check');
-  if (typeof v['test-cmd'] !== 'string' || !v['test-cmd'].trim()) throw new UsageError('init requires --test-cmd C (or --check)');
-  if ((v['architecture-doc'] === undefined) === (v['no-architecture-doc'] !== true)) throw new UsageError('init takes exactly one of --architecture-doc PATH or --no-architecture-doc');
-  if (v['architecture-doc'] === '') throw new UsageError('--architecture-doc must not be empty');
-  const root = mainWorktreeRoot();
-  let daemonPort: number;
-  // Read before anything is written: a broken user config must not leave the repository half set up, with a retry refused by the file just written.
-  try { daemonPort = loadUserConfig(userConfigFile()).port; } catch (e) { err(`factory: ${(e as Error).message}`); return 1; }
-  const rel = (p: string) => p.slice(root.length + 1);
-  const written = (cs: FileChange[]) => { for (const c of cs) out(`${c.created ? 'created' : 'changed'} ${rel(c.path)}`); };
-  let changes: FileChange[] = [];
-  try {
-    changes = planInit(root, { testCmd: v['test-cmd'], architectureDoc: (v['architecture-doc'] as string | undefined) ?? null, force: v.force === true, baseBranch: base });
-    if (v['dry-run']) {
-      for (const c of changes) out(`would ${c.created ? 'create' : 'change'} ${rel(c.path)}:\n${c.content}`);
-    } else {
-      applyInit(changes);
-      written(changes);
-    }
-  } catch (e) {
-    if (!(e instanceof InitRefused)) throw e;
-    err(`factory: ${e.message}`);
-    return 1;
-  }
-  if (!changes.length) out('nothing to change');
-  if (v['dry-run']) { out(`would register ${root} with the daemon (factory repo add)`); return 0; }
-  return await register(root, daemonPort);
-}
-
-/** The last step of `init`: register `root` through the daemon, or say what to run once one answers. Registered already is done. */
-async function register(root: string, port: number): Promise<number> {
-  const api = createClient(port);
-  const signal = AbortSignal.timeout(3000);
-  let health: unknown;
-  try { health = await api.get('/api/health', signal); } catch (e) {
-    if (signal.aborted) { err(`factory: port ${port} accepts connections but does not answer /api/health, so it is not a factory daemon; pick another \`port\` in ${userConfigFile()}, then run: factory repo add ${shellWord(root)}`); return 1; }
-    if (!(e instanceof DaemonUnreachableError)) throw e;
-    out(`no factory daemon answers on port ${port}, so ${root} is not registered yet. Start the daemon:\n  factory daemon\nthen register this repository:\n  factory repo add ${shellWord(root)}`);
-    return 0;
-  }
-  if (!Array.isArray((health as { repositories?: unknown } | null)?.repositories)) { err(`factory: what answers on port ${port} is not a factory daemon of this release (no repositories in /api/health); pick another \`port\` in ${userConfigFile()}, or upgrade and restart the daemon, then run: factory repo add ${shellWord(root)}`); return 1; }
-  const known = ((await api.get('/api/repositories')) as Repository[]).find((r) => r.path === realpathSync(root));
-  if (known) { out(`already registered as ${known.name}`); return 0; }
-  return await addRepository(root, undefined, api);
-}
-
-/** `repo add`: refused unless the `init --check` prerequisites hold. */
-async function addRepository(path: string, name: string | undefined, api: Client): Promise<number> {
-  const report = await checkInit(path);
-  if (failed(report)) { err(`factory: ${path} is not ready to register:\n${formatReport(report)}`); return 1; }
-  const r: Repository = await api.post('/api/repositories', { path, name });
-  out(`added ${r.name} ${r.path}`);
+  if (pos.length) throw new UsageError('init takes no arguments; register a repository with factory repo add [path...]');
+  const checks = [...checkMachine(), await daemonCheck(port)];
+  out(v.json ? JSON.stringify({ checks }) : formatChecks(checks));
+  if (failed(checks)) return 1;
+  if (!v.json) out('\nthis machine is ready; register repositories with: factory repo add [path...]');
   return 0;
+}
+
+/** The user config, and who holds its port. No daemon yet is a state of a ready machine, not a missing prerequisite; one that is slow to answer is not a foreign program. */
+export async function daemonCheck(port: number | undefined, timeoutMs = 30_000): Promise<Check> {
+  let at: number;
+  try { at = port ?? loadUserConfig(userConfigFile()).port; } catch (e) { return { name: 'user config', ok: false, detail: (e as Error).message, fix: `fix ${userConfigFile()}` }; }
+  const other: Check = { name: 'daemon', ok: false, detail: `what answers on port ${at} is not a factory daemon of this release`, fix: `upgrade and restart an old daemon, or set another \`port\` in ${userConfigFile()}` };
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    const health = await createClient(at).get('/api/health', signal) as { repositories?: unknown } | null;
+    return Array.isArray(health?.repositories) ? { name: 'daemon', ok: true, detail: `answers on port ${at}, repositories: ${health.repositories.length}` } : other;
+  } catch (e) {
+    if (signal.aborted) return { name: 'daemon', ok: false, detail: `port ${at} accepts connections but gave no answer in ${timeoutMs / 1000} s: a busy factory daemon, or another program`, fix: 'run factory init again in a minute; do not start a second daemon' };
+    if (e instanceof DaemonUnreachableError) return { name: 'daemon', ok: false, optional: true, detail: `none answers on port ${at}`, fix: 'factory daemon (one per user, as a background service)' };
+    return other;
+  }
+}
+
+/** Each repository on its own: one that is not ready, or that the daemon refuses, is reported and the rest go on. */
+async function addRepositories(paths: string[], v: Record<string, string | boolean | undefined>, api: Client): Promise<number> {
+  const machine = checkMachine();
+  if (failed(machine)) { err(`factory: this machine is not ready:\n${formatChecks(machine)}`); return 1; }
+  const o: RepoOptions = {
+    testCmd: v['test-cmd'] as string | undefined,
+    architectureDoc: v['no-architecture-doc'] ? null : v['architecture-doc'] as string | undefined,
+    baseBranch: v['base-branch'] as string | undefined,
+  };
+  const targets = paths.length ? [...new Set(paths)] : [undefined];
+  const reports = targets.map((p) => inspectRepo(p, o, v['dry-run'] === true));
+  if (v['dry-run']) {
+    out(v.json ? JSON.stringify(reports) : reports.map(formatRepo).join('\n\n'));
+    return reports.some((r) => failed(r.checks)) ? 1 : 0;
+  }
+  const known: Repository[] = await api.get('/api/repositories'); // before anything is written: no daemon is exit 2
+  let code = 0;
+  for (const r of reports) {
+    if (failed(r.checks)) { err(`factory: ${r.path} is not ready to register:\n${formatChecks(r.checks)}`); code = 1; continue; }
+    try {
+      applyChanges(r.changes);
+      const have = known.find((k) => k.path === r.path);
+      if (have && (v.name === undefined || v.name === have.name)) out(`already registered as ${have.name}${r.changes.length ? '; restart the daemon to apply its changed config' : ''}`);
+      else {
+        const added: Repository = await api.post('/api/repositories', { path: r.path, name: v.name });
+        out(`added ${added.name} ${added.path} (test command: ${r.config!.defaultTestCmd})`);
+      }
+    } catch (e) {
+      if (e instanceof DaemonUnreachableError) throw e;
+      err(`${e instanceof ApiError ? e.code : 'factory'}: ${r.path}: ${(e as Error).message}`);
+      code = 1;
+    }
+  }
+  return code;
 }
 
 /** The registry is the daemon's, not a repository's; the port is --port or the user config's. */
 async function repo(v: Record<string, string | boolean | undefined>, port: number | undefined, pos: string[]): Promise<number> {
   const [sub, ...args] = pos;
+  if (sub !== 'add') {
+    const extra = ['test-cmd', 'architecture-doc', 'no-architecture-doc', 'base-branch', 'dry-run'].find((k) => v[k] !== undefined);
+    if (extra) throw new UsageError(`--${extra} goes with repo add`);
+  }
   if (sub !== undefined && /^\d+$/.test(sub)) {
     if (args.length || (v.name === undefined) === (v.none !== true) || v.json !== undefined) throw new UsageError('repo <id> takes exactly one of --name N or --none');
     const name = v.none === true ? null : v.name as string;
@@ -901,19 +899,22 @@ async function repo(v: Record<string, string | boolean | undefined>, port: numbe
     out(name === null ? `#${sub}: no repository` : `#${sub}: repository ${name}`);
     return 0;
   }
-  if (sub !== 'add' && sub !== 'list' && sub !== 'remove') throw new UsageError('usage: repo add [path] [--name N] | repo list [--json] | repo remove <name> | repo <id> --name N | --none');
+  if (sub !== 'add' && sub !== 'list' && sub !== 'remove') throw new UsageError('usage: repo add [path...] [--name N] | repo list [--json] | repo remove <name> | repo <id> --name N | --none');
   if (v.none !== undefined) throw new UsageError('--none goes with repo <id>');
-  if (sub === 'add' ? args.length > 1 : sub === 'list' ? args.length > 0 : args.length !== 1) throw new UsageError(`repo ${sub} takes ${sub === 'add' ? 'at most one path' : sub === 'list' ? 'no arguments' : 'exactly one name'}`);
+  if (sub === 'list' ? args.length > 0 : sub === 'remove' && args.length !== 1) throw new UsageError(`repo ${sub} takes ${sub === 'list' ? 'no arguments' : 'exactly one name'}`);
   if (v.name !== undefined && sub !== 'add') throw new UsageError('--name goes with repo add');
-  if (v.json !== undefined && sub !== 'list') throw new UsageError('--json goes with repo list');
-  let path: string | undefined;
+  if (v.json !== undefined && sub !== 'list' && !(sub === 'add' && v['dry-run'])) throw new UsageError('--json goes with repo list or repo add --dry-run');
   if (sub === 'add') {
-    try { path = args[0] !== undefined ? resolve(args[0]) : mainWorktreeRoot(); } catch { /* not in a repository */ }
-    if (path === undefined) throw new UsageError('repo add needs a path: this directory is not inside a git repository');
+    const single = args.length > 1 && ['name', 'test-cmd', 'architecture-doc'].find((k) => v[k] !== undefined);
+    if (single) throw new UsageError(`--${single} takes one repository`);
+    if (typeof v['test-cmd'] === 'string' && !v['test-cmd'].trim()) throw new UsageError('--test-cmd must not be empty');
+    if (v['architecture-doc'] === '') throw new UsageError('--architecture-doc must not be empty');
+    if (v['architecture-doc'] !== undefined && v['no-architecture-doc']) throw new UsageError('repo add takes one of --architecture-doc PATH or --no-architecture-doc');
+    branchArg(v['base-branch'], '--base-branch');
   }
   const api = createClient(port ?? loadUserConfig(userConfigFile()).port);
   if (sub === 'add') {
-    return await addRepository(path!, v.name as string | undefined, api);
+    return await addRepositories(args, v, api);
   } else if (sub === 'remove') {
     await api.del(`/api/repositories/${encodeURIComponent(args[0])}`);
     out(`removed ${args[0]}`);

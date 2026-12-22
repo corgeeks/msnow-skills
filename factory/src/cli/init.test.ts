@@ -10,8 +10,8 @@ import { openDb } from '../daemon/db.ts';
 import { createApiServer } from '../daemon/http.ts';
 import { createStore } from '../daemon/store.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
-import { checkInit, planInit, testCommands, type InitReport } from './init.ts';
-import { main } from './main.ts';
+import { inspectRepo, testCommands, type Check, type RepoReport } from './init.ts';
+import { daemonCheck, main } from './main.ts';
 import { userConfigFile } from '../daemon/paths.ts';
 import { oneRepository } from '../../test/fixtures/served.ts';
 
@@ -67,62 +67,116 @@ async function cli(cwd: string, args: string[], PATH?: string): Promise<number> 
   }
 }
 
-async function check(dir: string, withOmp: boolean, protection404?: string) {
-  const code = await cli(dir, ['init', '--check', '--json'], stubPath(withOmp, protection404));
-  const report: InitReport = JSON.parse(stdout);
+/** `repo add --dry-run --json` in `dir`, with a test command given unless `args` says otherwise. */
+async function check(dir: string, protection404?: string, args = ['--test-cmd', 'npm test']) {
+  const code = await cli(dir, ['repo', 'add', '--dry-run', '--json', ...args], stubPath(true, protection404));
+  const [report]: RepoReport[] = JSON.parse(stdout);
   return { code, report, item: (name: string) => report.checks.find((c) => c.name === name)! };
 }
 
-test('--check: a non-GitHub origin is missing, with the fix, and exits 1', async () => {
-  const { code, item } = await check(repo('https://gitlab.com/o/r.git', true), true);
+test('init checks the machine from a directory that is not a git repository; omp missing exits 1, optional yq/jq and no daemon do not', async () => {
+  const dir = tmp('factory-plain-');
+  const machine = async (withOmp: boolean) => {
+    const code = await cli(dir, ['init', '--json'], stubPath(withOmp));
+    const checks: Check[] = JSON.parse(stdout).checks;
+    return { code, item: (name: string) => checks.find((c) => c.name === name)!, missing: checks.filter((c) => !c.ok && !c.optional).map((c) => c.name) };
+  };
+  const missing = await machine(false);
+  assert.equal(missing.code, 1);
+  assert.deepEqual(missing.missing, ['omp']);
+  assert.match(missing.item('omp').fix!, /install omp/);
+
+  const ok = await machine(true);
+  assert.equal(ok.code, 0, stdout);
+  assert.equal(ok.item('jq').optional, true);
+  assert.match(ok.item('daemon').detail, /none answers on port 1/);
+  assert.equal(ok.item('daemon').optional, true);
+  assert.deepEqual(fs.readdirSync(dir), []);
+  assert.equal(await cli(dir, ['init', 'x']), 64);
+});
+
+test('init reports a running daemon, a listener that is not one, and a broken user config', async (t) => {
+  t.after(() => userConfig(NO_DAEMON));
+  const dir = tmp('factory-plain-');
+  const PATH = stubPath(true);
+  const d = await daemonFor(repo());
+  t.after(() => d.server.close());
+  userConfig({ port: Number(d.port) });
+  assert.equal(await cli(dir, ['init'], PATH), 0, stdout);
+  assert.match(stdout, new RegExp(`ok +daemon: answers on port ${d.port}`));
+
+  const http = await import('node:http');
+  const other = http.createServer((_, res) => res.end('{"ok":true}')); // answers, but is no factory daemon
+  await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
+  t.after(() => other.close());
+  userConfig({ port: (other.address() as AddressInfo).port });
+  assert.equal(await cli(dir, ['init'], PATH), 1);
+  assert.match(stdout, /not a factory daemon of this release/);
+
+  fs.writeFileSync(userConfigFile(), '{ not json');
+  assert.equal(await cli(dir, ['init'], PATH), 1);
+  assert.match(stdout, /MISSING +user config/);
+});
+
+test('a port that accepts but does not answer in time is reported as maybe a busy daemon, not as none or another program', async (t) => {
+  const http = await import('node:http');
+  const slow = http.createServer(() => {}); // never answers
+  await new Promise<void>((r) => slow.listen(0, '127.0.0.1', r));
+  t.after(() => { slow.closeAllConnections(); slow.close(); });
+  const c = await daemonCheck((slow.address() as AddressInfo).port, 100);
+  assert.equal(c.ok, false);
+  assert.equal(c.optional, undefined);
+  assert.match(c.detail, /no answer in 0\.1 s: a busy factory daemon/);
+});
+
+test('repo add --dry-run: a non-GitHub origin is missing, with the fix, and exits 1', async () => {
+  const { code, item } = await check(repo('https://gitlab.com/o/r.git', true));
   assert.equal(code, 1);
   assert.equal(item('origin').ok, false);
   assert.match(item('origin').detail, /not GitHub/);
   assert.match(item('origin').fix!, /git remote set-url origin https:\/\/github\.com\//);
 });
 
-test('--check: an ssh:// origin is reported (D-45)', async () => {
-  const { code, item } = await check(repo('ssh://git@github.com/o/r.git', true), true);
+test('repo add --dry-run: an ssh:// origin is reported (D-45)', async () => {
+  const { code, item } = await check(repo('ssh://git@github.com/o/r.git', true));
   assert.equal(code, 1);
   assert.match(item('origin').detail, /ssh:\/\/.*D-45/);
 });
 
-test('--check: no origin/main is missing, with the fix, and exits 1', async () => {
-  const { code, item } = await check(repo('https://github.com/o/r.git'), true);
+test('repo add --dry-run: no origin/main is missing, with the fix, and exits 1', async () => {
+  const { code, item } = await check(repo('https://github.com/o/r.git'));
   assert.equal(code, 1);
   assert.equal(item('origin').ok, true);
   assert.equal(item('origin/main').ok, false);
   assert.match(item('origin/main').fix!, /git fetch origin main/);
 });
 
-test('--check: omp missing from PATH exits 1; with it the same repo passes, and optional yq/jq do not fail it', async () => {
+test('repo add --dry-run reports protection on the base branch', async () => {
   const dir = repo('git@github.com:o/r.git', true);
-  const missing = await check(dir, false);
-  assert.equal(missing.code, 1);
-  assert.equal(missing.item('omp').ok, false);
-  assert.match(missing.item('omp').fix!, /install omp/);
-  assert.deepEqual(missing.report.checks.filter((c) => !c.ok && !c.optional).map((c) => c.name), ['omp']);
-
-  const ok = await check(dir, true);
+  const ok = await check(dir);
   assert.equal(ok.code, 0, stdout);
-  assert.equal(ok.item('jq').optional, true);
-  assert.equal(ok.report.facts!.mainProtection, 'no branch protection; no rulesets');
+  assert.equal(ok.report.facts!.baseProtection, 'no branch protection; no rulesets');
   // a bare 404 is also what a token without access to the settings gets: not proof of no protection
-  assert.match((await check(dir, true, 'Not Found')).report.facts!.mainProtection, /^branch protection unknown \(gh: Not Found/);
+  assert.match((await check(dir, 'Not Found')).report.facts!.baseProtection!, /^branch protection unknown \(gh: Not Found/);
 });
 
-test('init --check reports a repository config the daemon would refuse', async () => {
+test('repo add reports a repository config the daemon would refuse', async () => {
   const dir = repo();
   fs.mkdirSync(path.join(dir, '.factory'));
   fs.writeFileSync(path.join(dir, '.factory/config.json'), JSON.stringify({ roles: {} }));
-  const { code, item } = await check(dir, true);
+  const { code, item } = await check(dir);
   assert.equal(code, 1);
   assert.equal(item('repository config').ok, false);
   assert.match(item('repository config').detail, /roles is a machine setting.*user config/);
 });
 
-test('candidate test commands of a package.json repo, at the root and one level down; design docs', async () => {
-  const dir = repo();
+test('the test command and design doc are found in the repository; none found is a failed check', async () => {
+  const dir = repo('https://github.com/o/r.git', true);
+  const none = await check(dir, undefined, []);
+  assert.equal(none.code, 1);
+  assert.equal(none.item('test command').ok, false);
+  assert.deepEqual(none.report.changes, []);
+
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
   fs.mkdirSync(path.join(dir, 'web'));
   fs.writeFileSync(path.join(dir, 'web/package.json'), JSON.stringify({ scripts: { test: 'vitest' } }));
@@ -131,51 +185,68 @@ test('candidate test commands of a package.json repo, at the root and one level 
   fs.mkdirSync(path.join(dir, 'docs/design'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'docs/design/architecture.md'), '#');
   assert.deepEqual(testCommands(dir), ['npm test', 'cd web && npm test']);
-  const { report } = await check(dir, true);
+  const { code, report } = await check(dir, undefined, []);
+  assert.equal(code, 0, stdout);
   assert.deepEqual(report.facts!.testCommands, ['npm test', 'cd web && npm test']);
-  assert.deepEqual(report.facts!.architectureDocs, ['docs/design/architecture.md']);
+  assert.deepEqual(report.config, { defaultTestCmd: 'npm test', architectureDoc: 'docs/design/architecture.md', baseBranch: 'main' });
 });
 
-test('--dry-run writes nothing and prints both files with their contents', async () => {
-  const dir = repo();
-  assert.equal(await cli(dir, ['init', '--test-cmd', 'npm test', '--no-architecture-doc', '--dry-run']), 0, stderr);
+test('a lockfile puts its own install before the tests: they run in a fresh worktree', () => {
+  for (const [files, want] of [
+    [['package-lock.json'], 'npm ci && npm test'],
+    [['pnpm-lock.yaml'], 'pnpm install --frozen-lockfile && pnpm test'],
+    [['yarn.lock'], 'yarn install --frozen-lockfile && yarn test'],
+    [['yarn.lock', '.yarnrc.yml'], 'yarn install --immutable && yarn test'],
+    [['bun.lock'], 'bun install --frozen-lockfile && bun run test'],
+  ] as const) {
+    const dir = tmp('factory-lock-');
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ scripts: { test: 'x' } }));
+    for (const f of files) fs.writeFileSync(path.join(dir, f), '');
+    assert.deepEqual(testCommands(dir), [want]);
+  }
+});
+
+test('--dry-run writes nothing, needs no daemon and prints both files with their contents', async () => {
+  const dir = repo('https://github.com/o/r.git', true);
+  assert.equal(await cli(dir, ['repo', 'add', '--test-cmd', 'npm test', '--dry-run'], stubPath(true)), 0, stderr + stdout);
   assert.equal(fs.existsSync(path.join(dir, '.factory')), false);
   assert.match(stdout, /would create \.factory\/config\.json:\n\{\n {2}"defaultTestCmd": "npm test",\n {2}"architectureDoc": null\n\}\n/);
   assert.match(stdout, /would create \.factory\/\.gitignore:\n\*\n/);
-  assert.match(stdout, /would register .* with the daemon/);
-  assert.doesNotMatch(stdout, /config\.local\.json/);
 });
 
 test('a new .gitignore is `*`; an existing one keeps its lines and gets the missing ones; config holds only the chosen keys', () => {
   const dir = repo();
-  const opts = { testCmd: 'make test', architectureDoc: 'ARCHITECTURE.md', force: false };
-  const file = (name: string) => planInit(dir, opts).find((c) => c.path.endsWith(name))!.content;
+  const file = (name: string) => inspectRepo(dir, { testCmd: 'make test', architectureDoc: 'ARCHITECTURE.md' }).changes.find((c) => c.path.endsWith(name))?.content;
   assert.equal(file('.gitignore'), '*\n'); // nothing under .factory/ is committed: everything is ignored, the .gitignore included
-  assert.deepEqual(JSON.parse(file('config.json')), { defaultTestCmd: 'make test', architectureDoc: 'ARCHITECTURE.md' });
+  assert.deepEqual(JSON.parse(file('config.json')!), { defaultTestCmd: 'make test', architectureDoc: 'ARCHITECTURE.md' });
   // an existing .gitignore (it may be committed) keeps its own lines and gets the missing ones
   fs.mkdirSync(path.join(dir, '.factory'));
   fs.writeFileSync(path.join(dir, '.factory/.gitignore'), 'notes/\nfactory.db\nmain/\n');
   assert.equal(file('.gitignore'), 'notes/\nfactory.db\nmain/\n*.local.*\n');
   // one that already ignores everything is left as it is
   fs.writeFileSync(path.join(dir, '.factory/.gitignore'), '*\n');
-  assert.equal(planInit(dir, opts).some((c) => c.path.endsWith('.gitignore')), false);
+  assert.equal(file('.gitignore'), undefined);
   fs.writeFileSync(path.join(dir, '.factory/.gitignore'), '*'); // no trailing newline: still left alone
-  assert.equal(planInit(dir, opts).some((c) => c.path.endsWith('.gitignore')), false);
+  assert.equal(file('.gitignore'), undefined);
   // ` *` is a different pattern to git (the space is part of it): it is not a catch-all
   fs.writeFileSync(path.join(dir, '.factory/.gitignore'), ' *\n');
   assert.equal(file('.gitignore'), ' *\n*.local.*\n');
 });
 
-test('init on a feature branch with uncommitted work leaves git status as it was', async () => {
+test('an existing config is kept: only the keys named by a flag change', () => {
   const dir = repo();
-  const g = (...a: string[]) => execFileSync('git', a, { cwd: dir, encoding: 'utf8' });
-  g('checkout', '-q', '-b', 'feat/x');
-  fs.writeFileSync(path.join(dir, 'wip.txt'), 'work in progress\n');
-  const before = g('status', '--short');
-  assert.equal(await cli(dir, ['init', '--test-cmd', 'npm test', '--no-architecture-doc']), 0, stderr);
-  assert.equal(g('status', '--short'), before); // config.json and .gitignore are ignored
-  assert.equal(fs.readFileSync(path.join(dir, '.factory/.gitignore'), 'utf8'), '*\n');
-  assert.equal(g('status', '--short', '--ignored', '--', '.factory').trim(), '!! .factory/');
+  fs.writeFileSync(path.join(dir, 'Makefile'), 'test:\n\ttrue\n'); // found, but the config already says
+  fs.mkdirSync(path.join(dir, '.factory'));
+  const file = path.join(dir, '.factory/config.json');
+  const before = { defaultTestCmd: './check', git: { baseBranch: 'dev' }, sessions: [{ name: 'mine', match: {} }] };
+  fs.writeFileSync(file, JSON.stringify(before));
+  const kept = inspectRepo(dir);
+  assert.deepEqual(kept.changes, []);
+  assert.equal(kept.config!.defaultTestCmd, './check');
+  assert.equal(kept.config!.baseBranch, 'dev');
+  const { changes } = inspectRepo(dir, { testCmd: 'make test' });
+  assert.deepEqual(changes.map((c) => c.path), [file]);
+  assert.deepEqual(JSON.parse(changes[0].content), { ...before, defaultTestCmd: 'make test' });
 });
 
 async function daemonFor(root: string) {
@@ -187,79 +258,46 @@ async function daemonFor(root: string) {
   return { server, port: String((server.address() as AddressInfo).port) };
 }
 
-const init = (dir: string, ...extra: string[]) => cli(dir, ['init', '--test-cmd', 'npm test', '--no-architecture-doc', ...extra]);
+test('repo add registers many repositories at once: each with what was found in it, the unready ones reported, a second run harmless', async (t) => {
+  const node = repo('https://github.com/o/node.git', true);
+  fs.writeFileSync(path.join(node, 'package.json'), JSON.stringify({ scripts: { test: 'x' } }));
+  fs.writeFileSync(path.join(node, 'package-lock.json'), '{}');
+  const make = repo('https://github.com/o/make.git', true);
+  fs.writeFileSync(path.join(make, 'Makefile'), 'test:\n\ttrue\n');
+  const untested = repo('https://github.com/o/untested.git', true);
+  const plain = tmp('factory-plain-');
+  const inside = path.join(node, 'sub'); // a directory of another repository is not one itself
+  fs.mkdirSync(inside);
 
-test('init takes no --port; a client command reads the port from the user config; a second init needs --force', async (t) => {
-  const dir = repo();
-  const d = await daemonFor(dir);
-  t.after(() => d.server.close());
-  assert.equal(await init(dir, '--port', d.port), 64);
-  assert.match(stderr, /init takes no --port.*user config/);
-  assert.equal(fs.existsSync(path.join(dir, '.factory')), false);
-  assert.equal(await init(dir), 0, stderr);
-  assert.equal(fs.existsSync(path.join(dir, '.factory/config.local.json')), false);
-  userConfig({ port: Number(d.port) });
-  t.after(() => userConfig(NO_DAEMON));
-  assert.equal(await cli(dir, ['status']), 0, stderr);
-  assert.match(stdout, /no items/);
-
-  userConfig(NO_DAEMON); // the daemon would register the repository, which fails the check here
-  assert.equal(await init(dir), 1);
-  assert.match(stderr, /config\.json already exists; pass --force/);
-  assert.equal(await init(dir, '--force', '--test-cmd', 'make test'), 0, stderr);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '.factory/config.json'), 'utf8')).defaultTestCmd, 'make test');
-});
-
-
-test('init with no daemon answering writes the files and prints the commands to run', async () => {
-  const dir = repo();
-  assert.equal(await init(dir), 0, stderr);
-  assert.ok(fs.existsSync(path.join(dir, '.factory/config.json')));
-  assert.match(stdout, /no factory daemon answers on port 1, so \S+ is not registered yet/);
-  assert.match(stdout, /\n {2}factory daemon\n/);
-  assert.match(stdout, new RegExp(`\\n {2}factory repo add ${dir}\\n`));
-});
-
-test('init registers the repository with a running daemon; a second init finds it registered; one that fails the check is not registered', async (t) => {
-  const dir = repo('https://github.com/o/r.git', true);
-  const d = await daemonFor(dir);
+  const d = await daemonFor(node);
   t.after(() => { d.server.close(); userConfig(NO_DAEMON); });
-  userConfig({ port: Number(d.port) });
   const PATH = stubPath(true);
-  const reg = async () => (await fetch(`http://127.0.0.1:${d.port}/api/repositories`)).json() as Promise<{ name: string; path: string }[]>;
+  const cmd = (dir: string) => JSON.parse(fs.readFileSync(path.join(dir, '.factory/config.json'), 'utf8')).defaultTestCmd;
+  const reg = async () => ((await (await fetch(`http://127.0.0.1:${d.port}/api/repositories`)).json()) as { path: string }[]).map((r) => r.path).sort();
 
-  assert.equal(await cli(dir, ['init', '--test-cmd', 'npm test', '--no-architecture-doc', '--dry-run'], PATH), 0, stderr);
-  assert.deepEqual(await reg(), []);
-  assert.equal(await cli(dir, ['init', '--test-cmd', 'npm test', '--no-architecture-doc'], PATH), 0, stderr);
-  assert.match(stdout, /^added \S+ /m);
-  assert.deepEqual((await reg()).map((r) => r.path), [dir]);
-  assert.equal(await cli(dir, ['init', '--force', '--test-cmd', 'make test', '--no-architecture-doc'], PATH), 0, stderr);
-  assert.match(stdout, /already registered as /);
+  assert.equal(await cli(plain, ['repo', 'add', node], PATH), 2); // no daemon: nothing is written
+  assert.equal(fs.existsSync(path.join(node, '.factory')), false);
 
-  const bare = repo(); // no origin: files are written, registration is refused
-  assert.equal(await cli(bare, ['init', '--test-cmd', 'npm test', '--no-architecture-doc'], PATH), 1);
-  assert.match(stderr, /not ready to register/);
-  assert.ok(fs.existsSync(path.join(bare, '.factory/config.json')));
-  assert.equal((await reg()).length, 1);
-});
+  userConfig({ port: Number(d.port) });
+  const status = git(node, 'status', '--short');
+  const all = [untested, plain, inside, node, make];
+  assert.equal(await cli(plain, ['repo', 'add', ...all], PATH), 1);
+  assert.deepEqual(await reg(), [node, make].sort());
+  assert.equal(cmd(node), 'npm ci && npm test');
+  assert.equal(cmd(make), 'make test');
+  assert.equal(git(node, 'status', '--short'), status); // git ignores what was written
+  assert.match(stderr, /MISSING +test command: none found/);
+  assert.match(stderr, new RegExp(`${plain} is not inside a git repository`));
+  assert.match(stderr, new RegExp(`${inside} is not the main checkout`));
+  for (const dir of [untested, plain, inside]) assert.equal(fs.existsSync(path.join(dir, '.factory')), false);
 
-test('init with a broken user config writes nothing; a listener that is not a factory daemon is reported after the files', async (t) => {
-  const dir = repo();
-  fs.mkdirSync(path.dirname(userConfigFile()), { recursive: true });
-  fs.writeFileSync(userConfigFile(), '{ not json');
-  t.after(() => userConfig(NO_DAEMON));
-  assert.equal(await init(dir), 1);
-  assert.match(stderr, /config/);
-  assert.equal(fs.existsSync(path.join(dir, '.factory')), false);
-
-  const http = await import('node:http');
-  const other = http.createServer((_, res) => res.end('{"ok":true}')); // answers, but is no factory daemon
-  await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
-  t.after(() => other.close());
-  userConfig({ port: (other.address() as AddressInfo).port });
-  assert.equal(await init(dir), 1);
-  assert.match(stderr, /not a factory daemon of this release/);
-  assert.ok(fs.existsSync(path.join(dir, '.factory/config.json')));
+  assert.equal(await cli(plain, ['repo', 'add', node, make], PATH), 0, stderr);
+  assert.equal(stdout.match(/^already registered as /gm)?.length, 2);
+  assert.equal(await cli(plain, ['repo', 'add', untested, '--test-cmd', './check'], PATH), 0, stderr);
+  assert.equal(cmd(untested), './check');
+  assert.equal(await cli(node, ['repo', 'add', '--test-cmd', 'npm run ci'], PATH), 0, stderr);
+  assert.match(stdout, /already registered as .*restart the daemon/);
+  assert.equal(cmd(node), 'npm run ci');
 });
 
 test('without --port, an argument error is still exit 64 when no daemon listens', async () => {
@@ -271,35 +309,26 @@ test('without --port, an argument error is still exit 64 when no daemon listens'
   } finally { userConfig(NO_DAEMON); }
 });
 
-test('init refuses symlinked targets', async () => {
+test('repo add refuses symlinked targets', () => {
   const outside = tmp('factory-outside-');
   fs.writeFileSync(path.join(outside, 'ignore'), 'mine\n');
-  const linked = repo();
-  fs.mkdirSync(path.join(linked, '.factory'));
-  fs.symlinkSync(path.join(outside, 'ignore'), path.join(linked, '.factory/.gitignore'));
-  assert.equal(await init(linked), 1);
-  assert.match(stderr, /\.gitignore is a symlink/);
-  assert.equal(fs.readFileSync(path.join(outside, 'ignore'), 'utf8'), 'mine\n');
-  assert.equal(fs.existsSync(path.join(linked, '.factory/config.json')), false);
-
-  const dangling = repo();
-  fs.mkdirSync(path.join(dangling, '.factory'));
-  fs.symlinkSync(path.join(outside, 'absent.json'), path.join(dangling, '.factory/config.json'));
-  assert.equal(await init(dangling), 1);
-  assert.match(stderr, /config\.json is a symlink/);
-  assert.equal(fs.existsSync(path.join(outside, 'absent.json')), false);
+  for (const [name, target] of [['.gitignore', 'ignore'], ['config.json', 'absent.json']]) { // the second one dangles
+    const dir = repo();
+    fs.mkdirSync(path.join(dir, '.factory'));
+    fs.symlinkSync(path.join(outside, target), path.join(dir, '.factory', name));
+    const r = inspectRepo(dir, { testCmd: 'x' });
+    assert.match(r.checks.find((c) => !c.ok)!.detail, new RegExp(`${name} is a symlink`));
+    assert.deepEqual(r.changes, []);
+  }
 });
 
-test('--base-branch: the check looks at that branch of origin, and init writes it to the config unless it is main', async () => {
+test('--base-branch: the check looks at that branch of origin, and it is written to the config unless it is main', () => {
   const dir = repo();
-  const opts = { testCmd: 'npm test', architectureDoc: null, force: false };
-  const cfg = (baseBranch?: string) => JSON.parse(planInit(dir, { ...opts, baseBranch }).find((c) => c.path.endsWith('config.json'))!.content);
+  const cfg = (baseBranch?: string) => JSON.parse(inspectRepo(dir, { testCmd: 'npm test', baseBranch }).changes.find((c) => c.path.endsWith('config.json'))!.content);
   assert.deepEqual(cfg('feat/mvp-3').git, { baseBranch: 'feat/mvp-3' });
   assert.deepEqual(cfg('main').git, undefined);
   assert.deepEqual(cfg().git, undefined);
-  const r = await checkInit(dir, process.env, 'feat/mvp-3');
-  const c = r.checks.find((x) => x.name === 'origin/feat/mvp-3')!;
+  const c = inspectRepo(dir, { baseBranch: 'feat/mvp-3' }).checks.find((x) => x.name === 'origin/feat/mvp-3')!;
   assert.equal(c.ok, false);
   assert.match(c.fix!, /git push -u origin feat\/mvp-3/);
-  assert.equal(await cli(dir, ['init', '--check', '--base-branch', '-x']), 64);
 });

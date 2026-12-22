@@ -82,7 +82,7 @@ export interface FactoryEvent {
   seq: number; item_id: number | null; run_id: number | null; node: string | null;
   type: EventType; data: Record<string, unknown>; at: string;
 }
-/** Health of `origin/main` under `config.defaultTestCmd`; in GET /api/health as `main` (null until first checked). */
+/** Health of `origin/main` under `config.defaultTestCmd`; in GET /api/health as `main` (null until a change item first needs it, D-46a). */
 export interface MainHealth { sha: string; status: 'green' | 'red'; checked_at: string }
 /** `GET /api/health`'s `repositories` (D-175): each registered repository's main health (null until its first check), and why it is down. */
 export interface RepositoryHealth { name: string; path: string; main: MainHealth | null; error?: string }

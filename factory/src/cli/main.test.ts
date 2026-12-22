@@ -1357,7 +1357,7 @@ test('edit changes the title or body of a draft or ready item, from a flag or a 
   assert.equal(store.getItem(id).title, 'Ready title');
 });
 
-/** A PATH holding git and stub `gh` (logged in) and `omp`, so `init --check`'s required prerequisites pass. */
+/** A PATH holding git and stub `gh` (logged in) and `omp`, so `repo add`'s required machine checks pass. */
 function stubPath(): string {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'factory-cli-path-')));
   const realGit = process.env.PATH!.split(path.delimiter).map((d) => path.join(d, 'git')).find((f) => fs.existsSync(f))!;
@@ -1386,18 +1386,20 @@ test('repo add registers a repository once and refuses one whose prerequisites f
 
     git('remote', 'add', 'origin', 'https://github.com/o/r.git');
     git('update-ref', 'refs/remotes/origin/main', 'HEAD');
-    assert.equal(await run('repo', 'add', dir, '--name', 'cli-repo'), 0, stderr);
-    assert.equal(stdout.trim(), `added cli-repo ${dir}`);
+    assert.equal(await run('repo', 'add', dir), 1);
+    assert.match(stderr, /MISSING +test command/);
+    assert.equal(await run('repo', 'add', dir, '--name', 'cli-repo', '--test-cmd', 'true'), 0, stderr);
+    assert.equal(stdout.trim(), `added cli-repo ${dir} (test command: true)`);
     assert.equal(await run('repo', 'add', dir, '--name', 'again'), 1);
     assert.match(stderr, /^conflict:/);
-    assert.equal(await run('repo', 'add', dir, '--name', 'cli-repo'), 1);
+    assert.equal(await run('repo', 'add', dir, '--name', 'cli-repo'), 0, stderr);
     assert.equal(await run('repo', 'add', dir, '--name', 'bad name'), 1);
     assert.match(stderr, /^bad_request:/);
     assert.equal(store.listRepositories().length, 1);
 
     process.chdir(dir); // no path: this repository, which is already registered
-    assert.equal(await run('repo', 'add'), 1);
-    assert.match(stderr, /already registered/);
+    assert.equal(await run('repo', 'add'), 0, stderr);
+    assert.match(stdout, /already registered as cli-repo/);
   } finally { process.chdir(savedCwd); process.env.PATH = savedPath; }
 
   assert.equal(await run('repo', 'list'), 0, stderr);
@@ -1471,7 +1473,7 @@ test('items take a repository: add --repo, the default from the directory, a chi
 });
 
 test('repo usage errors exit 64', async () => {
-  for (const args of [['repo', '5'], ['repo', '5', '--name', 'a', '--none'], ['repo', '5', 'x', '--none'], ['repo', 'list', '--none'], ['repo'], ['repo', 'bogus'], ['repo', 'add', 'a', 'b'], ['repo', 'list', 'x'], ['repo', 'remove'], ['repo', 'remove', 'a', 'b'], ['repo', 'list', '--name', 'x'], ['repo', 'add', '--json']]) {
+  for (const args of [['repo', '5'], ['repo', '5', '--name', 'a', '--none'], ['repo', '5', 'x', '--none'], ['repo', 'list', '--none'], ['repo'], ['repo', 'bogus'], ['repo', 'add', 'a', 'b', '--name', 'x'], ['repo', 'add', 'a', 'b', '--test-cmd', 'x'], ['repo', 'add', '--test-cmd', ' '], ['repo', 'add', '--architecture-doc', 'a.md', '--no-architecture-doc'], ['repo', 'add', '--base-branch=-x'], ['repo', 'list', '--dry-run'], ['repo', 'list', 'x'], ['repo', 'remove'], ['repo', 'remove', 'a', 'b'], ['repo', 'list', '--name', 'x'], ['repo', 'add', '--json']]) {
     assert.equal(await run(...args), 64, args.join(' '));
   }
 });

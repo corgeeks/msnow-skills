@@ -165,7 +165,7 @@ The target repository needs a GitHub `origin` and a `main` branch pushed to it: 
 
 ### 2. Install
 
-With the skill installed, the agent installs the program when `factory --version` is missing or older than the skill needs, after telling you what it will do. By hand, run the skill's installer. It needs `curl`, `tar` and Node ≥ 24.15, and downloads only from GitHub:
+With the skill installed, the agent installs the program when `factory --version` is missing or older than the skill needs, after telling you what it will do. By hand, run the skill's installer. It needs `curl`, `tar` and Node ≥ 24.15, and downloads only from GitHub. No login is needed, but it lists the releases with your GitHub login when there is one (`GH_TOKEN`, `GITHUB_TOKEN` or `gh auth login`), because GitHub allows few API requests an hour without:
 
 ```bash
 bash <skill-dir>/scripts/install-factory.sh                    # newest release; --version X.Y.Z pins one
@@ -189,16 +189,24 @@ Without the link, use `node <checkout>/factory/src/cli/main.ts <command>` in pla
 **With an agent**, say "I want to use the factory in this repo" in the repository's main checkout, on any branch. Setup commits nothing and leaves your working tree as it was. The skill ([`workflows/Setup.md`](skills/software-factory/workflows/Setup.md)):
 
 1. finds the program, or installs or upgrades it as in section 2;
-2. runs `factory init --check --json`. For each missing prerequisite (Node, `omp`, `gh` login, GitHub `origin`, `origin/main`) it tells you what to do and stops; it installs or works around nothing;
-3. asks only your choices, each with what it found as the suggestion: the base branch if you are not on `main`, the test command, the design doc or none, and turning off protection on `main` if it found any;
-4. runs `factory init … --dry-run` and shows the files and the protection change. It goes on only on your explicit yes;
-5. runs `factory init`, which writes the config and registers the repository with the daemon, and, if you agreed, turns protection off with `gh`. Git ignores all of `.factory/` and nothing is committed;
-6. starts `factory daemon` as a background service, only when `GET /api/health` on your port does not answer (otherwise the running one is used), registers the repository if `init` could not, and checks `factory status`;
+2. runs `factory init`, which checks the machine. For each missing prerequisite (Node, `omp`, `gh` login) it tells you what to do and stops; it installs or works around nothing;
+3. runs `factory repo add <path>... --dry-run` on the repositories you named, one or many, and works out each one's test command from its own rules (`AGENTS.md`, `CONTRIBUTING.md`, CI) and files;
+4. shows them all in one table (test command, design doc, base branch, protection on `main` if it found any) and asks once. It goes on only on your explicit yes;
+5. starts `factory daemon` as a background service, only when none answers;
+6. runs `factory repo add`, which writes each config and registers the repository, and, if you agreed, turns protection off with `gh`. Git ignores all of `.factory/` and nothing is committed;
 7. stops. It does not add or start work items, which spends money.
 
-**By hand**: `factory init --check` (in the target repository) lists every missing prerequisite below with the command that fixes it, plus the existing `.factory/` entries, protection on the base branch and candidate test commands and design docs. `factory init --test-cmd C (--architecture-doc PATH | --no-architecture-doc)` then writes the config and `.gitignore` described here (`--dry-run` shows them first) and registers the repository with the daemon (`factory repo add`); there is nothing to commit. With no daemon answering it says so and prints the `factory daemon` command and the `factory repo add` to run after it. Or write the files by hand and run `factory repo add` yourself:
+**By hand**: there are two steps. `factory init`, once per machine and from any directory, lists every missing prerequisite with the command that fixes it, and says whether the daemon answers. Then, with the daemon running (section 4), register repositories, one or many:
 
-Create `.factory/config.json` in the repository root. Every key is optional and unknown keys are rejected; this example sets every key to its default except two target-specific ones: `defaultTestCmd`, which you must replace with your repository's own check (the default runs this repository's tests), and `architectureDoc` (the default is `docs/factory/architecture.md`, this repository's doc; the example's `docs/architecture.md` stands for your own):
+```bash
+factory repo add ~/src/api ~/src/web ~/src/tools --dry-run   # each one's checks, test command, design doc, protection, and the files
+factory repo add ~/src/api ~/src/web ~/src/tools             # writes the files and registers them
+factory repo add ~/src/odd --test-cmd './scripts/check'      # when what it found is not how that repository is tested
+```
+
+A repository without `.factory/config.json` gets one from what is found in it: the test command (from `package.json` and its lockfile, a `Makefile`, `Cargo.toml`, `go.mod` or pytest files), the design doc, and `main` as the base branch. One that already has a config keeps it; only the keys you name with a flag change. One that is not ready is reported and skipped, and running the command again is safe. There is nothing to commit.
+
+You can also write `.factory/config.json` in the repository root yourself, before `factory repo add`. Every key is optional and unknown keys are rejected; this example sets every key to its default except two target-specific ones: `defaultTestCmd`, which you must replace with your repository's own check (the default runs this repository's tests), and `architectureDoc` (the default is `docs/factory/architecture.md`, this repository's doc; the example's `docs/architecture.md` stands for your own):
 
 ```json
 {
@@ -210,7 +218,7 @@ Create `.factory/config.json` in the repository root. Every key is optional and 
 ```
 
 - `git` — `baseBranch` (default `main`) is the branch of `origin` that items are built from and merged into.
-- `defaultTestCmd` — the test step for any item without its own `--test-cmd`. Runs in the item's worktree.
+- `defaultTestCmd` — the test step for a code change (`change` item) without its own `--test-cmd`. Runs in the item's worktree. It is also the check of the base branch itself, which must pass before a code change starts; the daemon runs it only when a code change is queued, once per commit. Planning, research, decisions and designs never run it and never wait for it. **It is killed after 10 minutes and counts as failed**, so for a repository whose full suite takes longer, use a quick subset (build, lint, unit tests) and leave the full suite to CI.
 - `architectureDoc` — repo-relative path of the design doc the planner reads, or `null` for none. The default points at this repository's doc, so set it or `null`.
 - `sessions` — optional list of session profiles (skills, extensions, persona text); see [the architecture doc](docs/factory/architecture.md).
 
@@ -234,7 +242,7 @@ Machine settings live in the user config, `${XDG_CONFIG_HOME:-~/.config}/corgeek
 - `port` — HTTP/UI port of the one daemon, and where every client command looks for it.
 - `roles` — `planner` is parsed but does not select the plan loop's model: the planner session runs at `executor.heavy`, so change that to change the planner. `executor` model per tier (`heavy`, `standard`, `light`); `reviewer` maps an executor's model family to the model that reviews it (an open map). Review always crosses families.
 - `caps` — `sessionMinutes` and `sessionCostUsd` limit one omp session; `itemCostUsd` (per tier, each > 0) limits an item's total spend across runs. At the cap the item stops at a cost gate for you to decide.
-- `loop` — `maxParallel` runs at once across all repositories, `maxBuildAttempts` per run.
+- `loop` — `maxParallel` runs at once across all repositories (and as many checks of a repository's base branch, but at least two), `maxBuildAttempts` per run.
 
 Create `.factory/.gitignore`. It is one line, `*`: git ignores everything under `.factory/`, the `.gitignore` included, so the factory adds nothing to commit on any branch. If you keep an existing `.gitignore` there instead (it may be committed, as it is in this repository), it needs one line, `*.local.*`, which keeps the per-user overlay and your personal learnings out of commits. Nothing else lives in `.factory/`: the daemon keeps its files in the state directory.
 
@@ -250,7 +258,7 @@ factory base 42 --branch feat/big-thing               # or set it on an existing
 
 Children inherit it when they run, so setting it on the parent later covers the children that have not started. The plan gate says where the children will land and gives this command; the choice is yours, and so is merging the feature branch into `main` when the feature is ready. The factory neither creates that branch nor merges it. It does not test a feature branch's own health before dispatching onto it; each item's test run still decides.
 
-*For the whole repository:* to run the factory inside a long-lived feature branch, set `"git": { "baseBranch": "feat/big-thing" }` (`factory init --base-branch feat/big-thing` writes it; it can also go in `config.local.json` for one clone). Items are then cut from `origin/feat/big-thing`, tested and reviewed against it, and merged into it; the health check follows it too. Nothing reaches `main` until you merge the feature branch yourself. The branch must exist on `origin`. Change the key only while no run is in progress, and restart the daemon.
+*For the whole repository:* to run the factory inside a long-lived feature branch, set `"git": { "baseBranch": "feat/big-thing" }` (`factory repo add --base-branch feat/big-thing` writes it; it can also go in `config.local.json` for one clone). Items are then cut from `origin/feat/big-thing`, tested and reviewed against it, and merged into it; the health check follows it too. Nothing reaches `main` until you merge the feature branch yourself. The branch must exist on `origin`. Change the key only while no run is in progress, and restart the daemon.
 
 **The database is personal.** The daemon commits and pushes nothing of its own state; `<state directory>/factory.db` is the only copy, so back it up yourself. Files git already tracks stay tracked until you untrack them (this repository tracks `.factory/config.json` and an old `.factory/factory.db` snapshot; `git rm --cached .factory/factory.db` untracks it). Shared mode, where the daemon committed the database to `main`, was removed (D-175): its three `git` keys (`commit…`/`state…`, named in the error) are rejected as unknown, so delete them from `config.json` and `config.local.json`. History is not imported from the databases of earlier releases: the new one starts empty (see [Cut-over](#cut-over-to-one-daemon-per-user)).
 
@@ -267,10 +275,10 @@ curl -s http://127.0.0.1:7317/api/health    # your `port`; JSON with `repositori
 factory daemon                              # foreground; Ctrl-C stops it
 ```
 
-In another shell, register each repository once (`factory init` does it for a new one; `factory repo add` is for one that already has `.factory/config.json`):
+In another shell, register each repository once (section 3):
 
 ```bash
-factory repo add      # in the target repository, or give its path; it must meet the `factory init --check` prerequisites
+factory repo add      # in the target repository, or give one or more paths
 factory repo list     # name and path of each registered repository
 ```
 
@@ -334,10 +342,9 @@ factory start --all       # queue every ready leaf
 **Commands** (`factory --help` has the full usage):
 
 - `daemon [--port n]` — run the daemon in the foreground, from any directory.
-- `init --check [--json]` — check the repository's prerequisites (Node, GitHub `origin`, `origin/main`, `omp`, `gh` login; `yq`/`jq` optional) and print each missing one with its fix; also lists existing `.factory/` files, protection on `main`, and candidate test commands and design docs. Writes nothing; exit 1 if a prerequisite is missing.
-- `init --test-cmd C (--architecture-doc PATH | --no-architecture-doc) [--dry-run] [--force]` — write `.factory/config.json` (only those keys) and `.factory/.gitignore`. Refuses to overwrite an existing config without `--force`, and refuses symlinked `.factory` files; `--dry-run` prints the files and writes nothing. Then registers the repository like `repo add` (below): when the daemon answers, after its prerequisite check; when none does, it prints the `factory daemon` and `factory repo add` commands to run and exits 0. `--dry-run` registers nothing either. Does not commit, push or start the daemon (D-173, D-187). Run it from the repository's main checkout, not a linked worktree.
-- `repo add [path] [--name N]` — register a repository with the daemon (default: this one; its main worktree, with the `init --check` prerequisites met; name: its directory name, a safe path segment). `repo list [--json]` shows name and path; `repo remove <name>` is refused while the repository has an item that is not done or cancelled.
-- `status [--repo NAME] [--json]` — a `<name> main: green|red|unchecked` line per registered repository, then counts, active items, open gates, waiting items. `--repo` limits the health line and everything else to that repository (an unknown name exits 1). `--json` adds `repositories` (each repository's `main`).
+- `init [--json]` — check this machine, from any directory: Node, `git`, `omp`, `gh` login, the user config, and whether the daemon answers (`yq`/`jq` optional), each missing one with its fix. Writes nothing; exit 1 if a prerequisite is missing.
+- `repo add [path...] [--name N] [--test-cmd C] [--architecture-doc PATH | --no-architecture-doc] [--base-branch B] [--dry-run [--json]]` — register repositories with the daemon (default: this one). Each path is a repository's main checkout with a GitHub `origin` and its base branch on it. One without `.factory/config.json` gets one, and a `.factory/.gitignore`, from what is found in it; the flags override that, or change those keys of an existing config (then restart the daemon if the repository was already registered). `--name` (default: the directory name, a safe path segment), `--test-cmd` and `--architecture-doc` take one repository. One that fails a check is reported and skipped, and the exit code is 1; one already registered is not an error; no daemon is exit 2 and writes nothing. `--dry-run` also reports protection on the base branch, needs no daemon and writes nothing. Symlinked `.factory` files are refused. Does not commit or push (D-187a). `repo list [--json]` shows name and path; `repo remove <name>` is refused while the repository has an item that is not done or cancelled.
+- `status [--repo NAME] [--json]` — a `<name> main: green|red|unchecked` line per registered repository (`unchecked` until a code change is queued there; `red` holds only code changes), then counts, active items, open gates, waiting items. `--repo` limits the health line and everything else to that repository (an unknown name exits 1). `--json` adds `repositories` (each repository's `main`).
 - `show <id> [--json]` — item detail with runs and gates.
 - `brief <id>` — markdown brief of an item (children, runs, gates, latest plan proposal, last retro).
 - `add --title T [--type TYPE] [--parent id] [--project KEY] [--body BODY] [--spec path] [--tier heavy|standard|light] [--template change|plan|learn] [--test-cmd c] [--depends-on 1,2] [--ready] [--repo NAME]` — create an item; prints its id. `--repo` names the registered repository it lands in; the default is the registered repository of the current directory (none outside one), and a child added with `--parent` takes its parent's.
@@ -373,13 +380,13 @@ Then restart the daemon (Ctrl-C and `factory daemon`, or `systemctl --user resta
 
 #### Cut-over to one daemon per user
 
-Releases before 1.0.0 ran one daemon per repository, with a database, `main/`, `worktrees/`, `sessions/` and `artifacts/` under that repository's `.factory/` (D-175). Moving a machine to the one daemon is a one-time cut-over; nothing in it is automatic, and the old history is not imported (the new database starts empty, ids start again, and the old databases stay openable by the releases that wrote them):
+Releases before 0.2.0 ran one daemon per repository, with a database, `main/`, `worktrees/`, `sessions/` and `artifacts/` under that repository's `.factory/` (D-175). Moving a machine to the one daemon is a one-time cut-over; nothing in it is automatic, and the old history is not imported (the new database starts empty, ids start again, and the old databases stay openable by the releases that wrote them):
 
 1. **Finish or abandon** every in-flight run and open gate on the old daemons (`factory status` against each), merge or close their PRs.
 2. **Stop the old daemons and remove their service units** (`systemctl --user disable --now factory-<repo>`, delete the unit files, `systemctl --user daemon-reload`).
 3. **Upgrade** the program (above) and move the machine keys that were in a repository's `.factory/config.json` or `config.local.json` (`port`, `roles`, `caps`, `loop`) into the user config, `${XDG_CONFIG_HOME:-~/.config}/corgeek.net/software-factory/config.json`. A repository config that still holds one is refused.
 4. **Start the one daemon** (section 4), from any directory.
-5. **`factory repo add` each repository**, from its main checkout (a repository with an old `.factory/config.json` needs no `factory init`).
+5. **`factory repo add` each repository**, from its main checkout (it keeps an old `.factory/config.json` as it is).
 6. **Remove the old state by hand**, in each repository: `rm -rf .factory/live .factory/main .factory/worktrees .factory/sessions .factory/artifacts`, then `git worktree prune`. In a repository that tracked `.factory/factory.db`, `git rm --cached .factory/factory.db` and commit that.
 7. **Clear the old worktrees and branches** before you queue anything: the new database numbers items from 1 again, and a leftover `factory/1-1` branch or worktree makes the first item fail to start. Deleting the directories in step 6 is not enough. The factory creates its worktrees locked, and `git worktree prune` skips locked ones and never deletes branches. In each repository, first save anything you want from them (an unmerged branch, a PR you still need), then `git worktree list`; for every one under `.factory/worktrees` run `git worktree remove --force --force <path>` (the second `--force` overrides the lock), or, if the directory is already gone, `git worktree unlock <path>` and `git worktree prune`. Then delete the abandoned branches, `git branch -D $(git branch --list 'factory/*' --format='%(refname:short)')` after checking the list, and any left on `origin` (`git push origin --delete factory/<id>-<attempt>`) that you no longer need.
 **Run from a checkout instead (`factory link`).** When you are changing the factory itself, a release for every change is too slow. Link the `factory` on your PATH to a msnow-skills checkout, and every repository on the machine runs that checkout's code:
@@ -399,7 +406,7 @@ The factory needs none. If the repository already has CI, its check results are 
 
 ### 7. Release management
 
-release-please cuts releases (D-171, D-172); nobody tags by hand. It keeps a release PR open that bumps `factory/package.json` and `factory/CHANGELOG.md` from the Conventional Commit subjects on `main` that touch `factory/`: `fix(factory): …` is PATCH, `feat(factory): …` MINOR, `feat(factory)!: …` or a `BREAKING CHANGE:` footer MAJOR (a removed or renamed config key, or a DB migration older versions cannot read). Other subjects are not released; a `Release-As: X.Y.Z` footer forces a version.
+release-please cuts releases (D-171, D-172); nobody tags by hand. It keeps a release PR open that bumps `factory/package.json` and `factory/CHANGELOG.md` from the Conventional Commit subjects on `main` that touch `factory/`: `fix(factory): …` is PATCH, `feat(factory): …` MINOR, `feat(factory)!: …` or a `BREAKING CHANGE:` footer MAJOR (a removed or renamed config key, or a DB migration older versions cannot read). While the version is below 1.0.0 a breaking change is MINOR too (`bump-minor-pre-major`); 1.0.0 comes only from a `Release-As: 1.0.0` footer. Other subjects are not released; a `Release-As: X.Y.Z` footer forces a version.
 
 **Commit subjects.** Every commit subject and every pull request title in this repository is a Conventional Commit header, `type(scope): description`. The types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore` and `revert` (`factory` is the daemon's own). Three things hold the rule:
 

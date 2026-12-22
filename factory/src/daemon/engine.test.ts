@@ -317,14 +317,16 @@ test('a new main SHA is re-tested, even when it changes only .factory/factory.db
   assert.equal((engine.repositories()[0]?.main ?? undefined)?.sha, dbSha);
 });
 
-test('health refreshes on a tick with nothing dispatchable', async (t) => {
-  const { engine, pushMain, mainEvents } = setup(t);
+test('a red main is polled with nothing queued, so a fix clears it', async (t) => {
+  const { store, engine, pushMain, mainEvents } = setup(t);
   pushMain({ BROKEN: 'x' });
+  const a = store.createItem({ title: 'a', status: 'queued' });
   await engine.tick();
-  assert.equal((engine.repositories()[0]?.main ?? undefined)?.status, 'red');
+  assert.equal(engine.repositories()[0].main?.status, 'red');
+  store.transitionItem(a.id, 'queued', 'cancelled');
   const fixed = pushMain({ BROKEN: null });
   await engine.tick();
-  assert.deepEqual({ sha: (engine.repositories()[0]?.main ?? undefined)?.sha, status: (engine.repositories()[0]?.main ?? undefined)?.status }, { sha: fixed, status: 'green' });
+  assert.deepEqual([engine.repositories()[0].main?.sha, engine.repositories()[0].main?.status], [fixed, 'green']);
   assert.deepEqual(mainEvents().map((e) => e.type), ['main.red', 'main.green']);
 });
 
@@ -394,16 +396,53 @@ test('an item turning done makes the next check fetch: a dependent starts from m
   assert.equal(git(calls[0].ctx.paths.root, ['rev-parse', `factory/${b.id}-1`]), merged);
 });
 
-test('a green main is not fetched while nothing is dispatchable', async (t) => {
-  const { store, engine, pushMain } = setup(t);
-  const first = pushMain({ ok: '1' });
-  await engine.tick();
-  pushMain({ ok: '2' });
-  await engine.tick();
-  assert.equal((engine.repositories()[0]?.main ?? undefined)?.sha, first);
+test('main is not tested until a change item is queued, nor again while none is (D-46a)', async (t) => {
+  const { store, engine, calls, testRuns, pushMain } = setup(t);
+  await engine.start();
+  assert.equal(testRuns(), 0);
+  assert.equal(engine.repositories()[0].main, null);
   store.createItem({ title: 'a', status: 'queued' });
   await engine.tick();
-  assert.notEqual((engine.repositories()[0]?.main ?? undefined)?.sha, first);
+  assert.equal(testRuns(), 1);
+  assert.equal(calls.length, 1);
+  pushMain({ ok: '2' });
+  await engine.tick();
+  assert.equal(testRuns(), 1);
+});
+
+test('work that runs no repository tests starts from the fetched tip without a check, also while main is red (D-46a)', async (t) => {
+  const kinds = ['plan', 'learn', 'research', 'decision', 'design', 'external'] as const;
+  const got: ChangeContext[] = [];
+  const runner: Runner = (ctx) => { got.push(ctx); return new Promise(() => {}); };
+  const { repos, store, engine, calls, testRuns, pushMain } = setup(t, 20, false, 0, undefined, Object.fromEntries(kinds.map((k) => [k, runner])));
+  const tip = pushMain({ BROKEN: 'x' });
+  const items = kinds.map((template) => store.createItem({ title: template, status: 'queued', template }));
+  await engine.start();
+  assert.equal(got.length, kinds.length);
+  assert.equal(testRuns(), 0);
+  for (const i of items) assert.equal(git(repos.root, ['rev-parse', `factory/${i.id}-1`]), tip);
+
+  const change = store.createItem({ title: 'change', status: 'queued' });
+  await engine.tick();
+  assert.equal(engine.repositories()[0].main?.status, 'red');
+  const later = store.createItem({ title: 'later', status: 'queued', template: 'plan' });
+  await engine.tick();
+  assert.equal(store.getItem(later.id).status, 'active');
+  assert.equal(store.getItem(change.id).status, 'queued');
+  assert.equal(calls.length, 0);
+});
+
+test('a plan queued while a long main check runs does not wait for it (D-46a)', async (t) => {
+  let planned = 0;
+  const { store, engine, config, calls } = setup(t, 2, false, 0, undefined, { plan: () => { planned++; return new Promise(() => {}); } });
+  config.defaultTestCmd = 'sleep 30';
+  store.createItem({ title: 'change', status: 'queued' });
+  void engine.start();
+  await sleep(300); // the check is running and holds the forge queue
+  store.createItem({ title: 'plan', status: 'queued', template: 'plan' });
+  void engine.tick();
+  await until(() => planned === 1);
+  assert.equal(calls.length, 0);
 });
 
 test('a slot freeing while checkMain waits does not dispatch on the cached SHA', async (t) => {
@@ -545,12 +584,13 @@ test('a done to done write does not invalidate the cached base', async (t) => {
 
 test('red main keeps polling at the poll interval so main.green fires', async (t) => {
   let now = 0;
-  const { engine, pushMain, mainEvents } = setup(t, 2, false, 60_000, () => now);
+  const { store, engine, pushMain, mainEvents } = setup(t, 2, false, 60_000, () => now);
+  store.createItem({ title: 'a', status: 'queued' });
   pushMain({ BROKEN: 'x' });
   await engine.tick();
   pushMain({ BROKEN: null });
   await engine.tick();
-  assert.equal((engine.repositories()[0]?.main ?? undefined)?.status, 'red'); // within the interval: no fetch
+  assert.equal(engine.repositories()[0].main?.status, 'red'); // within the interval: no fetch
   now = 60_000;
   await engine.tick();
   assert.deepEqual(mainEvents().map((e) => e.type), ['main.red', 'main.green']);
@@ -682,6 +722,61 @@ test('a slow main check in one repository does not hold another\'s dispatch (D-1
   await held;
   await ticking;
   assert.deepEqual(calls.map(repoOf), [y.row.id, x.row.id]);
+});
+
+test('an item whose worktree cannot be created is tried again once per poll interval, and holds no slot meanwhile (D-185a)', async (t) => {
+  let time = 0;
+  const { store, engine, calls, repos } = setup(t, 1, false, 60_000, () => time);
+  const stuck = store.createItem({ title: 'stuck', status: 'queued', priority: 1 });
+  const other = store.createItem({ title: 'other', status: 'queued' });
+  git(repos.root, ['branch', `factory/${stuck.id}-1`]); // left over from an earlier database
+  await engine.start();
+  await until(() => calls.length === 1);
+  assert.equal(store.getRun(calls[0].ctx.runId).item_id, other.id);
+  store.transitionRun(calls[0].ctx.runId, 'running', 'completed'); // frees the slot
+  await engine.tick();
+  assert.equal(store.listEvents().filter((e) => e.type === 'item.updated' && e.item_id === stuck.id && e.data.status === 'active').length, 1); // one try
+  assert.equal(store.getItem(stuck.id).status, 'queued');
+
+  git(repos.root, ['branch', '-D', `factory/${stuck.id}-1`]);
+  time += 60_000;
+  await engine.tick();
+  assert.equal(store.getRun(calls[1].ctx.runId).item_id, stuck.id);
+});
+
+test('main checks run two at a time across repositories (D-185a)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-engine-'));
+  const db = openDb(join(dir, 'f.db'));
+  const bus = createBus();
+  const store = createStore(db, bus);
+  const log = join(dir, 'log');
+  writeFileSync(log, '');
+  // Each check logs its repository's name, then runs until that repository's `go` file exists.
+  const config = { ...structuredClone(DEFAULT_CONFIG), defaultTestCmd: `basename "$PWD" >> ${log}; until test -e go; do sleep 0.02; done` };
+  config.loop.maxParallel = 1;
+  const rows = ['a', 'b', 'c', 'd', 'e'].map((name) => { mkdirSync(join(dir, name)); return store.createRepository({ name, path: join(dir, name) }); });
+  const engine = createEngine({
+    store, bus, config, runSession, tickMs: 60_000, runners: { change: () => new Promise(() => {}) },
+    worktrees: { ...worktrees, pruneWorktrees: () => {}, createWorktree: () => ({ path: dir, branch: 'factory/1-1' }) },
+    openRepository: async ({ name, path }) => ({
+      config, mainDir: path, paths: { root: path, packageDir: path, sessionsDir: path, artifactsDir: path, stateDir: dir, worktreesDir: path },
+      forge: { withMain: async (fn: (m: { sha: string; path: string }) => Promise<unknown>, due: () => boolean) => (due() ? fn({ sha: name, path }) : undefined) } as unknown as ReturnType<typeof createForge>,
+    }),
+  });
+  t.after(async () => { await engine.stop(); db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const started = () => readFileSync(log, 'utf8').split('\n').filter(Boolean);
+  const finish = (name: string) => writeFileSync(join(dir, name, 'go'), '');
+
+  for (const r of rows) store.createItem({ title: r.name, status: 'queued', repository_id: r.id });
+  void engine.start();
+  await until(() => started().length === 2);
+  await sleep(200);
+  assert.equal(started().length, 2);
+  finish(started()[0]);
+  await until(() => started().length === 3);
+  for (const r of rows) finish(r.name);
+  await until(() => engine.repositories().every((r) => r.main?.status === 'green'));
+  assert.equal(started().length, 5);
 });
 
 test('D-150 per repository: a done item refetches only its own repository\'s main; a dependent in another repository starts on its cached main', async (t) => {

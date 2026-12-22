@@ -126,10 +126,10 @@ test('a daemon outside any repository serves the registered repositories, refuse
   const { child, base } = await startDaemon(['--port', '0'], daemonEnv);
   try {
     const health = async () => (await (await fetch(`${base}/api/health`)).json()) as { repositories: { name: string; path: string; main: { sha: string } | null }[] };
+    const mainSha = (name: string) => { try { return git(join(env.state, 'repos', name, 'main'), ['rev-parse', 'HEAD']); } catch { return undefined; } };
     const shaOf = (r: { root: string }) => git(r.root, ['rev-parse', 'origin/main']);
-    await waitFor(async () => (await health()).repositories.every((r) => r.main));
-    assert.deepEqual((await health()).repositories.map((r) => [r.name, r.path, r.main!.sha]), [['a', a.root, shaOf(a)], ['b', b.root, shaOf(b)]]);
-    assert.ok(existsSync(join(env.state, 'repos/a/main')));
+    await waitFor(async () => mainSha('a') === shaOf(a) && mainSha('b') === shaOf(b));
+    assert.deepEqual((await health()).repositories, [{ name: 'a', path: a.root, main: null }, { name: 'b', path: b.root, main: null }]); // up; main is tested once a change item needs it (D-46a)
 
     // A second daemon on another port, same state directory: refused before it opens the database.
     const second = spawn(process.execPath, [MAIN, '--port', '0'], { cwd: tmpdir(), stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, ...env } });
@@ -144,12 +144,12 @@ test('a daemon outside any repository serves the registered repositories, refuse
     writeFileSync(join(bin, 'gh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     writeFileSync(join(bin, 'omp'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     const port = new URL(base).port;
-    const out = execFileSync(process.execPath, [CLI, 'repo', 'add', c.root, '--name', 'c', '--port', port], {
+    const out = execFileSync(process.execPath, [CLI, 'repo', 'add', c.root, '--name', 'c', '--test-cmd', 'true', '--port', port], {
       cwd: tmpdir(), encoding: 'utf8', env: { ...process.env, ...env, PATH: `${bin}${delimiter}${process.env.PATH}` },
     });
-    assert.equal(out.trim(), `added c ${c.root}`);
-    await waitFor(async () => (await health()).repositories.find((r) => r.name === 'c')?.main);
-    assert.equal((await health()).repositories.find((r) => r.name === 'c')!.main!.sha, shaOf(c));
+    assert.equal(out.trim(), `added c ${c.root} (test command: true)`);
+    assert.ok((await health()).repositories.some((r) => r.name === 'c'));
+    assert.equal(mainSha('c'), shaOf(c));
   } finally {
     child.kill('SIGTERM');
     await once(child, 'exit');
