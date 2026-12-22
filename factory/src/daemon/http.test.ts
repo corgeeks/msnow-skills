@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -807,4 +807,54 @@ test('DELETE /api/repositories/:name is 409 while an item of the repository is o
   assert.deepEqual([r.status, r.json.error.code], [409, 'conflict']);
   store.transitionItem(item.id, 'draft', 'cancelled');
   assert.equal((await call('DELETE', '/api/repositories/a')).status, 200);
+});
+
+test('an open human gate takes files into its folder: add, replace, list, remove; nothing else gets in (D-124a)', async (t) => {
+  const { store, base, dir } = await setup(t);
+  const item = store.createItem({ title: 'mockups', status: 'active', template: 'external' });
+  const run = store.createRun({ item_id: item.id, template: 'external', attempt: 1 });
+  const wt = join(dir, 'worktrees', '1-1');
+  mkdirSync(wt, { recursive: true });
+  store.updateRun(run.id, { worktree: wt });
+  const open = (kind: string) => store.openGate({ run_id: run.id, node: kind === 'human' ? 'human_gate' : 'merge_gate', kind, question: 'q', recommendation: null });
+  const gate = open('human');
+  const folder = join(wt, `docs/factory/artifacts/${item.id}-mockups`);
+  const url = (name: string, id = gate.id) => `${base}/api/gates/${id}/folder/${name}`;
+  const put = async (u: string, body: string | Buffer<ArrayBuffer>, headers: Record<string, string> = {}) => {
+    const res = await fetch(u, { method: 'PUT', headers: { 'content-type': 'application/octet-stream', ...headers }, body });
+    return { status: res.status, json: await res.json() as any };
+  };
+  assert.deepEqual(await (await fetch(`${base}/api/gates/${gate.id}/folder`)).json(), { dir: folder, files: [] });
+
+  const bytes = Buffer.from([0x89, 0x50, 0, 0xff, 0x0a]);
+  assert.deepEqual((await put(url(encodeURIComponent('Page (final) é.png')), bytes)).json, { dir: folder, files: [{ name: 'Page (final) é.png', size: 5 }] });
+  assert.deepEqual(readFileSync(join(folder, 'Page (final) é.png')), bytes);
+  await put(url('a.txt'), 'one');
+  assert.equal((await put(url('a.txt'), 'three')).json.files.find((f: any) => f.name === 'a.txt').size, 5);
+  const del = await fetch(url('a.txt'), { method: 'DELETE', headers: { 'content-type': 'application/json' } });
+  assert.deepEqual((await del.json() as any).files.map((f: any) => f.name), ['Page (final) é.png']);
+
+  for (const name of ['..%2Fout.txt', '..', '.git', '.gitignore', 'a%5Cb', 'a%00b', '%ZZ', 'x'.repeat(201)]) assert.ok([400, 404].includes((await put(url(name), 'x')).status), name);
+  assert.equal((await put(url('big.bin'), Buffer.alloc((20 << 20) + 1)).catch(() => ({ status: 413 }))).status, 413); // the connection may drop before the reply
+  assert.equal((await put(url('x.txt'), 'x', { origin: 'http://evil.example' })).status, 403);
+  assert.equal((await put(url('x.txt'), 'x', { 'content-type': 'text/plain' })).status, 415);
+  assert.equal((await put(url('x.txt', 999), 'x')).status, 404);
+
+  // a symlink of the name is replaced, not written through; one in the folder's path refuses the write
+  writeFileSync(join(dir, 'secret'), 'mine');
+  symlinkSync(join(dir, 'secret'), join(folder, 'link.txt'));
+  assert.equal((await put(url('link.txt'), 'x')).status, 200);
+  assert.equal(readFileSync(join(dir, 'secret'), 'utf8'), 'mine');
+  rmSync(join(wt, 'docs'), { recursive: true });
+  mkdirSync(join(dir, 'outside'));
+  symlinkSync(join(dir, 'outside'), join(wt, 'docs'));
+  assert.equal((await put(url('x.txt'), 'x')).status, 409);
+  assert.deepEqual(readdirSync(join(dir, 'outside')), []);
+  rmSync(join(wt, 'docs'));
+
+  store.decideGate(gate.id, 'approve');
+  assert.equal((await put(url('late.txt'), 'x')).status, 409);
+  assert.equal((await put(url('x.txt', open('merge').id), 'x')).status, 409);
+  assert.equal(existsSync(join(wt, 'docs')), false);
+  assert.deepEqual(readdirSync(join(dir, 'worktrees')), ['1-1']); // no upload left behind
 });

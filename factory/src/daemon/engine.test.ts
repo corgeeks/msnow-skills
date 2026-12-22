@@ -317,16 +317,24 @@ test('a new main SHA is re-tested, even when it changes only .factory/factory.db
   assert.equal((engine.repositories()[0]?.main ?? undefined)?.sha, dbSha);
 });
 
-test('a red main is polled with nothing queued, so a fix clears it', async (t) => {
-  const { store, engine, pushMain, mainEvents } = setup(t);
+test('a red main is tested again only while a change waits for it, whatever is pushed meanwhile (D-46a)', async (t) => {
+  const { store, engine, calls, testRuns, pushMain, mainEvents } = setup(t);
   pushMain({ BROKEN: 'x' });
   const a = store.createItem({ title: 'a', status: 'queued' });
   await engine.tick();
   assert.equal(engine.repositories()[0].main?.status, 'red');
+  assert.equal(testRuns(), 1);
   store.transitionItem(a.id, 'queued', 'cancelled');
+  pushMain({ more: '1' });
+  await engine.tick();
   const fixed = pushMain({ BROKEN: null });
   await engine.tick();
+  assert.equal(testRuns(), 1);
+  store.createItem({ title: 'b', status: 'queued' });
+  await engine.tick();
   assert.deepEqual([engine.repositories()[0].main?.sha, engine.repositories()[0].main?.status], [fixed, 'green']);
+  assert.equal(testRuns(), 2);
+  assert.equal(calls.length, 1);
   assert.deepEqual(mainEvents().map((e) => e.type), ['main.red', 'main.green']);
 });
 

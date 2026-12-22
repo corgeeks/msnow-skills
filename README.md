@@ -218,7 +218,7 @@ You can also write `.factory/config.json` in the repository root yourself, befor
 ```
 
 - `git` — `baseBranch` (default `main`) is the branch of `origin` that items are built from and merged into.
-- `defaultTestCmd` — the test step for a code change (`change` item) without its own `--test-cmd`. Runs in the item's worktree. It is also the check of the base branch itself, which must pass before a code change starts; the daemon runs it only when a code change is queued, once per commit. Planning, research, decisions and designs never run it and never wait for it. **It is killed after 10 minutes and counts as failed**, so for a repository whose full suite takes longer, use a quick subset (build, lint, unit tests) and leave the full suite to CI.
+- `defaultTestCmd` — the test step for a code change (`change` item) without its own `--test-cmd`. Runs in the item's worktree. It is also the check of the base branch itself, which must pass before a code change starts; the daemon runs it only while a code change is waiting, once per commit, for at most two repositories at a time (or `loop.maxParallel`, if higher). Planning, research, decisions and designs never run it and never wait for it. **It is killed after 10 minutes and counts as failed**, so for a repository whose full suite takes longer, use a quick subset (build, lint, unit tests) and leave the full suite to CI.
 - `architectureDoc` — repo-relative path of the design doc the planner reads, or `null` for none. The default points at this repository's doc, so set it or `null`.
 - `sessions` — optional list of session profiles (skills, extensions, persona text); see [the architecture doc](docs/factory/architecture.md).
 

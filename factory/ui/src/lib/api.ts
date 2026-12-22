@@ -1,5 +1,5 @@
-import type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateView, GateActionView, Direction, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, RepositoryHealth, ActiveRun, ProjectSummary } from '../../../src/shared/types.ts';
-export type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateView, GateActionView, Direction, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, RepositoryHealth, ActiveRun, ProjectSummary };
+import type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateView, GateActionView, GateFolder, Direction, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, RepositoryHealth, ActiveRun, ProjectSummary } from '../../../src/shared/types.ts';
+export type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateView, GateActionView, GateFolder, Direction, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, RepositoryHealth, ActiveRun, ProjectSummary };
 
 export type Path<T> = string & { readonly __response: T }; // phantom: ties a URL to its response type
 const path = <T>(p: string) => p as Path<T>;
@@ -25,8 +25,8 @@ export class ApiError extends Error {
   }
 }
 
-export async function fetchJson<T>(url: Path<T>, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(url, { signal });
+async function request<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
   const body = await res.json().catch(() => undefined);
   if (!res.ok) {
     const e = body?.error;
@@ -34,27 +34,23 @@ export async function fetchJson<T>(url: Path<T>, signal?: AbortSignal): Promise<
   }
   return body as T;
 }
+const JSON_TYPE = { 'content-type': 'application/json' };
 
-export async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  const data = await res.json().catch(() => undefined);
-  if (!res.ok) {
-    const e = data?.error;
-    throw new ApiError(res.status, e?.code ?? 'http_error', e?.message ?? `${res.status} ${res.statusText}`);
-  }
-  return data as T;
-}
+export const fetchJson = <T>(url: Path<T>, signal?: AbortSignal) => request<T>(url, { signal });
+
+export const postJson = <T>(url: string, body: unknown) => request<T>(url, { method: 'POST', headers: JSON_TYPE, body: JSON.stringify(body) });
 
 /** Changes an item's title or body (`PATCH /api/items/:id`). The page refetches on the `item.updated` event. */
-export async function patchItem(id: number, patch: { title?: string; body?: string }): Promise<WorkItem> {
-  const res = await fetch(`/api/items/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch) });
-  const data = await res.json().catch(() => undefined);
-  if (!res.ok) {
-    const e = data?.error;
-    throw new ApiError(res.status, e?.code ?? 'http_error', e?.message ?? `${res.status} ${res.statusText}`);
-  }
-  return data as WorkItem;
-}
+export const patchItem = (id: number, patch: { title?: string; body?: string }) =>
+  request<WorkItem>(`/api/items/${id}`, { method: 'PATCH', headers: JSON_TYPE, body: JSON.stringify(patch) });
+
+const folderUrl = (gateId: number, name?: string) => `/api/gates/${gateId}/folder${name === undefined ? '' : `/${encodeURIComponent(name)}`}`;
+/** The files of an open human gate (D-124a); each call answers with the folder as it is now. */
+export const gateFolder = {
+  read: (gateId: number) => request<GateFolder>(folderUrl(gateId)),
+  add: (gateId: number, name: string, file: File) => request<GateFolder>(folderUrl(gateId, name), { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: file }),
+  remove: (gateId: number, name: string) => request<GateFolder>(folderUrl(gateId, name), { method: 'DELETE', headers: JSON_TYPE }),
+};
 
 /** An item's text can be edited until work on it starts: a run reads the title and body at every step. */
 export const EDITABLE: readonly ItemStatus[] = ['draft', 'ready'];

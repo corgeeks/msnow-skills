@@ -7,6 +7,7 @@ import { formatBytes, formatTime } from '@/lib/format';
 import { TONE } from '@/components/status-badge';
 import { InlineMarkdown, Markdown } from '@/components/markdown';
 import { decideGate, type Direction, type GateActionView, type GateView } from '@/lib/api';
+import { GateFiles } from '@/components/runs/gate-files';
 import { gateDocument } from '@/lib/gate-document';
 import { nodeLabelOf } from '@/lib/templates';
 
@@ -191,7 +192,8 @@ export function GateCard({ gate, context, template }: { gate: GateView; context?
           {gate.closed_at !== null && <> · closed {formatTime(gate.closed_at)}</>}
         </p>
         {gate.closed_at !== null && gate.note && <div><p className="font-medium">Note:</p><Markdown text={gate.note} inert /></div>}
-        {gate.closed_at === null && <DecisionForm gate={gate} />}
+        {open && gate.kind === 'human' && <GateFiles gateId={gate.id} />}
+        {open && <DecisionForm gate={gate} />}
       </CardContent>
     </Card>
   );

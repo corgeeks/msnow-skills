@@ -66,6 +66,8 @@ export const isCostGate = (g: Gate) => g.kind === 'failure' && /^Item #\d+ has s
 /** A file attached to a gate (D-112); served by GET /api/artifacts/:id. */
 export interface GateArtifact { id: number; gate_id: number; name: string; mime: string; size: number; sha256: string }
 export interface GateWithPr extends Gate { pr_number: number | null; pr_url: string | null; artifacts: GateArtifact[] }
+/** The files a person has put in an open human gate's folder (D-124a); `dir` is absolute, names are relative to it. */
+export interface GateFolder { dir: string; files: { name: string; size: number }[] }
 /** One entry of an open gate's `actions` (GET /api/gates, GET /api/runs/:id). `eligible` is false only for a forward the daemon would refuse, with its `reason`. */
 export interface GateActionView {
   direction: Direction; label: string; decision: GateDecision; eligible: boolean; reason?: string;
