@@ -218,6 +218,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     await mergeKids(f, parent.id, 2);
     const gate = await featureGate(f);
     await f.forge.mergePr(3, (await f.forge.prState(3)).headRefOid); // the owner, on GitHub
+    f.git(['fetch', '-q', 'origin']);
     const merged = f.git(['rev-parse', 'origin/main']);
     await f.decide(gate.id, 'approve');
     await waitFor(() => f.store.getItem(parent.id).status === 'done');
@@ -695,6 +696,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     await f.decide((await nextGate('merge')).id, 'approve'); // change
     const changePrompt = await build(4);
     for (const dir of [kept, keptDecision]) assert.ok(changePrompt.includes(`outputs: ${dir}/ — README.md`), dir);
+    await f.decide((await nextGate('feature')).id, 'approve'); // D-196: the feature branch lands on main through one PR
     await waitFor(() => f.store.getItem(parent.id).status === 'done');
     assert.deepEqual(f.store.getChildren(parent.id).map((k) => k.status), ['done', 'done', 'done']);
   });
