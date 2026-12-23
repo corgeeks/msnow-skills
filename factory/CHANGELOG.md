@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.0](https://github.com/corgeeks/msnow-skills/compare/factory-v0.2.0...factory-v0.3.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* **factory:** `factory init` no longer takes --check, --test-cmd, --architecture-doc, --no-architecture-doc, --base-branch, --dry-run or --force; use `factory repo add` and its flags. `factory repo add` needs a running daemon.
+
+### Features
+
+* **factory:** [#199](https://github.com/corgeeks/msnow-skills/issues/199) health reports each repository's settings, and an event when one goes down or recovers ([#169](https://github.com/corgeeks/msnow-skills/issues/169)) ([6b7dde3](https://github.com/corgeeks/msnow-skills/commit/6b7dde34610ce5235b38fa5635da41f861991fb3))
+* **factory:** [#200](https://github.com/corgeeks/msnow-skills/issues/200) Repositories page, and one header line instead of a pill per repository ([#171](https://github.com/corgeeks/msnow-skills/issues/171)) ([e227efe](https://github.com/corgeeks/msnow-skills/commit/e227efe6ed228cc6c49163ec96e55435c299cf96))
+* **factory:** add files at a human gate, copy prompts, and test a red main only when a change waits ([#157](https://github.com/corgeeks/msnow-skills/issues/157)) ([5a754c6](https://github.com/corgeeks/msnow-skills/commit/5a754c6e9db15d5b46a89ddc7995ef31f31efa9b))
+* **factory:** factory init checks the machine, repo add sets up many repositories ([#154](https://github.com/corgeeks/msnow-skills/issues/154)) ([bdd823c](https://github.com/corgeeks/msnow-skills/commit/bdd823ce0d046d0f882737fdb4f5deba8d32f6e8))
+
 ## [0.2.0](https://github.com/corgeeks/msnow-skills/compare/factory-v0.1.0...factory-v0.2.0) (2026-12-22)
 
 
