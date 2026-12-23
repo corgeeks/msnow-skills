@@ -2,6 +2,7 @@
 // Two repositories (D-175): msnow-skills (main green) and gate-render (main unchecked; red with --main-red).
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { crc32, deflateSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -10,6 +11,7 @@ import { createBus } from '../src/daemon/bus.ts';
 import { createStore } from '../src/daemon/store.ts';
 import { DEFAULT_CONFIG } from '../src/shared/config.ts';
 import { oneRepository } from './fixtures/served.ts';
+import { outputDir } from '../src/daemon/artifacts.ts';
 import { createApiServer } from '../src/daemon/http.ts';
 import { knownIn, learnMarkdown, type Challenge, type Learn } from '../src/daemon/template-learn.ts';
 import { planMarkdown } from '../src/daemon/template-plan.ts';
@@ -77,6 +79,25 @@ const res = await fetch(`${base}/api/items/batch`, {
 });
 if (!res.ok) throw new Error(`batch failed: ${res.status} ${await res.text()}`);
 const { ids } = (await res.json()) as BatchResult;
+
+// D-192: `t1` keeps a folder (D-191); `rs` keeps the committed one below: a README with a relative image and link, a PNG, a name with spaces and `·`, and a remote image that must not load.
+const png = (w: number, h: number, rgb: [number, number, number]) => {
+  const chunk = (type: string, data: Buffer) => {
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const out = Buffer.alloc(body.length + 8);
+    out.writeUInt32BE(data.length, 0); body.copy(out, 4); out.writeUInt32BE(crc32(body), body.length + 4);
+    return out;
+  };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr.writeUInt8(8, 8); ihdr.writeUInt8(2, 9);
+  const row = Buffer.concat([Buffer.from([0]), Buffer.from(Array.from({ length: w }, () => rgb).flat())]);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(Buffer.concat(Array(h).fill(row)))), chunk('IEND', Buffer.alloc(0))]);
+};
+const kept = outputDir(dir, ids.t1);
+mkdirSync(join(kept, 'raw'), { recursive: true });
+writeFileSync(join(kept, 'README.md'), '# Scaffold notes\n\n![the chosen direction](shot.png)\n\n![remote](https://example.test/tracker.png)\n\nRaw numbers: [survey · v2.csv](<raw/survey · v2.csv>), and the [mock](mock.html).\n');
+writeFileSync(join(kept, 'shot.png'), png(240, 120, [40, 120, 200]));
+writeFileSync(join(kept, 'mock.html'), '<h1>mock</h1>');
+writeFileSync(join(kept, 'raw', 'survey · v2.csv'), 'a,b\n1,2\n');
 
 const now = () => new Date().toISOString();
 const pr = (n: number) => ({ pr_number: n, pr_url: `https://github.com/corgeeks/msnow-skills/pull/${n}` });
