@@ -351,7 +351,7 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null; a
   };
   f.ctx = {
     runId: run.id, stopped: () => f.stop, store, bus, config, paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts'), stateDir: join(repos.dir, 'state') },
-    worktrees, forge,
+    worktrees, forge, forgeOf: () => undefined,
     runSession: (prompt: string, opts: SessionOptions) => {
       const role = opts.model === config.roles.executor.standard ? 'build' : 'review';
       const n = ++counts[role];

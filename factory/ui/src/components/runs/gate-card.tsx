@@ -78,6 +78,11 @@ function DecisionForm({ gate }: { gate: GateView }) {
   const [error, setError] = useState<string>();
   const [confirmStop, setConfirmStop] = useState(false);
   const [addToRepo, setAddToRepo] = useState(false);
+  // D-195: a plan gate's landing, prefilled with the default; sent only when the person changes it.
+  const proposed = gate.landing?.branch ?? '';
+  const [branch, setBranch] = useState(proposed);
+  const [onBase, setOnBase] = useState(false);
+  const chosen: string | null | undefined = !gate.landing ? undefined : onBase || !branch.trim() ? (gate.landing.branch === null ? undefined : null) : branch.trim() === proposed ? undefined : branch.trim();
   const isLearn = gate.kind === 'learn';
   const actions = (isLearn ? LEARN_ACTIONS : gate.actions ?? []).filter((a) => a.eligible);
   const required = actions.filter((a) => a.noteRequired).map((a) => a.label);
@@ -85,7 +90,7 @@ function DecisionForm({ gate }: { gate: GateView }) {
     setPending(true);
     setError(undefined);
     try {
-      await decideGate(gate.id, direction, note.trim(), direction === 'forward' && addToRepo);
+      await decideGate(gate.id, direction, note.trim(), direction === 'forward' && addToRepo, direction === 'forward' ? chosen : undefined);
       setConfirmStop(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e)); // the card itself closes via the SSE refetch
@@ -106,6 +111,19 @@ function DecisionForm({ gate }: { gate: GateView }) {
           <input type="checkbox" checked={addToRepo} disabled={pending} onChange={(e) => setAddToRepo(e.target.checked)} />
           Add to the repository: with {isAccept(gate) ? 'Accept' : 'Collect files'}, also queue a change that commits the folder to <code className="font-mono">docs/factory/artifacts/</code> through a PR
         </label>
+      )}
+      {gate.landing && (
+        <div className="space-y-1 text-xs">
+          <label className="flex flex-wrap items-center gap-2">
+            Children land on
+            <input aria-label={`Branch for gate #${gate.id}`} className="border-input bg-background rounded border px-2 py-1 font-mono" value={onBase ? '' : branch} placeholder="the base branch"
+              disabled={pending || onBase} onChange={(e) => setBranch(e.target.value)} />
+          </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={onBase} disabled={pending} onChange={(e) => setOnBase(e.target.checked)} />
+            Land on the base branch: each child merges into its repository's base branch, and no branch is created
+          </label>
+        </div>
       )}
       <ul className="space-y-3">
         {actions.map((a) => {
@@ -137,7 +155,7 @@ function DecisionForm({ gate }: { gate: GateView }) {
       <details className="text-muted-foreground">
         <summary className="cursor-pointer">or from the CLI</summary>
         <div className="mt-1 flex flex-col gap-1">
-          {actions.map((a) => <code key={a.direction} className="select-all bg-muted rounded px-2 py-1 font-mono">factory {a.direction} {gate.id}{a.direction === 'forward' && addToRepo ? ' --add-to-repo' : ''}</code>)}
+          {actions.map((a) => <code key={a.direction} className="select-all bg-muted rounded px-2 py-1 font-mono">factory {a.direction} {gate.id}{a.direction === 'forward' && addToRepo ? ' --add-to-repo' : ''}{a.direction === 'forward' && chosen !== undefined ? (chosen === null ? ' --base' : ` --branch ${chosen}`) : ''}</code>)}
         </div>
       </details>
     </div>

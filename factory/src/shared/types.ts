@@ -37,6 +37,8 @@ export interface WorkItem {
   base_branch: string | null;
   /** The registered repository this item lands in (D-175); `repository` is its name. Both null when none is set. */
   repository_id: number | null; repository: string | null;
+  /** D-195: the repositories (a JSON array of names) in which the factory created `base_branch` when a plan gate created children; null when it created it nowhere. */
+  feature_branch: string | null;
 }
 export interface Run {
   id: number; item_id: number; template: string; attempt: number; status: RunStatus;
@@ -60,6 +62,8 @@ export interface Gate {
   decision: GateDecision | null; note: string | null;
   /** D-193, D-194: 1 when an Accept or human gate went forward with Add to the repository; 0 otherwise. Absent only on a gate built outside the store. */
   add_to_repo?: 0 | 1;
+  /** D-195: a plan gate's Create children landing: null for the default, '' for each repository's base branch, else that branch. Absent only on a gate built outside the store. */
+  branch?: string | null;
 }
 // Cost gates are failure gates told apart by this question prefix; they must not raise the build/review attempt budgets.
 export const costGatePrefix = (itemId: number) => `Item #${itemId} has spent $`;
@@ -81,7 +85,8 @@ export interface GateActionView {
  */
 export interface GateDocument { dir: string; head_sha: string; readme: string | null; files: { path: string; size: number }[] }
 /** A gate as the API returns it: `actions` while open (empty for a learn gate), `taken` once closed; a research gate's `document` while its commit is on this clone. */
-export interface GateView extends GateWithPr { actions?: GateActionView[]; taken?: { direction: Direction; label: string }; document?: GateDocument }
+/** `landing` (D-195): an open plan gate's default for Create children, the branch (null: each repository's base branch); absent on a plan gate opened before D-195. */
+export interface GateView extends GateWithPr { actions?: GateActionView[]; taken?: { direction: Direction; label: string }; document?: GateDocument; landing?: { branch: string | null } }
 export interface FactoryEvent {
   seq: number; item_id: number | null; run_id: number | null; node: string | null;
   type: EventType; data: Record<string, unknown>; at: string;

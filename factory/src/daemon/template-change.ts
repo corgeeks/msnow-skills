@@ -21,6 +21,8 @@ export interface ChangeContext {
   runSession: typeof runSession;
   worktrees: Pick<typeof Worktrees, 'commitAll' | 'commitsAhead' | 'headSha' | 'isClean' | 'resetHard' | 'removeWorktree'>;
   forge: Forge;
+  /** D-195: the forge of a registered repository, undefined while it is not served (a plan creates its feature branch in each repository its children land in). */
+  forgeOf: (repositoryId: number) => Forge | undefined;
 }
 
 export const INTERRUPTED = 'interrupted by daemon restart';

@@ -212,7 +212,7 @@ export function createEngine(deps: EngineDeps) {
     const why = nowhere(run.repository_id);
     if (why) return failRun(runId, why);
     const { config: rc, paths, forge } = contextOf(run.repository_id)!.setup!;
-    const p = runner({ store, bus, runSession: deps.runSession, worktrees: wt, config: rc, paths, forge, runId, stopped: () => stopped })
+    const p = runner({ store, bus, runSession: deps.runSession, worktrees: wt, config: rc, paths, forge, forgeOf: (id) => contextOf(id)?.setup?.forge, runId, stopped: () => stopped })
       .catch((e) => log(`run ${runId} failed`, e))
       .finally(() => inFlight.delete(runId));
     inFlight.set(runId, p);

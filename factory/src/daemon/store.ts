@@ -19,7 +19,7 @@ export class NotFoundError extends Error { readonly code = 'not_found'; }
 export type NewItem = Omit<BatchItem, 'ref' | 'parent_ref' | 'depends_on_refs'> & {
   parent_id?: number | null; depends_on?: number[];
 };
-export type ItemPatch = Partial<Pick<WorkItem, 'type' | 'title' | 'body' | 'spec_path' | 'tier' | 'test_cmd' | 'priority' | 'template' | 'project_key' | 'base_branch' | 'repository_id'>>;
+export type ItemPatch = Partial<Pick<WorkItem, 'type' | 'title' | 'body' | 'spec_path' | 'tier' | 'test_cmd' | 'priority' | 'template' | 'project_key' | 'base_branch' | 'repository_id' | 'feature_branch'>>;
 export interface NewProject { key: string; name: string; description?: string }
 export interface NewRun { item_id: number; template: string; attempt?: number; base_branch?: string | null }
 export type RunPatch = Partial<Pick<Run, 'branch' | 'worktree' | 'pr_number' | 'pr_url' | 'head_sha' | 'cost_usd' | 'started_at' | 'ended_at'>>;
@@ -32,7 +32,7 @@ export interface NewGate {
 
 const NOW = `strftime('%Y-%m-%dT%H:%M:%fZ','now')`;
 const CLOSED: Record<ItemStatus, boolean> = { draft: false, ready: false, queued: false, active: false, blocked: false, done: true, cancelled: true };
-const ITEM_COLS = ['type', 'title', 'body', 'spec_path', 'tier', 'test_cmd', 'priority', 'template', 'base_branch', 'repository_id'] as const;
+const ITEM_COLS = ['type', 'title', 'body', 'spec_path', 'tier', 'test_cmd', 'priority', 'template', 'base_branch', 'repository_id', 'feature_branch'] as const;
 // Items and runs are read with their repository's name (D-175): `repository` is what the API shows, `repository_id` what the store writes.
 const ITEM_SELECT = `SELECT w.*, (SELECT name FROM repositories WHERE id = w.repository_id) AS repository FROM work_items w`;
 const RUN_SELECT = `SELECT r.*, (SELECT name FROM repositories WHERE id = r.repository_id) AS repository FROM runs r`;
@@ -461,11 +461,11 @@ export function createStore(db: DatabaseSync, bus: Bus) {
         return gate;
       });
     },
-    /** `addToRepo`: D-193, D-194, Add to the repository of an Accept or human gate. */
-    decideGate(id: number, decision: GateDecision, note?: string, addToRepo = false): Gate {
+    /** `addToRepo`: D-193, D-194, Add to the repository of an Accept or human gate. `branch` (D-195): a plan gate's landing, null for each repository's base branch; absent, the default. */
+    decideGate(id: number, decision: GateDecision, note?: string, addToRepo = false, branch?: string | null): Gate {
       return mutate(() => {
-        const res = db.prepare(`UPDATE gates SET decision = ?, note = ?, add_to_repo = ?, closed_at = ${NOW} WHERE id = ? AND closed_at IS NULL`)
-          .run(decision, note ?? null, addToRepo ? 1 : 0, id);
+        const res = db.prepare(`UPDATE gates SET decision = ?, note = ?, add_to_repo = ?, branch = ?, closed_at = ${NOW} WHERE id = ? AND closed_at IS NULL`)
+          .run(decision, note ?? null, addToRepo ? 1 : 0, branch === undefined ? null : branch ?? '', id);
         const gate = getGate(id);
         if (res.changes !== 1) throw new ConflictError(`gate ${id} is already closed`);
         emit('gate.closed', { item_id: getRun(gate.run_id).item_id, run_id: gate.run_id, node: gate.node },
