@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { gateFolder, type GateFolder } from '@/lib/api';
 import { formatBytes } from '@/lib/format';
+import { isImage } from '@/lib/gate-document';
 import { cn } from '@/lib/utils';
 
 const MAX_MIB = 20; // the daemon's limit per file
 
 const filesOf = (t: DataTransfer | null) => [...(t?.files ?? [])];
-const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i;
 /** The URL of a file in the folder when the daemon serves it (D-194: the item's kept folder); each path segment encoded. */
 const fileUrl = (f: GateFolder, name: string) => f.base && f.base + name.split('/').map(encodeURIComponent).join('/');
 
@@ -95,7 +95,7 @@ export function GateFiles({ gateId }: { gateId: number }) {
               {!f.name.includes('/') && (
                 <Button size="xs" variant="ghost" aria-label={`Remove ${f.name}`} onClick={() => { setErrors([]); gateFolder.remove(gateId, f.name).then(show, (e) => fail(f.name, e)); }}>Remove</Button>
               )}
-              {IMAGE.test(f.name) && fileUrl(folder, f.name) && <img src={fileUrl(folder, f.name)} alt={f.name} loading="lazy" className="basis-full max-h-64 max-w-full object-contain" />}
+              {isImage(f.name) && fileUrl(folder, f.name) && <img src={fileUrl(folder, f.name)} alt={f.name} loading="lazy" className="basis-full max-h-64 max-w-full rounded border bg-white object-contain" />}
             </li>
           ))}
         </ul>

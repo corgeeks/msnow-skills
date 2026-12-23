@@ -12,6 +12,8 @@ import { BodyEditor } from '@/components/items/body-editor';
 import { IssueTable } from '@/components/items/issue-table';
 import { Stack, Inline, Surface } from '@/components/layout';
 import { Markdown } from '@/components/markdown';
+import { OutputsDocument } from '@/components/outputs-document';
+import { outputsView } from '@/lib/gate-document';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
@@ -128,22 +130,25 @@ function Page() {
 
       {outputs && (
         <Surface title="Outputs">
-          <Stack space="100">
-            {outputs.readme !== null && <Markdown text={outputs.readme} inert />}
-            <ul className="text-sm">
-              {outputs.files.map((f) => {
-                const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/');
-                // D-191: a kept folder's files come from the daemon; a committed one's from GitHub's blob/main view (D-126).
-                const href = outputs.stored ? `/api/items/${item.id}/outputs/${enc(f)}` : repo && `${repo}/blob/main/${enc(`${outputs.dir}/${f}`)}`;
-                return (
-                  <li key={f}>
-                    {href ? <a href={href} target="_blank" rel="noreferrer" className={linkCls}>{f}</a> : f}
-                  </li>
-                );
-              })}
-              {outputs.more > 0 && <li className="text-muted-foreground">and {outputs.more} more</li>}
-            </ul>
-          </Stack>
+          {outputs.stored
+            ? <OutputsDocument view={outputsView({ readme: outputs.readme, files: outputs.files.map((path) => ({ path })), base: `/api/items/${item.id}/outputs/` })} label="Outputs document" dir={outputs.dir} more={outputs.more} />
+            : (
+              <Stack space="100">
+                {outputs.readme !== null && <Markdown text={outputs.readme} inert />}
+                <ul className="text-sm">
+                  {outputs.files.map((f) => {
+                    // A folder committed before D-191: GitHub's blob/main view (D-126).
+                    const href = repo && `${repo}/blob/main/${`${outputs.dir}/${f}`.split('/').map(encodeURIComponent).join('/')}`;
+                    return (
+                      <li key={f}>
+                        {href ? <a href={href} target="_blank" rel="noreferrer" className={linkCls}>{f}</a> : f}
+                      </li>
+                    );
+                  })}
+                  {outputs.more > 0 && <li className="text-muted-foreground">and {outputs.more} more</li>}
+                </ul>
+              </Stack>
+            )}
         </Surface>
       )}
 
