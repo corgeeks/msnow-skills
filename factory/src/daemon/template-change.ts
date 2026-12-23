@@ -1,9 +1,9 @@
 import { spawn } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { git, gitBlob, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
-import { artifactDir, fence, MAX_FILE, oneLine, outputDir, priorOutputs, prTitle, storeFromCommit, type ArtifactProfile } from './artifacts.ts';
+import { artifactDir, CONVENTIONAL_HEADER, fence, MAX_FILE, oneLine, outputDir, priorOutputs, prTitle, storeFromCommit, storeFromFolder, symlinked, type ArtifactProfile } from './artifacts.ts';
 import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, render, templateBrief, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
 import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
@@ -41,10 +41,10 @@ export type Step =
   | { kind: 'open_cost_gate'; node: 'build' | 'review' | 'options'; spent: number; cap: number }
   | { kind: 'options' | 'open_decision_gate'; row?: NodeRun } // D-122 options phase
   | { kind: 'revive'; row: NodeRun } // interrupted merge_gate or decision_gate row: back to running, then re-derive
-  | { kind: 'open_human_gate' | 'collect'; iteration: number; row?: NodeRun } // D-124 external
+  | { kind: 'open_human_gate' | 'collect'; iteration: number; row?: NodeRun } // D-124, D-194 external
   | { kind: 'wait' | 'finalize' | 'stop' | 'retro' | 'done' | 'reject' }; // reject: a rejected decision or human gate
 
-type Out = { main_sha?: string; pre_sha?: string; rules?: string; head_sha?: string; dir?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string; tail?: string };
+type Out = { main_sha?: string; pre_sha?: string; kept?: string; rules?: string; head_sha?: string; dir?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string; tail?: string };
 const MERGE = GATE_ACTIONS.merge.forward!.label;
 const ACCEPT = GATE_ACTIONS.research.forward!.label;
 /** Waits between attempts of a merge that failed for a reason other than a conflict (a forge error); tests shorten it. */
@@ -237,7 +237,11 @@ function afterMergeGate(rows: NodeRun[], gates: Gate[], mg: NodeRun, changes: St
   return g.decision === 'changes' ? changes : { kind: 'stop' };
 }
 
-/** D-124. Pure: the next step for an `external` run. Iteration n is one human gate and its collect; Request changes or a refused collect starts n + 1. */
+/**
+ * D-124, D-194. Pure: the next step for an `external` run. Iteration n is one human gate and its collect; a refused collect starts n + 1.
+ * A passing collect keeps the folder (its output names it, `kept`) and the run finishes; a run that opened a PR before D-194 (its collect
+ * committed, no `kept`) goes on to the PR and merge gate, whose Request changes starts n + 1.
+ */
 export function nextExternalStep({ run, nodeRuns, gates, retro }: StepInput): Step {
   const terminal = run.status === 'completed' || run.status === 'cancelled' || run.status === 'failed';
   const interrupted = nodeRuns.find((n) => n.status === 'failed' && n.output === INTERRUPTED);
@@ -255,7 +259,9 @@ export function nextExternalStep({ run, nodeRuns, gates, retro }: StepInput): St
   if (mg) return afterMergeGate(nodeRuns, gates, mg, { kind: 'open_human_gate', iteration: it + 1 });
   if (lastRow(nodeRuns, 'pr', it)?.status === 'completed') return { kind: 'open_merge_gate', iteration: it };
   const collect = lastRow(nodeRuns, 'collect', it);
-  if (collect) return collect.status === 'completed' ? { kind: 'pr', iteration: it } : { kind: 'open_human_gate', iteration: it + 1 };
+  if (collect) return collect.status !== 'completed' ? { kind: 'open_human_gate', iteration: it + 1 } : parse(collect.output).kept ? { kind: 'finalize' }
+    // a collect that committed before D-194 with no pr row yet: collected again, into the store, never published
+    : nodeRuns.some((n) => n.node === 'pr') ? { kind: 'pr', iteration: it } : { kind: 'collect', iteration: it, row: collect };
   const hg = lastRow(nodeRuns, 'human_gate', it)!;
   const g = rowGate(nodeRuns, gates, 'human_gate');
   if (!g) return { kind: 'open_human_gate', iteration: it, row: hg.status === 'running' ? hg : undefined };
@@ -264,17 +270,55 @@ export function nextExternalStep({ run, nodeRuns, gates, retro }: StepInput): St
 
 const ASK = 'put the results in ';
 const ASK_END = '/, then approve';
-/** The folder the first human gate asked for, which a later title edit must not move (the gate's question is the record); the item's own folder before any gate. */
-export const humanDir = (gates: Gate[], w: string, i: WorkItem): string => {
+/**
+ * D-194: the folder a run's human gates ask for, `join(root, rel)`: item `id`'s kept folder `<state>/outputs/<id>/` (root `<state>/outputs`), or,
+ * when the run's first human gate was opened before D-194, the folder in worktree `w` its question named (root `w`), read back from the question
+ * so that a later title edit never moves it. Only the question's closing instruction counts (a first gate's question ends with it), so a title
+ * that quotes a worktree path never names the folder, and a `rel` that could leave `w` is ignored. No symlink may stand in `rel`.
+ */
+export const humanFolder = (gates: Gate[], w: string, id: number, stateDir: string): { root: string; rel: string } => {
   const q = gates.find((g) => g.node === 'human_gate')?.question ?? '';
-  const at = q.lastIndexOf(`${ASK}${w}/`);
-  const end = at < 0 ? -1 : q.indexOf(ASK_END, at);
-  return end < 0 ? artifactDir(i) : q.slice(at + ASK.length + w.length + 1, end);
+  const at = q.lastIndexOf(ASK);
+  const rel = w && at >= 0 && q.startsWith(`${ASK}${w}/`, at) && q.endsWith(ASK_END) ? q.slice(at + ASK.length + w.length + 1, -ASK_END.length) : '';
+  if (rel && rel.split('/').every((p) => p !== '' && p !== '.' && p !== '..')) return { root: w, rel };
+  return { root: dirname(outputDir(stateDir, id)), rel: String(id) };
 };
 
 const MAX_LISTED = 50;
 /**
- * D-124: what a human put in the worktree, judged on the exact tree that would be committed (`tree`) against the branch point:
+ * D-194: what a person put in folder `rel` under `root`, checked in place: at least one regular file, and none that the kept folder could not
+ * show or keep (a symlink, a FIFO or other special file, a nested repository, a file over MAX_FILE). Any file name is allowed. `files` are relative to the folder.
+ */
+export function checkFolder(root: string, rel: string): { reasons: string[]; files: string[] } {
+  const abs = join(root, rel);
+  const parts = rel.split('/');
+  const link = symlinked(root, ...parts.map((_, i) => join(root, ...parts.slice(0, i + 1))));
+  if (link) return { reasons: [`${link} is a symlink`], files: [] };
+  const files: string[] = [];
+  const odd: string[] = [];
+  const walk = (sub: string) => {
+    let entries;
+    try { entries = readdirSync(join(abs, sub), { withFileTypes: true }); } catch (e) {
+      if (sub || (e as NodeJS.ErrnoException).code !== 'ENOENT') odd.push(`${JSON.stringify(sub || '.')} cannot be read: ${(e as NodeJS.ErrnoException).code ?? 'error'}`);
+      return;
+    }
+    for (const e of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const p = sub ? `${sub}/${e.name}` : e.name;
+      if (e.name === '.git') odd.push(`${JSON.stringify(sub || '.')} is a repository`);
+      else if (e.isDirectory()) walk(p);
+      else if (e.isSymbolicLink()) odd.push(`${JSON.stringify(p)} is a symlink`);
+      else if (!e.isFile()) odd.push(`${JSON.stringify(p)} is not a regular file`);
+      else if (statSync(join(abs, p)).size > MAX_FILE) odd.push(`${JSON.stringify(p)} is over ${MAX_FILE >> 20} MiB`);
+      else files.push(p);
+    }
+  };
+  walk('');
+  const reasons = [...(files.length ? [] : [`no files in ${abs}/`]), ...odd.slice(0, MAX_LISTED)];
+  return { reasons, files: [...files.slice(0, MAX_LISTED), ...(files.length > MAX_LISTED ? [`and ${files.length - MAX_LISTED} more`] : [])] };
+}
+
+/**
+ * D-124: what a human put in the worktree of a run that opened a PR before D-194, judged on the exact tree that would be committed (`tree`) against the branch point:
  * at least one regular file in `dir/` (a symlink, a nested repository or a deletion is not a delivered file) and no change outside it.
  * Paths come from NUL-separated output, never trimmed.
  */
@@ -294,6 +338,22 @@ function collectCheck(w: string, tree: string, dir: string, baseRef: string): { 
   return { reasons, files: [...regular.slice(0, MAX_LISTED), ...(regular.length > MAX_LISTED ? [`and ${regular.length - MAX_LISTED} more`] : [])] };
 }
 
+/**
+ * D-194: the queued `change` item that commits accepted item `i`'s kept folder `kept` to the repository at `dir`, its artifact folder: a sibling
+ * (same parent, so it inherits repository and base branch; a root item's is a root item in its repository and on its base branch) that depends on `i`.
+ * A `decision` also gets an entry in the architecture doc's decision log, when one is configured.
+ */
+export function addToRepoItem(i: WorkItem, template: string /* research, decision or design: the profile's brief */, dir: string, kept: string, architectureDoc: string | null) {
+  const what = CONVENTIONAL_HEADER.exec(i.title)?.[2] ?? i.title;
+  const body = [`Copy the folder \`${kept}/\`, item #${i.id}'s accepted ${template}, to \`${dir}/\`, unchanged and with all its files.`,
+    ...(template === 'decision' && architectureDoc ? [`Add an entry to the decision log in \`${architectureDoc}\` that summarises the decision and links \`${dir}/README.md\`.`] : [])].join('\n\n');
+  return {
+    title: `docs: add ${what} (#${i.id}) to the repository`, body, template: 'change' as const, status: 'queued' as const, parent_id: i.parent_id, depends_on: [i.id],
+    repository_id: i.repository_id, // a child may live in another repository than its parent
+    ...(i.parent_id === null && { project_key: i.project_key, base_branch: i.base_branch }),
+  };
+}
+
 /** PR body and merge-gate section of an `external` run: the files its collect recorded, in place of a review. */
 const humanMarkdown = (collect: NodeRun | undefined) =>
   ['## Files', '', ...(parse(collect?.output).tail ?? '').split('\n').filter(Boolean).map((f) => `- ${oneLine(f)}`), '', 'Human-performed step; no model review'].join('\n');
@@ -301,7 +361,7 @@ const humanMarkdown = (collect: NodeRun | undefined) =>
 /** Drives one `change` run until it is terminal or waiting on an open gate. Re-entrant: state lives in the store. An artifact template (D-121) is this loop with a `profile`: its deliverable is the committed `artifactDir(item)`, checked in place of the default test command; a profile with `options` first drafts options and waits on a decision gate (D-122). */
 export const runChange = (ctx: ChangeContext, profile?: ArtifactProfile) => runLoop(ctx, profile, (i) => nextStep(i, profile));
 
-/** D-124: an `external` run: a human gate and a collect in place of build, test and review; pr onward are the `change` steps. */
+/** D-124, D-194: an `external` run: a human gate and a collect that keeps the folder; a run that opened a PR before D-194 goes on with the `change` steps from pr. */
 export const runExternal = (ctx: ChangeContext) => runLoop(ctx, undefined, nextExternalStep, true);
 
 async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined, next: (i: StepInput) => Step, external = false): Promise<void> {
@@ -312,11 +372,11 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
   const k = runKit(ctx);
   const { halt, run, item, setItem, setRun, resume, close, begin, end, atomic, session } = k;
   const reviewFindings = (rows: NodeRun[]) => rows.filter((n) => n.node === 'review').flatMap((n) => findingsOf(n.output).map((f) => `[${f.severity}] ${f.text}`));
-  const writeRetro = () => {
+  const writeRetro = (notes = '') => {
     const rows = store.listNodeRuns(runId);
     const touches = parse(lastRow(rows, 'merge')?.output).touches_factory === true;
     if (touches) console.log(RESTART_HINT);
-    k.writeRetro(Math.max(1, buildIteration(rows)), reviewFindings(rows), touches ? RESTART_HINT : '');
+    k.writeRetro(Math.max(1, buildIteration(rows)), reviewFindings(rows), touches ? RESTART_HINT : notes);
   };
   // Repo-relative factory package dir ('' = the repo root); null when it lives outside the repo (nothing in a diff can touch it).
   const pkgRel = relative(paths.root, paths.packageDir);
@@ -419,6 +479,17 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         const g = latest(gates)!;
         const dg = lastRow(rows, g.node);
         if (dg?.status === 'running') k.cur = dg; // an unexpected error below fails this node too
+        // D-194: a human gate's folder in the state directory outlives the attempt; the retro says where.
+        const folder = external ? humanFolder(gates, w, r.item_id, paths.stateDir) : undefined;
+        // A gate from before D-194 names a worktree folder, which cleanup removes: its files are copied into the store first, when they all pass and
+        // the store has no folder for the item yet. Otherwise nothing is overwritten or dropped: the worktree stays, and the retro names its folder.
+        const legacy = folder && folder.root === w ? join(w, folder.rel) : undefined;
+        const legacyHasFiles = legacy !== undefined && (() => { try { return readdirSync(legacy).length > 0; } catch { return false; } })();
+        const storeFree = !existsSync(outputDir(paths.stateDir, r.item_id));
+        const keepWorktree = legacyHasFiles && (checkFolder(w, folder!.rel).reasons.length > 0 || !storeFree);
+        const keptAt = !folder ? undefined : !legacy ? join(folder.root, folder.rel) : keepWorktree ? legacy
+          : legacyHasFiles ? storeFromFolder(paths.stateDir, legacy, r.item_id) : undefined;
+        const keptNote = keptAt ? `The files are kept in ${keptAt}/ for a later attempt of the item.` : '';
         // After a merge gate's Request changes (external) a PR exists: it is closed first, as the stop rule does.
         if (r.pr_number !== null && (await forge.prState(r.pr_number)).state === 'OPEN') {
           halt();
@@ -430,14 +501,14 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
           setRun('paused', 'cancelled');
           const { status } = item(); // left alone if already closed elsewhere
           if (status !== 'done' && status !== 'cancelled') setItem('blocked', 'ready');
-          writeRetro();
+          writeRetro(keptNote);
         });
         // D-52: best-effort after the outcome.
         halt();
         try { if (r.branch && rows.some((n) => n.node === 'pr')) await forge.deleteRemoteBranch(r.branch); }
         catch (e) { console.error(`factory: run ${runId}: remote branch cleanup failed: ${errorMessage(e)}`); }
         halt();
-        try { k.unstage(); wt.removeWorktree(paths.root, w, { deleteBranch: r.branch }); }
+        try { k.unstage(); if (!keepWorktree) wt.removeWorktree(paths.root, w, { deleteBranch: r.branch }); }
         catch (e) { console.error(`factory: run ${runId}: cleanup failed: ${errorMessage(e)}`); }
         return;
       }
@@ -648,7 +719,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         setRun('running', 'paused');
         return;
       }
-      case 'open_human_gate': { // D-124
+      case 'open_human_gate': { // D-124, D-194
         resume(); // a refused collect or a merge gate's Request changes left the run paused
         const i = item();
         const prev = lastRow(rows, 'collect', s.iteration - 1);
@@ -657,22 +728,38 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
           : prev?.status === 'failed' ? `\n\nThe previous attempt was refused: ${parse(prev.output).tail}`
           : `\n\nChanges requested at the merge gate: ${latest(gates)?.note ?? '(no note)'}`;
         k.cur = s.row ?? begin('human_gate', s.iteration);
+        const { root, rel } = humanFolder(gates, w, i.id, paths.stateDir);
+        const folder = join(root, rel);
+        // An earlier attempt's folder and its files stay. Nothing is created through a symlink or over a file of that name: collect refuses those, with the reasons, at the gate.
+        if (!symlinked(root, ...rel.split('/').map((_, n, p) => join(root, ...p.slice(0, n + 1))))) {
+          try { mkdirSync(folder, { recursive: true }); } catch (e) { if (!['EEXIST', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e; }
+        }
         atomic(() => {
           setItem('active', 'blocked');
           store.openGate({
             run_id: runId, node: 'human_gate', kind: 'human', recommendation: i.body,
-            question: `Human step for #${i.id} ${i.title}: put the results in ${w}/${humanDir(gates, w, i)}/, then approve${why}`,
+            question: `Human step for #${i.id} ${i.title}: ${ASK}${folder}${ASK_END}${why}`,
           });
           setRun('running', 'paused');
         });
         k.cur = undefined; // stays running until the gate is decided
         return;
       }
-      case 'collect': { // D-124: commit only a tree that passed the check, so a refused attempt never enters the branch's history
+      case 'collect': {
         resume();
         const i = item();
-        begin('collect', s.iteration, s.row);
-        const dir = humanDir(gates, w, i);
+        // A collect that committed before D-194 with no pr row yet runs again on its own row, now into the store.
+        if (s.row?.status === 'completed') k.cur = store.transitionNodeRun(s.row.id, 'completed', 'running');
+        else begin('collect', s.iteration, s.row);
+        const { root, rel } = humanFolder(gates, w, i.id, paths.stateDir);
+        if (!rows.some((n) => n.node === 'pr')) { // D-194: the folder is checked in place and kept; a worktree folder (a gate from before D-194) is copied into the state directory
+          const { reasons, files } = checkFolder(root, rel);
+          const kept = reasons.length ? undefined : root === w ? storeFromFolder(paths.stateDir, join(root, rel), i.id) : join(root, rel);
+          end(kept ? 'completed' : 'failed', { output: JSON.stringify({ exit: kept ? 0 : 1, ...(kept && { kept }), tail: (kept ? files : reasons).join('\n') }) });
+          return;
+        }
+        // D-124, a run that opened a PR before D-194: commit only a tree that passed the check, so a refused attempt never enters the branch's history
+        const dir = rel;
         git(w, ['add', '-A']);
         const tree = git(w, ['write-tree']);
         const { reasons, files } = collectCheck(w, tree, dir, baseRef);
@@ -730,9 +817,13 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         return; // finalize is derived next; it cleans up after everything that can fail the run has committed
       }
       case 'finalize': {
+        // D-194: a human gate approved with Add to the repository queues the change that commits the kept folder, in the outcome's transaction.
+        const kept = parse(lastRow(rows, 'collect')?.output).kept;
+        const asked = kept !== undefined && gates.findLast((g) => g.node === 'human_gate')?.add_to_repo === 1;
         atomic(() => {
           setItem('active', 'done');
           setRun('running', 'completed');
+          if (asked) store.createItem(addToRepoItem(item(), 'files', artifactDir(item()), kept, config.architectureDoc));
           writeRetro();
         });
         // Destructive cleanup last, each step only if not stopped: the run is already terminal.

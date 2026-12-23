@@ -409,6 +409,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; s
         const b = await body();
         const id = Number(m[1]);
         opt(b, 'note', isStr, 'a string');
+        opt(b, 'add_to_repo', (v) => typeof v === 'boolean', 'a boolean');
         if (b.action === undefined) bad('action is required: forward|back|stop');
         if (b.decision !== undefined) bad('the decision body was removed; send action only');
         if (!DIRECTIONS.includes(b.action as Direction)) bad(`action must be ${DIRECTIONS.join('|')}`);
@@ -417,12 +418,16 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; s
         checkAction(store, id, decision, note); // these checks run before decideGate's closed-gate 409
         if (decision === 'override') { const why = overrideReason(store, runRoot(store.getGate(id).run_id), id); if (why) bad(why); }
         if (decision === 'approve') checkLearn(store, id, note);
-        return store.decideGate(id, decision, note);
+        // D-194: Add to the repository goes with the forward of a human gate only.
+        const addToRepo = b.add_to_repo === true;
+        if (addToRepo && (b.action !== 'forward' || gateClass(store.getGate(id)) !== 'human')) bad('add_to_repo applies only to forward (Collect files) on a human gate');
+        if (addToRepo && store.listNodeRuns(store.getGate(id).run_id).some((n) => n.node === 'pr')) bad('add_to_repo does not apply to a run that opened a PR before D-194');
+        return store.decideGate(id, decision, note, addToRepo);
       },
     },
-    { method: 'GET', pattern: /^\/api\/gates\/(\d+)\/folder$/, handler: ({ m }) => readGateFolder(store, Number(m[1])) },
-    { method: 'PUT', pattern: /^\/api\/gates\/(\d+)\/folder\/([^/]+)$/, handler: async ({ req, m }) => { const name = fileName(m[2]); return writeGateFile(store, Number(m[1]), name, await readBytes(req, MAX_FILE)); } },
-    { method: 'DELETE', pattern: /^\/api\/gates\/(\d+)\/folder\/([^/]+)$/, handler: ({ m }) => removeGateFile(store, Number(m[1]), fileName(m[2])) },
+    { method: 'GET', pattern: /^\/api\/gates\/(\d+)\/folder$/, handler: ({ m }) => readGateFolder(store, stateDir, Number(m[1])) },
+    { method: 'PUT', pattern: /^\/api\/gates\/(\d+)\/folder\/([^/]+)$/, handler: async ({ req, m }) => { const name = fileName(m[2]); return writeGateFile(store, stateDir, Number(m[1]), name, await readBytes(req, MAX_FILE)); } },
+    { method: 'DELETE', pattern: /^\/api\/gates\/(\d+)\/folder\/([^/]+)$/, handler: ({ m }) => removeGateFile(store, stateDir, Number(m[1]), fileName(m[2])) },
     { method: 'GET', pattern: /^\/api\/events$/, handler: ({ q }) => store.listEvents({ after: intParam(q, 'after'), limit: intParam(q, 'limit') }) },
   ];
 

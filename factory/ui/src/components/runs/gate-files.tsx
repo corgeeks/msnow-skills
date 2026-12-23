@@ -2,13 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { gateFolder, type GateFolder } from '@/lib/api';
 import { formatBytes } from '@/lib/format';
+import { isImage } from '@/lib/gate-document';
 import { cn } from '@/lib/utils';
 
 const MAX_MIB = 20; // the daemon's limit per file
 
 const filesOf = (t: DataTransfer | null) => [...(t?.files ?? [])];
+/** The URL of a file in the folder when the daemon serves it (D-194: the item's kept folder); each path segment encoded. */
+const fileUrl = (f: GateFolder, name: string) => f.base && f.base + name.split('/').map(encodeURIComponent).join('/');
 
-/** D-124a: the files of an open human gate. Dropped, pasted or chosen files go into the folder the gate asks for; files put there another way are listed too. */
+/** D-124a: the files of an open human gate. Dropped, pasted or chosen files go into the folder the gate asks for; files put there another way are listed too, images shown (D-194). */
 export function GateFiles({ gateId }: { gateId: number }) {
   const [folder, setFolder] = useState<GateFolder>();
   const [errors, setErrors] = useState<string[]>([]);
@@ -17,8 +20,9 @@ export function GateFiles({ gateId }: { gateId: number }) {
   const zone = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const names = useRef(new Set<string>());
+  const [version, setVersion] = useState(0); // a file replaced under the same name keeps its URL: the previews load again on every listing
 
-  const show = (f: GateFolder) => { names.current = new Set(f.files.map((x) => x.name)); setFolder(f); };
+  const show = (f: GateFolder) => { names.current = new Set(f.files.map((x) => x.name)); setFolder(f); setVersion((v) => v + 1); };
   const fail = (what: string, e: unknown) => setErrors((all) => [...all, `${what}: ${e instanceof Error ? e.message : String(e)}`]);
 
   const add = async (files: File[], pasted = false) => {
@@ -87,11 +91,12 @@ export function GateFiles({ gateId }: { gateId: number }) {
         <ul className="space-y-1">
           {folder.files.map((f) => (
             <li key={f.name} className="flex flex-wrap items-center gap-2">
-              <span className="break-all">{f.name}</span>
+              {fileUrl(folder, f.name) ? <a href={fileUrl(folder, f.name)} target="_blank" rel="noreferrer" className="break-all underline">{f.name}</a> : <span className="break-all">{f.name}</span>}
               <span className="text-muted-foreground text-xs">{formatBytes(f.size)}</span>
               {!f.name.includes('/') && (
                 <Button size="xs" variant="ghost" aria-label={`Remove ${f.name}`} onClick={() => { setErrors([]); gateFolder.remove(gateId, f.name).then(show, (e) => fail(f.name, e)); }}>Remove</Button>
               )}
+              {isImage(f.name) && fileUrl(folder, f.name) && <img src={`${fileUrl(folder, f.name)}?v=${version}`} alt={f.name} loading="lazy" className="basis-full max-h-64 max-w-full rounded border bg-white object-contain" />}
             </li>
           ))}
         </ul>

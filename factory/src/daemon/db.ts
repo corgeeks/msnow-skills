@@ -153,6 +153,8 @@ ALTER TABLE runs ADD COLUMN base_branch TEXT;`,
   `CREATE TABLE repositories (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, path TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
 ALTER TABLE work_items ADD COLUMN repository_id INTEGER REFERENCES repositories(id);
 ALTER TABLE runs ADD COLUMN repository_id INTEGER REFERENCES repositories(id);`,
+  // D-194: a human gate's Add to the repository choice.
+  `ALTER TABLE gates ADD COLUMN add_to_repo INTEGER NOT NULL DEFAULT 0 CHECK (add_to_repo IN (0, 1));`,
 ];
 
 export function schemaVersion(db: DatabaseSync): number {
