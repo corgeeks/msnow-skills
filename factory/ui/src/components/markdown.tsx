@@ -2,10 +2,9 @@ import { useEffect, useId, useState, useSyncExternalStore, type ComponentProps }
 import ReactMarkdown, { type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { remarkDoneWhen } from '@/lib/done-when';
-import { codeHref, linkHref } from '@/lib/gate-document';
-import { CheckIcon, CopyIcon } from 'lucide-react';
+import { codeHref, imageOf, linkHref, type Resolve } from '@/lib/gate-document';
+import { CopyButton } from '@/components/copy-button';
 import { Surface } from '@/components/layout';
-import { Button } from '@/components/ui/button';
 
 // Raw HTML is escaped by react-markdown by default; never add rehype-raw here.
 
@@ -80,17 +79,10 @@ function MermaidBlock({ code }: { code: string }) {
 
 /** A code block with a button that copies `code`, its text without the final newline: pasted into a terminal, that newline would run it. */
 function CodeBlock({ code, ...props }: ComponentProps<'pre'> & { code: string }) {
-  const [state, setState] = useState<'Copy' | 'Copied' | 'Copy failed'>('Copy');
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(code); setState('Copied'); } catch { setState('Copy failed'); }
-    setTimeout(() => setState('Copy'), 2000);
-  };
   return (
     <div className="relative">
       <pre {...props} />
-      <Button variant="outline" size="xs" className="absolute top-2 right-2 text-foreground dark:bg-background" onClick={() => void copy()}>
-        {state === 'Copied' ? <CheckIcon /> : <CopyIcon />}<span aria-live="polite">{state}</span>
-      </Button>
+      <CopyButton text={code} className="absolute top-2 right-2 text-foreground dark:bg-background" />
     </div>
   );
 }
@@ -121,6 +113,7 @@ function DocSection({ node, children, ...props }: ComponentProps<'section'> & { 
 /**
  * `acceptance` (item page only): the body's two parts, Description and Acceptance Criteria from the first `Done when` marker on, as sibling Surfaces (D-85).
  * `inert` (learn gates): show an image as its source text and a mermaid fence as code, so opening the page loads nothing from a URL in the text.
+ * `resolve` (with `inert`): a relative image path that names a file of the folder shown becomes an `<img>` of its URL, and a relative link its link; any other image still shows as text.
  * `links` (gates with artifacts, a research gate's document): file name or path → URL. An inline code span that is such a name or path, or a path ending in `/<name>`, links to it; so does a relative link to one.
  */
 const INLINE = ['p', 'code', 'em', 'strong', 'del', 'a', 'br'];
@@ -147,15 +140,15 @@ export function InlineMarkdown({ text, plain = false }: { text: string; plain?: 
   );
 }
 
-export function Markdown({ text, acceptance = false, inert = false, links }: { text: string; acceptance?: boolean; inert?: boolean; links?: Record<string, string> }) {
+export function Markdown({ text, acceptance = false, inert = false, links, resolve }: { text: string; acceptance?: boolean; inert?: boolean; links?: Record<string, string>; resolve?: Resolve }) {
   const doc = (
     <ReactMarkdown
       remarkPlugins={acceptance ? [remarkGfm, remarkDoneWhen] : [remarkGfm]}
       components={{
         ...(acceptance && { section: DocSection }),
-        ...(inert && { img: ({ alt, src }: { alt?: string; src?: string }) => <span>{`![${alt ?? ''}](${src ?? ''})`}</span> }),
+        ...(inert && { img: imageOf(resolve ?? (() => undefined)) }),
         // Same-document links (footnote references and backlinks) stay in this tab; external links open in a new one.
-        a: ({ node: _node, ...props }) => (props.href?.startsWith('#') ? <a {...props} /> : <a {...props} href={linkHref(props.href, links)} target="_blank" rel="noreferrer" />),
+        a: ({ node: _node, ...props }) => (props.href?.startsWith('#') ? <a {...props} /> : <a {...props} href={linkHref(props.href, links, resolve)} target="_blank" rel="noreferrer" />),
         ...(links && {
           code: ({ node: _node, children, ...props }: ComponentProps<'code'> & { node?: unknown }) => {
             const href = typeof children === 'string' ? codeHref(children, links) : undefined;
