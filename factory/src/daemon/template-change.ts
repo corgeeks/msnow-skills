@@ -336,7 +336,7 @@ function collectCheck(w: string, tree: string, dir: string, baseRef: string): { 
 }
 
 /**
- * D-193: the queued `change` item that commits accepted item `i`'s kept folder `kept` to the repository at `dir`, its artifact folder: a sibling
+ * D-194: the queued `change` item that commits accepted item `i`'s kept folder `kept` to the repository at `dir`, its artifact folder: a sibling
  * (same parent, so it inherits repository and base branch; a root item's is a root item in its repository and on its base branch) that depends on `i`.
  * A `decision` also gets an entry in the architecture doc's decision log, when one is configured.
  */
@@ -800,7 +800,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         return; // finalize is derived next; it cleans up after everything that can fail the run has committed
       }
       case 'finalize': {
-        // D-193, D-194: a human gate approved with Add to the repository queues the change that commits the kept folder, in the outcome's transaction.
+        // D-194: a human gate approved with Add to the repository queues the change that commits the kept folder, in the outcome's transaction.
         const kept = parse(lastRow(rows, 'collect')?.output).kept;
         const asked = kept !== undefined && gates.findLast((g) => g.node === 'human_gate')?.add_to_repo === 1;
         atomic(() => {

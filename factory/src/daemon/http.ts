@@ -418,7 +418,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; s
         checkAction(store, id, decision, note); // these checks run before decideGate's closed-gate 409
         if (decision === 'override') { const why = overrideReason(store, runRoot(store.getGate(id).run_id), id); if (why) bad(why); }
         if (decision === 'approve') checkLearn(store, id, note);
-        // D-193, D-194: Add to the repository goes with the forward of a human gate only.
+        // D-194: Add to the repository goes with the forward of a human gate only.
         const addToRepo = b.add_to_repo === true;
         if (addToRepo && (b.action !== 'forward' || gateClass(store.getGate(id)) !== 'human')) bad('add_to_repo applies only to forward (Collect files) on a human gate');
         return store.decideGate(id, decision, note, addToRepo);

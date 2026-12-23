@@ -211,7 +211,7 @@ test('status and show list each open gate\'s actions with consequences; an ineli
   store.decideGate(review.id, 'reject');
 });
 
-test('forward --add-to-repo collects a human gate with Add to the repository; without it, or on another gate, it is not set (D-193, D-194)', async () => {
+test('forward --add-to-repo collects a human gate with Add to the repository; without it, or on another gate, it is not set (D-194)', async () => {
   const add = (await openGate('AR1', 'human_gate', 'human')).gate;
   assert.equal(await run('forward', String(add.id), '--add-to-repo'), 0, stderr);
   assert.equal(stdout.trim(), `gate ${add.id}: Collect files (forward)`);

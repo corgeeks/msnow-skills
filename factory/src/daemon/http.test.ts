@@ -938,7 +938,7 @@ test('a folder shaped like #188\'s, copied into the store for an item, is its ou
   }
 });
 
-test('add_to_repo (D-193, D-194): stored with forward on a human gate; refused on any other action or gate, or when not a boolean', async (t) => {
+test('add_to_repo (D-194): stored with forward on a human gate; refused on any other action or gate, or when not a boolean', async (t) => {
   const { call, store } = await setup(t);
   const item = store.createItem({ title: 'mockups', status: 'active', template: 'external' });
   const run = store.createRun({ item_id: item.id, template: 'external', attempt: 1 });
