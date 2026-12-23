@@ -1,7 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { ChevronRight } from 'lucide-react';
-import { useHealth } from '@/components/main-health';
 import { Inline, Stack } from '@/components/layout';
 import { TONE, type Tone } from '@/components/status-badge';
 import { Badge } from '@/components/ui/badge';
@@ -10,6 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { useActiveRuns } from '@/lib/active-runs';
 import { api, type RepositoryHealth } from '@/lib/api';
 import { useResource } from '@/lib/events';
+import { useHealth } from '@/lib/health';
 import { formatTime } from '@/lib/format';
 import { itemCounts, mainState, plural, repositoryWork, sortRepositories, statusCounts, summaryLine, type ItemCounts, type MainState, type RepositoryWork } from '@/lib/repositories';
 
@@ -34,8 +34,8 @@ function Page() {
   const { data: health, error } = useHealth();
   const items = useResource(api.items(), { refetchOn: ['item.created', 'item.updated'] });
   const runs = useActiveRuns();
-  const counts = useMemo(() => items.data && itemCounts(items.data), [items.data]);
-  const work = useMemo(() => runs.data && repositoryWork(runs.data), [runs.data]);
+  const counts = useMemo(() => (items.error ? undefined : items.data && itemCounts(items.data)), [items.data, items.error]); // a failed refresh shows "—", not the last answer
+  const work = useMemo(() => (runs.error ? undefined : runs.data && repositoryWork(runs.data)), [runs.data, runs.error]);
   const repos = useMemo(() => health && sortRepositories(health.repositories), [health]);
   return (
     <Stack space="200">
@@ -151,7 +151,7 @@ function RepositoryRows({ repo, open, toggle, counts, countsFailed, work, workFa
           <p className="pl-5 font-mono text-xs font-normal text-muted-foreground">{repo.path}</p>
           <Stack space="100" className="mt-2 pl-5 font-normal md:hidden">
             <Reason repo={repo} />
-            {work && (work.running > 0 || work.gates > 0) && <Progress work={work} />}
+            {workFailed ? <span aria-label="unavailable">—</span> : work && (work.running > 0 || work.gates > 0) && <Progress work={work} />}
             <div>{workItems}</div>
           </Stack>
         </TableHead>

@@ -1,8 +1,8 @@
 import { Link } from '@tanstack/react-router';
 import { TONE } from '@/components/status-badge';
 import { Badge } from '@/components/ui/badge';
-import { api, type RepositoryHealth } from '@/lib/api';
-import { useResource } from '@/lib/events';
+import type { RepositoryHealth } from '@/lib/api';
+import { useHealth } from '@/lib/health';
 import { attentionLine, needsAttention } from '@/lib/repositories';
 
 /** One repository's main health. A red main holds that repository's change items (D-46a, D-175); a repository that is down is abnormal too. `named`: prefix its name. */
@@ -19,12 +19,10 @@ export function RepositoryMainBadge({ repo, named = false }: { repo: RepositoryH
   );
 }
 
-/** One health snapshot for a consumer; the header, the sidebar and the Repositories page each read it. */
-export const useHealth = () => useResource(api.health(), { refetchOn: ['main.red', 'main.green', 'repository.created', 'repository.updated', 'repository.deleted'] });
-
-/** The count of red and down repositories, and of all; undefined while health is loading or failed. */
+/** The count of red and down repositories, and of all; undefined while health is loading or failed (a failed refresh hides it, not shows the last answer). */
 export function useAttention(): { attention: number; total: number } | undefined {
-  const repositories = useHealth().data?.repositories;
+  const { data, error } = useHealth();
+  const repositories = error ? undefined : data?.repositories;
   return repositories && { attention: repositories.filter(needsAttention).length, total: repositories.length };
 }
 
