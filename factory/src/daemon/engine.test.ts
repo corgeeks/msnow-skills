@@ -768,7 +768,7 @@ test('main checks run two at a time across repositories (D-185a)', async (t) => 
     worktrees: { ...worktrees, pruneWorktrees: () => {}, createWorktree: () => ({ path: dir, branch: 'factory/1-1' }) },
     openRepository: async ({ name, path }) => ({
       config, mainDir: path, paths: { root: path, packageDir: path, sessionsDir: path, artifactsDir: path, stateDir: dir, worktreesDir: path },
-      forge: { withMain: async (fn: (m: { sha: string; path: string }) => Promise<unknown>, due: () => boolean) => (due() ? fn({ sha: name, path }) : undefined) } as unknown as ReturnType<typeof createForge>,
+      forge: { baseBranch: 'main', withBranch: async (_b: string, fn: (m: { sha: string; path: string }) => Promise<unknown>, due: () => boolean) => (due() ? fn({ sha: name, path }) : undefined) } as unknown as ReturnType<typeof createForge>,
     }),
   });
   t.after(async () => { await engine.stop(); db.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -785,6 +785,104 @@ test('main checks run two at a time across repositories (D-185a)', async (t) => 
   for (const r of rows) finish(r.name);
   await until(() => engine.repositories().every((r) => r.main?.status === 'green'));
   assert.equal(started().length, 5);
+});
+
+/** A plan item whose feature branch `branch` the factory created in `fixture`, pushed from origin/main with `files`; `push` commits more to it. */
+function featureOf(s: ReturnType<typeof setup>, branch: string, files: Record<string, string> = {}) {
+  const w = join(s.repos.dir, `fb-${branch.replace(/\W/g, '-')}`);
+  git(s.repos.root, ['worktree', 'add', '-q', '--detach', w, 'origin/main']);
+  const push = (more: Record<string, string | null>) => {
+    for (const [f, body] of Object.entries(more)) if (body === null) rmSync(join(w, f)); else writeFileSync(join(w, f), body);
+    git(w, ['add', '-A']);
+    git(w, ['commit', '-qm', 'feature']);
+    git(w, ['push', '-q', 'origin', `HEAD:refs/heads/${branch}`]);
+    return git(w, ['rev-parse', 'HEAD']);
+  };
+  const sha = push({ [`${branch.replace(/\W/g, '-')}.txt`]: branch, ...files });
+  const plan = s.store.createItem({ title: 'plan', status: 'queued', template: 'plan' });
+  s.store.transitionItem(plan.id, 'queued', 'active');
+  s.store.updateItem(plan.id, { base_branch: branch, feature_branch: JSON.stringify({ branch, repositories: ['fixture'], from: null }) });
+  return { plan, sha, push };
+}
+
+test('a red feature branch holds only its own children; once green they start from its tip, and health lists it (D-197)', async (t) => {
+  const s = setup(t, 5);
+  const { store, engine, calls } = s;
+  const { plan, sha, push } = featureOf(s, 'feature/1-plan', { BROKEN: 'x' });
+  const kid = store.createItem({ title: 'kid', status: 'queued', parent_id: plan.id });
+  const other = store.createItem({ title: 'other', status: 'queued' });
+  await engine.tick();
+  assert.deepEqual(calls.map((c) => store.getRun(c.ctx.runId).item_id), [other.id]);
+  assert.equal(store.getItem(kid.id).status, 'queued');
+  assert.deepEqual(engine.repositories()[0].branches.map((b) => [b.branch, b.sha, b.status]), [['feature/1-plan', sha, 'red']]);
+  assert.equal(engine.repositories()[0].main?.status, 'green');
+  const fixed = push({ BROKEN: null });
+  await engine.tick();
+  assert.deepEqual(calls.map((c) => store.getRun(c.ctx.runId).item_id), [other.id, kid.id]);
+  const run = store.getRun(calls[1].ctx.runId);
+  assert.deepEqual([run.base_branch, git(s.repos.root, ['rev-parse', run.branch!])], ['feature/1-plan', fixed]);
+  assert.deepEqual(engine.repositories()[0].branches.map((b) => [b.branch, b.sha, b.status]), [['feature/1-plan', fixed, 'green']]);
+  assert.deepEqual(store.listEvents().filter((e) => e.type.startsWith('branch.')).map((e) => [e.type, e.data.branch]), [['branch.red', 'feature/1-plan'], ['branch.green', 'feature/1-plan']]);
+});
+
+test('a feature branch with no waiting change runs no test, also red and pushed to; a child that runs no tests does not wait for it (D-197)', async (t) => {
+  const s = setup(t, 5, false, 0, undefined, { research: () => new Promise(() => {}) });
+  const { store, engine, testRuns } = s;
+  const { plan, push } = featureOf(s, 'feature/1-plan', { BROKEN: 'x' });
+  const kid = store.createItem({ title: 'kid', status: 'ready', parent_id: plan.id });
+  const research = store.createItem({ title: 'research', status: 'queued', template: 'research', parent_id: plan.id });
+  await engine.tick();
+  push({ more: '1' });
+  await engine.tick();
+  assert.equal(testRuns(), 0);
+  assert.deepEqual(store.listRuns({}).map((r) => [r.item_id, r.status]), [[research.id, 'running']]);
+  store.transitionItem(kid.id, 'ready', 'queued');
+  await engine.tick();
+  assert.equal(testRuns(), 1);
+  assert.equal(engine.repositories()[0].branches[0].status, 'red');
+  store.transitionItem(kid.id, 'queued', 'cancelled');
+  push({ more: '2' });
+  await engine.tick();
+  await engine.tick();
+  assert.equal(testRuns(), 1);
+});
+
+test('checks of two feature branches and main share the check slots (D-185a, D-197)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-engine-'));
+  const db = openDb(join(dir, 'f.db'));
+  const bus = createBus();
+  const store = createStore(db, bus);
+  const log = join(dir, 'log');
+  writeFileSync(log, '');
+  const config = { ...structuredClone(DEFAULT_CONFIG), defaultTestCmd: `basename "$PWD" >> ${log}; until test -e go; do sleep 0.02; done` };
+  config.loop.maxParallel = 1;
+  const repo = store.createRepository({ name: 'a', path: dir });
+  for (const b of ['main', 'f1', 'f2']) mkdirSync(join(dir, b));
+  const engine = createEngine({
+    store, bus, config, runSession, tickMs: 60_000, runners: { change: () => new Promise(() => {}) },
+    worktrees: { ...worktrees, pruneWorktrees: () => {}, createWorktree: () => ({ path: dir, branch: 'factory/1-1' }) },
+    openRepository: async () => ({
+      config, mainDir: dir, paths: { root: dir, packageDir: dir, sessionsDir: dir, artifactsDir: dir, stateDir: dir, worktreesDir: dir },
+      forge: { baseBranch: 'main', withBranch: async (b: string, fn: (m: { sha: string; path: string }) => Promise<unknown>, due: () => boolean) => (due() ? fn({ sha: b, path: join(dir, b) }) : undefined) } as unknown as ReturnType<typeof createForge>,
+    }),
+  });
+  t.after(async () => { await engine.stop(); db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const started = () => readFileSync(log, 'utf8').split('\n').filter(Boolean);
+  store.createItem({ title: 'on main', status: 'queued', repository_id: repo.id });
+  for (const b of ['f1', 'f2']) {
+    const plan = store.createItem({ title: b, status: 'queued', template: 'plan', repository_id: repo.id });
+    store.transitionItem(plan.id, 'queued', 'active');
+    store.updateItem(plan.id, { base_branch: b, feature_branch: JSON.stringify({ branch: b, repositories: ['a'], from: null }) });
+    store.createItem({ title: `kid ${b}`, status: 'queued', repository_id: repo.id, parent_id: plan.id });
+  }
+  void engine.start();
+  await until(() => started().length === 2);
+  await sleep(200);
+  assert.equal(started().length, 2);
+  writeFileSync(join(dir, started()[0], 'go'), '');
+  await until(() => started().length === 3);
+  assert.deepEqual([...started()].sort(), ['f1', 'f2', 'main']);
+  for (const b of ['main', 'f1', 'f2']) writeFileSync(join(dir, b, 'go'), '');
 });
 
 test('D-150 per repository: a done item refetches only its own repository\'s main; a dependent in another repository starts on its cached main', async (t) => {
