@@ -101,10 +101,10 @@ function DecisionForm({ gate }: { gate: GateView }) {
           Route lines, one per proposal: <code className="font-mono">route &lt;n&gt; committed|personal|skip</code>. Apply proposals needs every <code className="font-mono">ask</code> proposal routed; other lines are free text.
         </p>
       )}
-      {isAccept(gate) && (
+      {(isAccept(gate) || gate.kind === 'human') && (
         <label className="flex items-center gap-2 text-xs">
           <input type="checkbox" checked={addToRepo} disabled={pending} onChange={(e) => setAddToRepo(e.target.checked)} />
-          Add to the repository: with Accept, also queue a change that commits the folder to <code className="font-mono">docs/factory/artifacts/</code> through a PR
+          Add to the repository: with {isAccept(gate) ? 'Accept' : 'Collect files'}, also queue a change that commits the folder to <code className="font-mono">docs/factory/artifacts/</code> through a PR
         </label>
       )}
       <ul className="space-y-3">

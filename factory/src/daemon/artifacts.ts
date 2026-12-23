@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, cpSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve } from 'node:path';
 import { git, gitBlob } from './git.ts';
 import type { Store } from './store.ts';
@@ -193,11 +193,10 @@ const OUTPUTS = 'outputs';
 export const outputDir = (stateDir: string, id: number): string => resolve(stateDir, OUTPUTS, String(id));
 
 /**
- * Copies folder `dir` exactly as it is in commit `sha` of the clone at `root` into `outputDir(stateDir, id)`, replacing an earlier attempt's folder.
- * Regular-file blobs only: a symlink or submodule entry is left out. The copy is written into `outputs/.tmp-<id>-<random>` and renamed into place,
- * so the folder is never half-written; leftovers of an earlier crashed attempt are removed first, so a re-run ends with the same folder.
+ * Fills `outputDir(stateDir, id)` through `fill(tmp)`, replacing an earlier attempt's folder. The copy is written into `outputs/.tmp-<id>-<random>`
+ * and renamed into place, so the folder is never half-written; leftovers of an earlier crashed attempt are removed first, so a re-run ends with the same folder.
  */
-export function storeFromCommit(stateDir: string, root: string, sha: string, dir: string, id: number): string {
+function keep(stateDir: string, id: number, fill: (tmp: string) => void): string {
   const outputs = resolve(stateDir, OUTPUTS);
   mkdirSync(outputs, { recursive: true });
   if (symlinked(outputs)) throw new Error(`${outputs} is a symlink; outputs are not written through it`);
@@ -210,18 +209,7 @@ export function storeFromCommit(stateDir: string, root: string, sha: string, dir
   const tmp = join(outputs, `.tmp-${id}-${rand}`);
   mkdirSync(tmp);
   try {
-    for (const e of git(root, ['ls-tree', '-r', '-z', sha, '--', `:(literal)${dir}/`], { raw: true, maxBuffer: 64 << 20 }).split('\0')) {
-      const m = /^100(644|755) blob ([0-9a-f]+)\t([\s\S]*)$/.exec(e);
-      if (!m) continue;
-      // git's output is decoded as UTF-8: a name that is not would be stored under another name, so it is refused rather than copied inexactly.
-      if (m[3].includes('\uFFFD')) throw new Error(`${JSON.stringify(m[3])} is not a UTF-8 file name; it cannot be kept exactly`);
-      const rel = m[3].slice(dir.length + 1);
-      if (rel.split('/').some((p) => p === '' || p === '.' || p === '..')) continue; // git never stores these; a crafted tree must not leave the folder
-      const data = gitBlob(root, m[2], MAX_TOTAL);
-      if (!data) throw new Error(`${m[3]} is over ${MAX_TOTAL >> 20} MiB`);
-      mkdirSync(dirname(join(tmp, rel)), { recursive: true });
-      writeFileSync(join(tmp, rel), data, { flag: 'wx', mode: m[1] === '755' ? 0o755 : 0o644 });
-    }
+    fill(tmp);
     const old = lstatSync(final, { throwIfNoEntry: false }) ? join(outputs, `.old-${id}-${rand}`) : undefined;
     if (old) renameSync(final, old); // a symlink of that name is moved aside, never followed
     try { renameSync(tmp, final); } catch (e) { if (old) renameSync(old, final); throw e; }
@@ -229,6 +217,29 @@ export function storeFromCommit(stateDir: string, root: string, sha: string, dir
     return final;
   } catch (e) { rmSync(tmp, { recursive: true, force: true }); throw e; }
 }
+
+/**
+ * Copies folder `dir` exactly as it is in commit `sha` of the clone at `root` into `outputDir(stateDir, id)`, replacing an earlier attempt's folder (`keep`).
+ * Regular-file blobs only: a symlink or submodule entry is left out.
+ */
+export const storeFromCommit = (stateDir: string, root: string, sha: string, dir: string, id: number): string => keep(stateDir, id, (tmp) => {
+  for (const e of git(root, ['ls-tree', '-r', '-z', sha, '--', `:(literal)${dir}/`], { raw: true, maxBuffer: 64 << 20 }).split('\0')) {
+    const m = /^100(644|755) blob ([0-9a-f]+)\t([\s\S]*)$/.exec(e);
+    if (!m) continue;
+    // git's output is decoded as UTF-8: a name that is not would be stored under another name, so it is refused rather than copied inexactly.
+    if (m[3].includes('\uFFFD')) throw new Error(`${JSON.stringify(m[3])} is not a UTF-8 file name; it cannot be kept exactly`);
+    const rel = m[3].slice(dir.length + 1);
+    if (rel.split('/').some((p) => p === '' || p === '.' || p === '..')) continue; // git never stores these; a crafted tree must not leave the folder
+    const data = gitBlob(root, m[2], MAX_TOTAL);
+    if (!data) throw new Error(`${m[3]} is over ${MAX_TOTAL >> 20} MiB`);
+    mkdirSync(dirname(join(tmp, rel)), { recursive: true });
+    writeFileSync(join(tmp, rel), data, { flag: 'wx', mode: m[1] === '755' ? 0o755 : 0o644 });
+  }
+});
+
+/** D-194: copies the folders and regular files under absolute `src` into `outputDir(stateDir, id)`, replacing an earlier attempt's folder (`keep`). A symlink, FIFO or other entry is left out, never followed. */
+export const storeFromFolder = (stateDir: string, src: string, id: number): string => keep(stateDir, id, (tmp) =>
+  cpSync(src, tmp, { recursive: true, filter: (p) => { const st = lstatSync(p); return st.isDirectory() || st.isFile(); } }));
 
 /** Item `id`'s stored folder (absolute) and its files; null when it has none, or `outputs` or the folder is a symlink or not a directory. */
 export function storedOutputs(stateDir: string, id: number): { dir: string; files: string[]; more: number } | null {

@@ -53,8 +53,8 @@ commands:
                                           import a PRD directory (--repo: as for add, for the whole batch)
   start <id...> | --all                   queue ready leaves (ready -> queued)
   forward <gate-id> [--note N] [--add-to-repo]
-                                          accept the gate and move on (merge, accept, open the PR as-is, keep spending, create children);
-                                          --add-to-repo: on an Accept gate, also queue a change that commits the kept folder to the repository
+                                          accept the gate and move on (merge, accept, collect files, open the PR as-is, keep spending, create children);
+                                          --add-to-repo: on an Accept or human gate, also queue a change that commits the kept folder to the repository
   back <gate-id> [--note N]               do more work on the item (request changes, revise, rework, re-plan; a note is required on merge, Accept and plan gates)
   stop <gate-id> [--note N]               cancel the item
                                           which of the three a gate offers, and what each does: factory status

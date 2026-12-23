@@ -461,7 +461,7 @@ export function createStore(db: DatabaseSync, bus: Bus) {
         return gate;
       });
     },
-    /** `addToRepo`: D-193, an Accept gate's Add to the repository. */
+    /** `addToRepo`: D-193, D-194, Add to the repository of an Accept or human gate. */
     decideGate(id: number, decision: GateDecision, note?: string, addToRepo = false): Gate {
       return mutate(() => {
         const res = db.prepare(`UPDATE gates SET decision = ?, note = ?, add_to_repo = ?, closed_at = ${NOW} WHERE id = ? AND closed_at IS NULL`)

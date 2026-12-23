@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -657,7 +657,7 @@ test('add_to_repo (D-193): stored with forward on an Accept gate, an old researc
   const { run } = testedRun(store, dir);
   const open = (node: string, kind: string) => store.openGate({ run_id: run.id, node, kind, question: 'q' });
   const post = (id: number, body: object) => call('POST', `/api/gates/${id}/decision`, body);
-  const msg = 'add_to_repo applies only to forward (Accept) on an Accept gate';
+  const msg = 'add_to_repo applies only to forward (Accept or Collect files) on an Accept or human gate';
   for (const [body, gate, error] of [
     [{ action: 'back', note: 'x', add_to_repo: true }, open('accept_gate', 'accept'), msg],
     [{ action: 'forward', add_to_repo: true }, open('merge_gate', 'merge'), msg],
@@ -880,7 +880,7 @@ test('DELETE /api/repositories/:name is 409 while an item of the repository is o
   assert.equal((await call('DELETE', '/api/repositories/a')).status, 200);
 });
 
-test('an open human gate takes files into its folder: add, replace, list, remove; nothing else gets in (D-124a)', async (t) => {
+test('an open human gate takes files into the item\'s kept folder: add, replace, list, remove; nothing else gets in; approve keeps them (D-124a, D-194)', async (t) => {
   const { store, base, dir } = await setup(t);
   const item = store.createItem({ title: 'mockups', status: 'active', template: 'external' });
   const run = store.createRun({ item_id: item.id, template: 'external', attempt: 1 });
@@ -889,17 +889,19 @@ test('an open human gate takes files into its folder: add, replace, list, remove
   store.updateRun(run.id, { worktree: wt });
   const open = (kind: string) => store.openGate({ run_id: run.id, node: kind === 'human' ? 'human_gate' : 'merge_gate', kind, question: 'q', recommendation: null });
   const gate = open('human');
-  const folder = join(wt, `docs/factory/artifacts/${item.id}-mockups`);
+  const folder = join(dir, 'outputs', String(item.id));
+  const served = `/api/items/${item.id}/outputs/`;
   const url = (name: string, id = gate.id) => `${base}/api/gates/${id}/folder/${name}`;
   const put = async (u: string, body: string | Buffer<ArrayBuffer>, headers: Record<string, string> = {}) => {
     const res = await fetch(u, { method: 'PUT', headers: { 'content-type': 'application/octet-stream', ...headers }, body });
     return { status: res.status, json: await res.json() as any };
   };
-  assert.deepEqual(await (await fetch(`${base}/api/gates/${gate.id}/folder`)).json(), { dir: folder, files: [] });
+  assert.deepEqual(await (await fetch(`${base}/api/gates/${gate.id}/folder`)).json(), { dir: folder, files: [], base: served });
 
   const bytes = Buffer.from([0x89, 0x50, 0, 0xff, 0x0a]);
-  assert.deepEqual((await put(url(encodeURIComponent('Page (final) é.png')), bytes)).json, { dir: folder, files: [{ name: 'Page (final) é.png', size: 5 }] });
+  assert.deepEqual((await put(url(encodeURIComponent('Page (final) é.png')), bytes)).json, { dir: folder, files: [{ name: 'Page (final) é.png', size: 5 }], base: served });
   assert.deepEqual(readFileSync(join(folder, 'Page (final) é.png')), bytes);
+  assert.deepEqual(Buffer.from(await (await fetch(`${base}${served}${encodeURIComponent('Page (final) é.png')}`)).arrayBuffer()), bytes); // the card shows the image from there
   await put(url('a.txt'), 'one');
   assert.equal((await put(url('a.txt'), 'three')).json.files.find((f: any) => f.name === 'a.txt').size, 5);
   const del = await fetch(url('a.txt'), { method: 'DELETE', headers: { 'content-type': 'application/json' } });
@@ -916,16 +918,68 @@ test('an open human gate takes files into its folder: add, replace, list, remove
   symlinkSync(join(dir, 'secret'), join(folder, 'link.txt'));
   assert.equal((await put(url('link.txt'), 'x')).status, 200);
   assert.equal(readFileSync(join(dir, 'secret'), 'utf8'), 'mine');
-  rmSync(join(wt, 'docs'), { recursive: true });
+  const moved = join(dir, 'outputs-real');
+  cpSync(join(dir, 'outputs'), moved, { recursive: true, verbatimSymlinks: true });
+  rmSync(join(dir, 'outputs'), { recursive: true });
   mkdirSync(join(dir, 'outside'));
-  symlinkSync(join(dir, 'outside'), join(wt, 'docs'));
+  symlinkSync(join(dir, 'outside'), join(dir, 'outputs'));
   assert.equal((await put(url('x.txt'), 'x')).status, 409);
   assert.deepEqual(readdirSync(join(dir, 'outside')), []);
-  rmSync(join(wt, 'docs'));
+  rmSync(join(dir, 'outputs'));
+  cpSync(moved, join(dir, 'outputs'), { recursive: true, verbatimSymlinks: true });
 
   store.decideGate(gate.id, 'approve');
   assert.equal((await put(url('late.txt'), 'x')).status, 409);
   assert.equal((await put(url('x.txt', open('merge').id), 'x')).status, 409);
-  assert.equal(existsSync(join(wt, 'docs')), false);
-  assert.deepEqual(readdirSync(join(dir, 'worktrees')), ['1-1']); // no upload left behind
+  assert.deepEqual(readdirSync(folder).sort(), ['Page (final) é.png', 'link.txt']); // kept, and nothing late got in
+  assert.deepEqual(readdirSync(wt), []);
+  assert.ok(!readdirSync(dir).some((n) => n.startsWith('.upload-')), 'no upload left behind');
+
+  // A gate opened before D-194 keeps the worktree folder its question names; that folder is not served.
+  const old = store.createRun({ item_id: item.id, template: 'external', attempt: 2 });
+  store.updateRun(old.id, { worktree: wt });
+  const legacy = store.openGate({ run_id: old.id, node: 'human_gate', kind: 'human', question: `Human step for #${item.id} mockups: put the results in ${wt}/docs/factory/artifacts/${item.id}-mockups/, then approve`, recommendation: null });
+  assert.deepEqual((await put(url('a.txt', legacy.id), 'old')).json, { dir: join(wt, `docs/factory/artifacts/${item.id}-mockups`), files: [{ name: 'a.txt', size: 3 }] });
+});
+
+test('a folder shaped like #188\'s, copied into the store for an item, is its outputs: listed by GET /api/items/:id and served by the file route (D-194)', async (t) => {
+  const { call, base, dir, store } = await setup(t);
+  const item = store.createItem({ title: 'Repositories page' });
+  const src = join(dir, 'kept', '188-repositories-page');
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const files: Record<string, string | Buffer> = {
+    'README.md': '# Repositories page\n', 'Repositories page · desktop.png': png, 'Repositories page · mobile.html': '<!doctype html><p>mobile</p>', 'screens/Empty state (no repos).png': png,
+  };
+  for (const [name, data] of Object.entries(files)) { mkdirSync(join(src, name, '..'), { recursive: true }); writeFileSync(join(src, name), data); }
+  cpSync(src, join(dir, 'outputs', String(item.id)), { recursive: true }); // what the README says to run: cp -r <state>/kept/188-repositories-page <state>/outputs/<id>
+  const { outputs } = (await call('GET', `/api/items/${item.id}`)).json;
+  assert.deepEqual([outputs.dir, outputs.files, outputs.readme, outputs.stored], [join(dir, 'outputs', String(item.id)), Object.keys(files).sort(), '# Repositories page\n', true]);
+  for (const [name, data] of Object.entries(files)) {
+    const r = await fetch(`${base}/api/items/${item.id}/outputs/${name.split('/').map(encodeURIComponent).join('/')}`);
+    assert.equal(r.status, 200, name);
+    assert.deepEqual(Buffer.from(await r.arrayBuffer()), Buffer.from(data), name);
+  }
+});
+
+test('add_to_repo (D-194): stored with forward on a human gate; refused on any other action or gate, or when not a boolean', async (t) => {
+  const { call, store } = await setup(t);
+  const item = store.createItem({ title: 'mockups', status: 'active', template: 'external' });
+  const run = store.createRun({ item_id: item.id, template: 'external', attempt: 1 });
+  const open = (node: string, kind: string) => store.openGate({ run_id: run.id, node, kind, question: 'q' });
+  const post = (id: number, body: object) => call('POST', `/api/gates/${id}/decision`, body);
+  const msg = 'add_to_repo applies only to forward (Accept or Collect files) on an Accept or human gate';
+  for (const [body, gate, error] of [
+    [{ action: 'stop', add_to_repo: true }, open('human_gate', 'human'), msg],
+    [{ action: 'forward', add_to_repo: true }, open('merge_gate', 'merge'), msg],
+    [{ action: 'forward', add_to_repo: 'yes' }, open('human_gate', 'human'), 'add_to_repo must be a boolean'],
+  ] as const) {
+    const r = await post(gate.id, body);
+    assert.deepEqual([r.status, r.json.error.message], [400, error]);
+    assert.equal(store.getGate(gate.id).closed_at, null);
+    store.decideGate(gate.id, 'reject');
+  }
+  const g = open('human_gate', 'human');
+  assert.deepEqual([(await post(g.id, { action: 'forward', add_to_repo: true })).json.add_to_repo, store.getGate(g.id).decision], [1, 'approve']);
+  const plain = open('human_gate', 'human');
+  assert.equal((await post(plain.id, { action: 'forward' })).json.add_to_repo, 0);
 });

@@ -441,6 +441,35 @@ test('e2e', { concurrency: 1 }, async (t) => {
     }
   });
 
+  await t.test('external (D-194): files put in the gate\'s folder are kept and the item is done; origin, its branches and the forge\'s PRs are untouched; a dependent\'s prompt lists the files', async (t) => {
+    const f = await setupFactory(t);
+    const remote = () => ({ log: gitOut(f.origin, ['log', '--format=%H %s', 'main']), heads: gitOut(f.origin, ['for-each-ref', 'refs/heads']), prs: JSON.stringify(f.gh().prs) });
+    const before = remote();
+    const item = f.store.createItem({ title: 'Mock the page', body: 'Draw it.', template: 'external', repository_id: f.repository.id });
+    f.store.transitionItem(item.id, 'draft', 'ready');
+    f.store.transitionItem(item.id, 'ready', 'queued');
+    const dependent = f.store.createItem({ title: 'Build the page', body: 'b', repository_id: f.repository.id, depends_on: [item.id] });
+    f.store.transitionItem(dependent.id, 'draft', 'ready');
+    const gate = await openGate(f);
+    assert.equal(gate.kind, 'human');
+    const kept = join(f.state, 'outputs', String(item.id));
+    assert.ok(gate.question.endsWith(`put the results in ${kept}/, then approve`), gate.question);
+    // One file through the gate card's upload, one written straight into the folder.
+    const up = await fetch(`${f.base}/api/gates/${gate.id}/folder/${encodeURIComponent('Page · desktop.png')}`, { method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: 'png' });
+    assert.equal(up.status, 200, await up.clone().text());
+    writeFileSync(join(kept, 'page mobile.html'), '<p>m</p>');
+    const worktree = f.store.getRun(gate.run_id).worktree!;
+    await f.decide(gate.id, 'approve');
+    await waitFor(() => f.store.getRun(gate.run_id).status === 'completed' && !existsSync(worktree));
+    assert.equal(f.store.getItem(item.id).status, 'done');
+    assert.deepEqual(remote(), before);
+    assert.deepEqual(readdirSync(kept).sort(), ['Page · desktop.png', 'page mobile.html']);
+
+    f.store.transitionItem(dependent.id, 'ready', 'queued');
+    const prompt = (await waitFor(() => f.prompts.find((p) => p.role === 'build'))).prompt;
+    assert.ok(prompt.includes(`outputs: ${kept}/ — "Page · desktop.png", "page mobile.html"`), prompt);
+  });
+
   await t.test('composition: a plan item splits into research, decision and change; each reaches the next through Finished outputs', async (t) => {
     const child = (title: string, template: string, depends_on: number[]) => ({ title, body: `**Do:** ${title}`, tier: 'light', template, depends_on });
     const plan = { summary: 'research, decide, build', children: [child('Survey the options', 'research', []), child('Pick an approach', 'decision', [0]), child('Build the approach', 'change', [1])] };

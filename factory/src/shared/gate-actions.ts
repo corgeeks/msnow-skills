@@ -32,7 +32,7 @@ export const GATE_ACTIONS: Record<GateClass, Partial<Record<Direction, GateActio
     back: act('Request changes', 'changes', 'A new round on the same branch: build, test, a new second opinion (the builder answers a concern, then test again), then the PR updates and a new merge gate opens. PR, branch and worktree are kept; item stays active, run resumes.', 'Builder and reviewer prompts, and a PR comment recording the request.', true),
     stop: act(CANCEL, 'reject', 'Closes the PR and ends the item: run and item cancelled, retro. Remote branch, staged artifacts, worktree and local branch are removed.', 'The PR close comment; kept on the gate record and in the brief.'),
   },
-  merge_external: {
+  merge_external: { // a run that opened a PR before D-194
     forward: act('Merge', 'approve', 'Squash merge pinned to the run head, then retro. Item done; remote branch, worktree and local branch are removed.', 'A PR comment, posted before the merge.'),
     back: act('Request changes', 'changes', 'A new round on the same branch and PR: a new human gate asks for the corrected files (no build, test or model opinion), collect commits them, then the PR updates and a new merge gate opens. PR, branch and worktree are kept; item blocked while the human gate is open.', 'The new human gate\'s question, and a PR comment recording the request.', true),
     stop: act(CANCEL, 'reject', 'Closes the PR and ends the item: run and item cancelled, retro. Remote branch, staged artifacts, worktree and local branch are removed.', 'The PR close comment; kept on the gate record and in the brief.'),
@@ -73,8 +73,8 @@ export const GATE_ACTIONS: Record<GateClass, Partial<Record<Direction, GateActio
     stop: act(CANCEL, 'reject', 'Ends this attempt: run cancelled, item back to ready, retro. Staged artifacts, worktree and local branch are removed; no PR was opened.', 'Kept on the gate record and in the brief, and in a later attempt\'s prompts.'),
   },
   human: {
-    forward: act('Collect files', 'approve', 'Commits what is in the item\'s artifact folder and checks it holds at least one file and nothing changed outside it. Then the PR and a merge gate open; if the check fails, a new human gate names the reason.', 'Kept on the gate record and in the brief.'),
-    stop: act(CANCEL, 'reject', 'Run cancelled, item back to ready, retro. Staged artifacts, worktree and local branch are removed; a PR from an earlier round is closed and the item is cancelled instead.', 'Kept on the gate record and in the brief.'),
+    forward: act('Collect files', 'approve', 'Checks the item\'s folder in the factory\'s state directory (`outputs/<id>/`) where it is: at least one file, and no symlink, special file, nested repository or file over 20 MiB. The folder is kept there; nothing is committed or pushed and no PR is opened. Then retro. Item done; worktree and local branch are removed. If the check fails, a new human gate names the reasons and the files stay.', 'Kept on the gate record and in the brief.'),
+    stop: act(CANCEL, 'reject', 'Run cancelled, item back to ready, retro. The files are kept in the item\'s folder (`outputs/<id>/`) for a later attempt; staged artifacts, worktree and local branch are removed. A PR from an earlier round (before D-194) is closed.', 'Kept on the gate record and in the brief.'),
   },
 };
 
