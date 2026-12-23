@@ -15,8 +15,8 @@ function RootLayout() {
       <SidebarProvider>
         <AppSidebar />
         <SidebarInset className="min-w-0 bg-surface-sunken">
-          <header className="flex h-12 items-center gap-2 border-b px-4">
-            <SidebarTrigger />
+          <header className="flex min-h-12 flex-wrap items-center gap-2 border-b px-4 py-1.5">
+            <SidebarTrigger className="max-md:size-11" />
             <Separator orientation="vertical" className="h-4" />
             <span className="text-sm text-muted-foreground">Software factory</span>
             <MainHealthIndicator />
