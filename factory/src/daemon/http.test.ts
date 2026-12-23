@@ -697,7 +697,7 @@ const gitRepo = () => {
 test('health lists each repository\'s main health and error; a repository that cannot be served is refused with 400 and no row; DELETE drops its context', async (t) => {
   const removed: string[] = [];
   const health: RepositoryHealth[] = [
-    { name: 'a', path: '/a', main: { sha: 's', status: 'red', checked_at: 't' } },
+    { name: 'a', path: '/a', main: { sha: 's', status: 'red', checked_at: 't' }, config: { baseBranch: 'trunk', defaultTestCmd: 'make test', architectureDoc: null } },
     { name: 'b', path: '/b', main: null, error: '/b is not a directory' },
   ];
   const repos: Repositories = {

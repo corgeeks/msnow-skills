@@ -471,6 +471,7 @@ function describe(e: FactoryEvent, node: string | null): string {
   if (e.type === 'session.denied') parts.push(`${node} session refused ${d.tool}: ${d.reason}`);
   if (typeof d.pr_url === 'string') parts.push(d.pr_url);
   if (e.type === 'main.red' || e.type === 'main.green') parts.push(`${d.repository ?? '-'} ${d.sha ?? ''}`);
+  if (e.type === 'repository.updated') parts.push(`${d.repository} ${typeof d.error === 'string' ? `down: ${d.error}` : 'up'}`);
   return parts.join(' ');
 }
 
@@ -497,6 +498,9 @@ function mainOf(e: FactoryEvent): { repository: string; main: MainHealth } | und
   return { repository: d.repository, main: { sha: String(d.sha ?? ''), status: e.type === 'main.red' ? 'red' : 'green', checked_at: e.at } };
 }
 
+/** A `main.*` or `repository.updated` event of repository `name`: the item-less events a `--repo` watch keeps. */
+const ofRepository = (e: FactoryEvent, name: string) => mainOf(e)?.repository === name || (e.type === 'repository.updated' && e.data.repository === name);
+
 /** `--repo NAME` must name a registered repository: its health entry. */
 async function repoHealth(api: Client, name: string, signal?: AbortSignal): Promise<RepositoryHealth> {
   const found = ((await api.get('/api/health', signal)).repositories as RepositoryHealth[]).find((r) => r.name === name);
@@ -519,7 +523,7 @@ async function* inRepository(api: Client, name: string, source: AsyncGenerator<F
       continue;
     }
     const e = f.event;
-    if (e.item_id === null) { if (mainOf(e)?.repository === name) yield f; continue; }
+    if (e.item_id === null) { if (ofRepository(e, name)) yield f; continue; }
     if (e.type === 'item.created') items.set(e.item_id, (e.data.repository as string | null | undefined) ?? null);
     else if (e.type === 'item.updated' && 'repository_id' in e.data) items.delete(e.item_id);
     if (!items.has(e.item_id)) items.set(e.item_id, (await retryTransient<ItemDetail>(() => api.get(`/api/items/${e.item_id}`, signal), signal)).item.repository);
@@ -578,7 +582,7 @@ async function watch(api: Client, ids: number[], repo: string | undefined, activ
       return nodeLabel(template, node);
     };
     // the scope drops events and activity of other items, and every item-less event but the --repo repository's main events
-    const scoped = scope ? scope.frames(events, repo === undefined ? undefined : (e) => mainOf(e)?.repository === repo) : events;
+    const scoped = scope ? scope.frames(events, repo === undefined ? undefined : (e) => ofRepository(e, repo)) : events;
     for await (const f of repo === undefined ? scoped : inRepository(api, repo, scoped, ac.signal)) {
       const time = (f.kind === 'event' ? f.event.at : f.activity.at).slice(11, 19);
       if (f.kind === 'event') {

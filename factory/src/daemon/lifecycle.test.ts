@@ -14,6 +14,7 @@ import { createBus } from './bus.ts';
 import { openDb } from './db.ts';
 import { git } from './git.ts';
 import { createStore } from './store.ts';
+import { DEFAULT_CONFIG } from '../shared/config.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
 
 const MAIN = join(import.meta.dirname, 'main.ts');
@@ -125,11 +126,12 @@ test('a daemon outside any repository serves the registered repositories, refuse
   const daemonEnv = { ...env, GIT_CONFIG_COUNT: String(n + 1), [`GIT_CONFIG_KEY_${n}`]: `url.${c.origin}.insteadOf`, [`GIT_CONFIG_VALUE_${n}`]: github };
   const { child, base } = await startDaemon(['--port', '0'], daemonEnv);
   try {
-    const health = async () => (await (await fetch(`${base}/api/health`)).json()) as { repositories: { name: string; path: string; main: { sha: string } | null }[] };
+    const cfg = { baseBranch: 'main', defaultTestCmd: DEFAULT_CONFIG.defaultTestCmd, architectureDoc: DEFAULT_CONFIG.architectureDoc };
+    const health = async () => (await (await fetch(`${base}/api/health`)).json()) as { repositories: { name: string; path: string; main: { sha: string } | null; config?: unknown }[] };
     const mainSha = (name: string) => { try { return git(join(env.state, 'repos', name, 'main'), ['rev-parse', 'HEAD']); } catch { return undefined; } };
     const shaOf = (r: { root: string }) => git(r.root, ['rev-parse', 'origin/main']);
     await waitFor(async () => mainSha('a') === shaOf(a) && mainSha('b') === shaOf(b));
-    assert.deepEqual((await health()).repositories, [{ name: 'a', path: a.root, main: null }, { name: 'b', path: b.root, main: null }]); // up; main is tested once a change item needs it (D-46a)
+    assert.deepEqual((await health()).repositories, [{ name: 'a', path: a.root, main: null, config: cfg }, { name: 'b', path: b.root, main: null, config: cfg }]); // up, with its settings; main is tested once a change item needs it (D-46a)
 
     // A second daemon on another port, same state directory: refused before it opens the database.
     const second = spawn(process.execPath, [MAIN, '--port', '0'], { cwd: tmpdir(), stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, ...env } });

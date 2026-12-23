@@ -19,7 +19,7 @@ export function RepositoryMainBadge({ repo, named = false }: { repo: RepositoryH
 
 // One entry per registered repository (D-175), in the header.
 export function MainHealthIndicator() {
-  const repositories = useResource(api.health(), { refetchOn: ['main.red', 'main.green', 'repository.created', 'repository.deleted'] }).data?.repositories;
+  const repositories = useResource(api.health(), { refetchOn: ['main.red', 'main.green', 'repository.created', 'repository.updated', 'repository.deleted'] }).data?.repositories;
   if (!repositories?.length) return null;
   return (
     <div className="ml-auto flex flex-wrap items-center justify-end gap-2" data-testid="main-health">
