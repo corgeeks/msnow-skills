@@ -2,7 +2,7 @@ import { useEffect, useId, useState, useSyncExternalStore, type ComponentProps }
 import ReactMarkdown, { type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { remarkDoneWhen } from '@/lib/done-when';
-import { codeHref, imageOf, linkHref, type Resolve } from '@/lib/gate-document';
+import { codeHref, imageOf, linkOf, type Resolve } from '@/lib/gate-document';
 import { CopyButton } from '@/components/copy-button';
 import { Surface } from '@/components/layout';
 
@@ -148,7 +148,7 @@ export function Markdown({ text, acceptance = false, inert = false, links, resol
         ...(acceptance && { section: DocSection }),
         ...(inert && { img: imageOf(resolve ?? (() => undefined)) }),
         // Same-document links (footnote references and backlinks) stay in this tab; external links open in a new one.
-        a: ({ node: _node, ...props }) => (props.href?.startsWith('#') ? <a {...props} /> : <a {...props} href={linkHref(props.href, links, resolve)} target="_blank" rel="noreferrer" />),
+        a: linkOf(links, resolve),
         ...(links && {
           code: ({ node: _node, children, ...props }: ComponentProps<'code'> & { node?: unknown }) => {
             const href = typeof children === 'string' ? codeHref(children, links) : undefined;

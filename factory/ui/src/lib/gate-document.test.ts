@@ -4,7 +4,7 @@ import type { GateView } from './api.ts';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ReactMarkdown from 'react-markdown';
-import { codeHref, fileResolver, gateDocument, imageOf, linkHref, outputsView } from './gate-document.ts';
+import { codeHref, fileResolver, gateDocument, imageOf, linkHref, linkOf, outputsView } from './gate-document.ts';
 
 const gate = (document?: GateView['document']): GateView => ({
   id: 9, run_id: 1, node: 'research_gate', kind: 'research', question: 'q', recommendation: 'Accept — …', opened_at: 't', closed_at: null,
@@ -49,7 +49,7 @@ const kept = outputsView({
   readme: '', base: '/api/items/7/outputs/',
   files: [{ path: 'README.md' }, { path: 'shot.png' }, { path: 'raw/a b·c.csv' }, { path: 'a#b?.png' }],
 });
-const render = (md: string, v = kept) => renderToStaticMarkup(createElement(ReactMarkdown, { components: { img: imageOf(v.resolve), a: ({ node: _n, href, children }: { node?: unknown; href?: string; children?: unknown }) => createElement('a', { href: linkHref(href, v.links, v.resolve) }, children as never) } }, md));
+const render = (md: string, v = kept) => renderToStaticMarkup(createElement(ReactMarkdown, { components: { img: imageOf(v.resolve), a: linkOf(v.links, v.resolve) } }, md));
 
 test('an outputs README\'s relative image renders an <img> of the item\'s outputs route', () => {
   assert.equal(render('![x](shot.png)'), '<p><img src="/api/items/7/outputs/shot.png" alt="x" loading="lazy" class="max-w-full"/></p>');
@@ -70,7 +70,15 @@ test('a file name with spaces and a middle dot is linked encoded, from a link in
   assert.match(render('[d](<raw/a b·c.csv>)'), /href="\/api\/items\/7\/outputs\/raw\/a%20b%C2%B7c\.csv"/);
   assert.match(render('[d](raw/a%20b%C2%B7c.csv)'), /href="\/api\/items\/7\/outputs\/raw\/a%20b%C2%B7c\.csv"/);
   assert.match(render('[d](a%23b%3F.png)'), /href="\/api\/items\/7\/outputs\/a%23b%3F\.png"/);
-  assert.match(render('[d](gone/missing.html)'), /href="\/api\/items\/7\/outputs\/gone\/missing\.html"/); // a file past the listing cap still resolves
+  assert.match(render('[d](gone/missing.html)'), /href="\/api\/items\/7\/outputs\/gone\/missing\.html"/); // a path outside the listing still gets a URL under the route; whether the file exists is the daemon's answer
+});
+
+test('a link keeps its fragment and query; a file named __proto__ is linked', () => {
+  assert.match(render('[d](mock.html#overview)'), /href="\/api\/items\/7\/outputs\/mock\.html#overview"/);
+  assert.equal(fileResolver('/b/')('a b.html?x=1#y z'), '/b/a%20b.html?x=1#y z');
+  const v = outputsView({ readme: null, files: [{ path: '__proto__' }], base: '/b/' });
+  assert.equal(v.files[0].url, '/b/__proto__');
+  assert.equal(linkHref('__proto__', v.links), '/b/__proto__');
 });
 
 test('README.md is not listed when it is shown; fileResolver refuses what is not a relative path inside the folder', () => {

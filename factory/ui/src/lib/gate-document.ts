@@ -11,13 +11,14 @@ export type Resolve = (ref: string) => string | undefined;
 export const fileResolver = (base: string): Resolve => (ref) => {
   if (/^([a-z][a-z0-9+.-]*:|[/\\#?])/i.test(ref)) return undefined;
   const parts: string[] = [];
-  for (const raw of ref.replace(/[?#].*$/s, '').split('/')) {
+  const suffix = /[?#].*$/s.exec(ref)?.[0] ?? ''; // a query or fragment (`mock.html#overview`) rides along; it cannot leave the path
+  for (const raw of ref.slice(0, ref.length - suffix.length).split('/')) {
     let seg: string;
     try { seg = decodeURIComponent(raw); } catch { return undefined; }
     if (seg === '..') return undefined;
     if (seg !== '' && seg !== '.') parts.push(encodeURIComponent(seg));
   }
-  return parts.length ? base + parts.join('/') : undefined;
+  return parts.length ? base + parts.join('/') + suffix : undefined;
 };
 
 /** `![alt](src)` as an `<img>` when `resolve` accepts `src`, else as its source text: a README's remote image never loads. */
@@ -25,6 +26,11 @@ export const imageOf = (resolve: Resolve) => ({ alt, src }: { alt?: string; src?
   const url = src === undefined ? undefined : resolve(src);
   return url ? createElement('img', { src: url, alt: alt ?? '', loading: 'lazy', className: 'max-w-full' }) : createElement('span', null, `![${alt ?? ''}](${src ?? ''})`);
 };
+
+/** The Markdown `a` component: a same-document `#` link stays in this tab; any other opens in a new one, its relative target resolved through `links` and `resolve`. */
+export const linkOf = (links?: Record<string, string>, resolve?: Resolve) => ({ node: _node, ...props }: { node?: unknown; href?: string }) => (
+  props.href?.startsWith('#') ? createElement('a', props) : createElement('a', { ...props, href: linkHref(props.href, links, resolve), target: '_blank', rel: 'noreferrer' })
+);
 
 /**
  * A kept folder as the item page and the gate cards show it: its README text and files under the route `base`.
@@ -34,7 +40,7 @@ export const imageOf = (resolve: Resolve) => ({ alt, src }: { alt?: string; src?
 export function outputsView({ readme, files, base }: { readme: string | null; files: { path: string; size?: number }[]; base: string }) {
   const url = (p: string) => base + p.split('/').map(encodeURIComponent).join('/');
   const paths = ['README.md', ...files.map((f) => f.path)];
-  const links: Record<string, string> = {};
+  const links: Record<string, string> = Object.create(null); // a file may be named `__proto__`
   for (const p of paths) links[p] = url(p);
   for (const p of paths) {
     const b = baseName(p);
