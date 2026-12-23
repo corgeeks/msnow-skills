@@ -18,7 +18,7 @@ const selectCls = 'h-8 rounded-lg border border-input bg-transparent px-2 text-s
 export function ItemsView({ search, set, project }: { search: ItemsSearch; set: (patch: Partial<ItemsSearch>) => void; project?: string }) {
   const { data, error } = useResource(api.items(), { refetchOn: ['item.created', 'item.updated'] });
   const { data: projects } = useResource(project ? null : api.projects(), { refetchOn: ['project.created'] });
-  const { data: health } = useResource(api.health(), { refetchOn: ['repository.created', 'repository.deleted'] });
+  const { data: health } = useResource(api.health(), { refetchOn: ['repository.created', 'repository.updated', 'repository.deleted'] });
   // a user's chevron toggle per section root, in memory only; it wins over the default
   const [toggled, setToggled] = useState<Map<number, boolean>>(new Map());
   const types = [...new Set(data?.map((i) => i.type))].sort();

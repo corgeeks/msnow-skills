@@ -13,7 +13,7 @@ export type GateDecision = 'approve' | 'reject' | 'override' | 'changes';
 /** What a client sends to decide a gate; the Gate actions table (architecture.md section 5) maps it to a `GateDecision`. */
 export type Direction = 'forward' | 'back' | 'stop';
 export type EventType =
-  | 'item.created' | 'item.updated' | 'run.created' | 'run.updated' | 'project.created' | 'repository.created' | 'repository.deleted'
+  | 'item.created' | 'item.updated' | 'run.created' | 'run.updated' | 'project.created' | 'repository.created' | 'repository.deleted' | 'repository.updated'
   | 'node.updated' | 'gate.opened' | 'gate.closed' | 'retro.recorded' | 'main.red' | 'main.green' | 'session.denied';
 
 /** A registered repository (D-175): `path` is the realpath of its main worktree. */
@@ -87,7 +87,11 @@ export interface FactoryEvent {
 /** Health of `origin/main` under `config.defaultTestCmd`; in GET /api/health as `main` (null until a change item first needs it, D-46a). */
 export interface MainHealth { sha: string; status: 'green' | 'red'; checked_at: string }
 /** `GET /api/health`'s `repositories` (D-175): each registered repository's main health (null until its first check), and why it is down. */
-export interface RepositoryHealth { name: string; path: string; main: MainHealth | null; error?: string }
+/** `config`: the settings the daemon is using (from its loaded setup); absent while the repository is down. */
+export interface RepositoryHealth {
+  name: string; path: string; main: MainHealth | null; error?: string;
+  config?: { baseBranch: string; defaultTestCmd: string; architectureDoc: string | null };
+}
 export interface Activity { run_id: number; node: string; text: string; at: string } // transient, never persisted
 export interface BatchItem {          // POST /api/items/batch input (import + CLI)
   ref: string; parent_ref?: string; depends_on_refs?: string[];

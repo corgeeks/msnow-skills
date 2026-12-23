@@ -18,7 +18,7 @@ export const Route = createFileRoute('/running')({ component: Page });
 function Page() {
   const { data: runs, error } = useActiveRuns();
   const { data: items, error: itemsError } = useResource(api.items(), { refetchOn: ['item.created', 'item.updated'] });
-  const { data: health } = useResource(api.health(), { refetchOn: ['main.red', 'main.green'] });
+  const { data: health } = useResource(api.health(), { refetchOn: ['main.red', 'main.green', 'repository.updated'] });
   const activity = useLatestActivity();
   const maxParallel = health?.maxParallel;
   const repositories = health?.repositories;

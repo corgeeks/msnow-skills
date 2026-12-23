@@ -35,6 +35,7 @@ function setupTwo(t: TestContext, maxParallel: number, mainPollMs = 0, clock?: (
   const config = structuredClone(DEFAULT_CONFIG);
   config.loop.maxParallel = maxParallel;
   config.defaultTestCmd = 'test ! -e BROKEN';
+  const failing = new Map<string, string>(down === undefined ? [] : [[down, '']]); // repository name → the error its open throws; empty = up ('': "no <path>")
   const [x, y] = ['x', 'y'].map((name) => {
     const repos = makeRepos();
     git(repos.root, ['worktree', 'add', '--detach', repos.mainWorktree, 'origin/main']);
@@ -53,7 +54,7 @@ function setupTwo(t: TestContext, maxParallel: number, mainPollMs = 0, clock?: (
     runners: { change: (ctx) => { calls.push(ctx); return new Promise(() => {}); } },
     openRepository: async (repo) => {
       await hold[repo.name];
-      if (repo.name === down) throw new Error(`no ${repo.path}`);
+      if (failing.has(repo.name)) throw new Error(failing.get(repo.name) || `no ${repo.path}`);
       const r = [x, y].find((r) => r.row.path === repo.path)!;
       r.queue = createQueue(); // each open gets its own forge queue, as in production
       const forge = createForge({ root: r.repos.root, mainWorktree: r.repos.mainWorktree, queue: r.queue });
@@ -70,7 +71,7 @@ function setupTwo(t: TestContext, maxParallel: number, mainPollMs = 0, clock?: (
     store.createItem({ title, status: 'queued', repository_id: repo.row.id, ...o });
   const repoOf = (ctx: ChangeContext) => store.getRun(ctx.runId).repository_id;
   const health = (name: string) => engine.repositories().find((r) => r.name === name)?.main;
-  return { store, engine, x, y, calls, item, repoOf, health };
+  return { store, engine, x, y, calls, item, repoOf, health, failing };
 }
 
 function setup(t: TestContext, maxParallel = 2, failFirst = false, mainPollMs = 0, clock?: () => number, extraRunners: Record<string, Runner> = {}) {
@@ -888,4 +889,24 @@ test('addRepository builds the context before the row; one that fails leaves no 
   await readd;
   assert.equal(git(x.repos.mainWorktree, ['rev-parse', 'HEAD']), git(x.repos.root, ['rev-parse', 'origin/main']));
   assert.deepEqual(engine.repositories().map((r) => r.name).sort(), ['x', 'y']);
+});
+
+test('repositories() reports the loaded settings of an up repository only; repository.updated is recorded once per change of its open state (D-199)', async (t) => {
+  const { store, engine, y, failing } = setupTwo(t, 2, 0, undefined, 'y');
+  const updates = (name: string) => store.listEvents().filter((e) => e.type === 'repository.updated' && e.data.repository === name).map((e) => e.data.error);
+  const config = (name: string) => engine.repositories().find((r) => r.name === name)!.config;
+  await engine.start();
+  assert.deepEqual([updates('x'), updates('y')], [[null], [`no ${y.repos.root}`]]); // the first open of each
+  assert.deepEqual([config('x'), config('y')], [{ baseBranch: 'main', defaultTestCmd: 'test ! -e BROKEN', architectureDoc: 'docs/factory/architecture.md' }, undefined]);
+  await engine.tick(); // the same failure again
+  assert.equal(updates('y').length, 1);
+  failing.set('y', 'other');
+  await engine.tick();
+  assert.deepEqual(updates('y').slice(1), ['other']);
+  failing.delete('y');
+  await engine.tick();
+  assert.deepEqual(updates('y').slice(2), [null]);
+  assert.deepEqual(Object.keys(config('y')!).sort(), ['architectureDoc', 'baseBranch', 'defaultTestCmd']);
+  await engine.tick();
+  assert.deepEqual([updates('x').length, updates('y').length], [1, 3]);
 });

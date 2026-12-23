@@ -586,7 +586,7 @@ test('status prints a main line per repository; --repo keeps that repository\'s 
   } finally { px.closeAllConnections(); px.close(); dropRepositories(); }
 });
 
-test('watch --repo shows the events of that repository\'s items, and its main events only', async () => {
+test('watch --repo shows the events of that repository\'s items, and its main and repository.updated events only', async () => {
   store.createRepository({ name: 'wa', path: '/tmp/wa' });
   store.createRepository({ name: 'wb', path: '/tmp/wb' });
   try {
@@ -601,6 +601,8 @@ test('watch --repo shows the events of that repository\'s items, and its main ev
     store.createItem({ title: 'in b', repository_id: store.getRepositoryByName('wb').id });
     store.recordEvent('main.red', { repository: 'wb', sha: 'b' });
     store.recordEvent('main.red', { repository: 'wa', sha: 'a' });
+    store.recordEvent('repository.updated', { repository: 'wb', error: 'x' });
+    store.recordEvent('repository.updated', { repository: 'wa', error: null });
     store.updateItem(moved, { repository_id: store.getRepositoryByName('wa').id }); // an item that changes repository enters the view from then on
     store.updateItem(moved, { title: 'moved now' });
     await until(() => stdout.includes('moved now'));
@@ -608,7 +610,7 @@ test('watch --repo shows the events of that repository\'s items, and its main ev
     assert.equal(await p, 0, stderr);
     const seen = stdout.trim().split('\n').map((l) => JSON.parse(l));
     assert.deepEqual(seen.map((e) => [e.type, e.item_id, e.data.repository ?? e.data.title ?? 'repository_id']), [
-      ['item.created', inA, 'wa'], ['main.red', null, 'wa'], ['item.updated', moved, 'repository_id'], ['item.updated', moved, 'moved now'],
+      ['item.created', inA, 'wa'], ['main.red', null, 'wa'], ['repository.updated', null, 'wa'], ['item.updated', moved, 'repository_id'], ['item.updated', moved, 'moved now'],
     ]);
   } finally { dropRepositories(); }
 });
@@ -623,11 +625,13 @@ test('watch <id> --repo keeps that repository\'s main events beside the id scope
     await connected(base);
     store.recordEvent('main.red', { repository: 'wb', sha: 'b' });
     store.recordEvent('main.red', { repository: 'wa', sha: 'a' });
+    store.recordEvent('repository.updated', { repository: 'wb', error: 'x' });
+    store.recordEvent('repository.updated', { repository: 'wa', error: 'x' });
     store.createItem({ title: 'scoped child', parent_id: parent });
     await until(() => stdout.includes('scoped child'));
     sigint();
     assert.equal(await p, 0, stderr);
-    assert.deepEqual(stdout.trim().split('\n').map((l) => { const e = JSON.parse(l); return [e.type, e.data.repository]; }), [['main.red', 'wa'], ['item.created', 'wa']]);
+    assert.deepEqual(stdout.trim().split('\n').map((l) => { const e = JSON.parse(l); return [e.type, e.data.repository]; }), [['main.red', 'wa'], ['repository.updated', 'wa'], ['item.created', 'wa']]);
   } finally { dropRepositories(); }
 });
 
