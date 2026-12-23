@@ -1,12 +1,12 @@
 import type { GateView } from './api.ts';
 
-/** D-179: the URL of a file in a research gate's folder; each path segment is encoded, the slashes stay. */
+/** D-179: the URL of a file in an Accept gate's folder; each path segment is encoded, the slashes stay. */
 export const gateFileUrl = (gateId: number, path: string) => `/api/gates/${gateId}/files/${path.split('/').map(encodeURIComponent).join('/')}`;
 
 const baseName = (p: string) => p.slice(p.lastIndexOf('/') + 1);
 
 /**
- * The research gate card's document section; undefined for any other gate, or when the commit it shows is gone from this clone.
+ * The Accept gate card's document section; undefined for any other gate, or when the commit it shows is gone from this clone.
  * `links` lets the README's relative links and code spans reach the folder's files: each file by its path in the folder, and by its bare name where no other file has that name.
  */
 export function gateDocument(gate: GateView) {

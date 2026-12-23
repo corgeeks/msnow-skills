@@ -8,4 +8,4 @@ This item's deliverable is a research document, not code. Write `{{artifact_dir}
 
 Supporting files (data, scripts, longer excerpts) may go in the same folder. Change nothing outside `{{artifact_dir}}/`. The factory checks that `README.md` exists with every heading above and that no changed file is outside the folder; a failed check is a failed attempt.
 
-This item ends at a research gate, not a pull request: once the check passes and the second opinion is answered, a human reads the document there. Accept keeps the folder as it is in the factory, outside the repository, where later items read it; nothing is committed to the base branch. Revise sends it back to you with a note.
+This item ends at an Accept gate, not a pull request: once the check passes and the second opinion is answered, a human reads the document there. Accept keeps the folder as it is in the factory, outside the repository, where later items read it; nothing is committed to the base branch. Revise sends it back to you with a note.

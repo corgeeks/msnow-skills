@@ -274,13 +274,14 @@ test('DECISION.options.check: a draft passes with two `### Option N: <name>` hea
   assert.deepEqual(check(DRAFT.replace('### Option 2: Y\n', '```\n### Option 2: Y\n```\n')), [`${dir}/README.md has 1 \`### Option N: <name>\` heading, at least 2 are needed`]);
 });
 
-test('DECISION.checkArtifact: a draft fails on status, Decision and Consequences; the accepted record passes, beside the architecture doc only', () => {
+test('DECISION.checkArtifact: a draft fails on status, Decision and Consequences; the accepted record passes, in its folder only (D-193)', () => {
   const dir = 'docs/factory/artifacts/7-d';
   const check = (files: Record<string, string>, changed = Object.keys(files)) => DECISION.checkArtifact(changed, (p) => files[p], dir);
   assert.deepEqual(check({ [`${dir}/README.md`]: DRAFT }), [
     `${dir}/README.md has no \`Status: Accepted\` line`, `${dir}/README.md has no \`## Decision\` heading`, `${dir}/README.md has no \`## Consequences\` heading`,
   ]);
-  assert.deepEqual(check({ [`${dir}/README.md`]: FINAL, 'docs/factory/architecture.md': '' }), []);
+  assert.deepEqual(check({ [`${dir}/README.md`]: FINAL }), []);
+  assert.deepEqual(check({ [`${dir}/README.md`]: FINAL, 'docs/factory/architecture.md': '' }), [`docs/factory/architecture.md is outside ${dir}/`]);
   assert.deepEqual(check({ [`${dir}/README.md`]: FINAL.replace('Status: Accepted', '    Status: Accepted'), 'docs/factory/x.md': '' }),
     [`${dir}/README.md has no \`Status: Accepted\` line`, `docs/factory/x.md is outside ${dir}/`]);
   assert.deepEqual(check({ [`${dir}/README.md`]: FINAL.replace('## Options\n', '') }), [`${dir}/README.md has no \`## Options\` heading`]);

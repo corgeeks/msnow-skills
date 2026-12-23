@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { git, gitBlob, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
-import { artifactDir, fence, MAX_FILE, oneLine, outputDir, priorOutputs, prTitle, storeFromCommit, type ArtifactProfile } from './artifacts.ts';
+import { artifactDir, CONVENTIONAL_HEADER, fence, MAX_FILE, oneLine, outputDir, priorOutputs, prTitle, storeFromCommit, type ArtifactProfile } from './artifacts.ts';
 import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, render, templateBrief, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
 import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
@@ -12,7 +12,7 @@ import type { Bus } from './bus.ts';
 import type { Forge } from './forge.ts';
 import type { runSession } from './omp.ts';
 import type * as Worktrees from './worktrees.ts';
-import { GATE_ACTIONS } from '../shared/gate-actions.ts';
+import { GATE_ACTIONS, gateClass } from '../shared/gate-actions.ts';
 import { isCostGate, type Config, type Gate, type NodeRun, type Run, type WorkItem } from '../shared/types.ts';
 
 export interface ChangeContext {
@@ -36,7 +36,7 @@ export const cutDiff = (data: Buffer) =>
 export type Step =
   | { kind: 'build'; iteration: number; row?: NodeRun; resume?: boolean }
   | { kind: 'pr'; iteration: number; row?: NodeRun; override?: { sha: string; gate: Gate } } // override: failure gate overridden at this tested SHA
-  | { kind: 'test' | 'review' | 'merge' | 'open_merge_gate' | 'open_research_gate' | 'accept'; iteration: number; row?: NodeRun } // D-179: research_gate and accept end a research round
+  | { kind: 'test' | 'review' | 'merge' | 'open_merge_gate' | 'open_accept_gate' | 'accept'; iteration: number; row?: NodeRun } // D-179, D-193: accept_gate and accept end a research, decision or design round
   | { kind: 'open_failure_gate'; node: 'build' | 'test' | 'review'; count: number; limit: number } // `review`: only gates opened before D-162
   | { kind: 'open_cost_gate'; node: 'build' | 'review' | 'options'; spent: number; cap: number }
   | { kind: 'options' | 'open_decision_gate'; row?: NodeRun } // D-122 options phase
@@ -46,7 +46,10 @@ export type Step =
 
 type Out = { main_sha?: string; pre_sha?: string; rules?: string; head_sha?: string; dir?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string; tail?: string };
 const MERGE = GATE_ACTIONS.merge.forward!.label;
-const ACCEPT = GATE_ACTIONS.research.forward!.label;
+const ACCEPT = GATE_ACTIONS.accept.forward!.label;
+/** D-193: the node of an Accept gate; `research_gate` before D-193. */
+const isAcceptGate = (node: string) => node === 'accept_gate' || node === 'research_gate';
+const lastAcceptGate = (rows: NodeRun[], iteration?: number) => rows.findLast((n) => isAcceptGate(n.node) && (iteration === undefined || n.iteration === iteration));
 /** Waits between attempts of a merge that failed for a reason other than a conflict (a forge error); tests shorten it. */
 export const MERGE_RETRY = { delaysMs: [5_000, 20_000] };
 /** A merge row that ended because the base branch (`origin/main` by default) moved and the PR conflicts with it: the SHA of that main. */
@@ -61,7 +64,7 @@ export function testedSha(rows: NodeRun[]): string | undefined {
 }
 const lastRow = (rows: NodeRun[], node: string, iteration?: number) =>
   rows.findLast((n) => n.node === node && (iteration === undefined || n.iteration === iteration));
-/** D-179: the commit and folder a research gate at `iteration` shows and its Accept keeps (D-191): those the round's passing test checked (a test row from before D-179 names no folder: the item's). */
+/** D-179: the commit and folder an Accept gate at `iteration` shows and its Accept keeps (D-191): those the round's passing test checked (a test row from before D-179 names no folder: the item's). */
 export function checkedFolder(rows: NodeRun[], iteration: number, item: WorkItem): { head_sha?: string; dir: string } {
   const t = parse(lastRow(rows, 'test', iteration)?.output);
   return { head_sha: t.head_sha, dir: t.dir ?? artifactDir(item) };
@@ -124,7 +127,7 @@ function derive(i: StepInput, profile?: ArtifactProfile): Step {
   const interrupted = nodeRuns.find((n) => n.status === 'failed' && n.output === INTERRUPTED);
   if (interrupted) {
     const { node, iteration } = interrupted;
-    if (node === 'merge_gate' || node === 'research_gate') return { kind: 'revive', row: interrupted };
+    if (node === 'merge_gate' || isAcceptGate(node)) return { kind: 'revive', row: interrupted };
     if (node === 'build') return { kind: 'build', iteration, row: interrupted, resume: true };
     if (node === 'pr') return { kind: 'pr', iteration, row: interrupted, override: overrideOf(nodeRuns, gates) };
     return { kind: node as 'test', iteration, row: interrupted };
@@ -137,11 +140,11 @@ function derive(i: StepInput, profile?: ArtifactProfile): Step {
   // D-119 Request changes starts a new round at the next build iteration: `pr` and `merge_gate` rows of earlier rounds are history.
   const mg = lastRow(nodeRuns, 'merge_gate', it);
   if (mg) return afterMergeGate(nodeRuns, gates, mg, { kind: 'build', iteration: it + 1 });
-  // D-179: a research round ends at its research gate; Revise starts the next round as Request changes does.
-  const rg = lastRow(nodeRuns, 'research_gate', it);
+  // D-179, D-193: a research, decision or design round ends at its Accept gate; Revise starts the next round as Request changes does.
+  const rg = lastAcceptGate(nodeRuns, it);
   if (rg) {
-    const g = rowGate(nodeRuns, gates, 'research_gate');
-    if (!g) return { kind: 'open_research_gate', iteration: it, row: rg.status === 'running' ? rg : undefined };
+    const g = rowGate(nodeRuns, gates, rg.node);
+    if (!g) return { kind: 'open_accept_gate', iteration: it, row: rg.status === 'running' ? rg : undefined };
     return g.decision === 'approve' ? { kind: 'accept', iteration: it } : g.decision === 'changes' ? { kind: 'build', iteration: it + 1 } : { kind: 'stop' };
   }
   if (lastRow(nodeRuns, 'pr', it)?.status === 'completed') return { kind: 'open_merge_gate', iteration: it };
@@ -149,8 +152,8 @@ function derive(i: StepInput, profile?: ArtifactProfile): Step {
   if (override) return { kind: 'pr', iteration: it, override };
   const review = lastRow(nodeRuns, 'review', it);
   const verdict = review?.status === 'completed' ? parse(review.output).verdict : undefined;
-  // D-179: where the change loop opens its PR, a research run opens its research gate; a run that opened a PR before D-179 keeps the PR flow.
-  const end: Step = profile?.keepOnAccept && !nodeRuns.some((n) => n.node === 'pr') ? { kind: 'open_research_gate', iteration: it } : { kind: 'pr', iteration: it };
+  // D-179, D-193: where the change loop opens its PR, an artifact run opens its Accept gate; a run that opened a PR before (D-179, D-193) keeps the PR flow.
+  const end: Step = profile?.keepOnAccept && !nodeRuns.some((n) => n.node === 'pr') ? { kind: 'open_accept_gate', iteration: it } : { kind: 'pr', iteration: it };
   if (verdict === 'approve') return end;
   if (gate?.kind === 'failure' && gate.decision === 'reject') return { kind: 'stop' };
 
@@ -162,7 +165,7 @@ function derive(i: StepInput, profile?: ArtifactProfile): Step {
     // D-162: one second opinion per round. Once it is given, the builder's answer goes to the human, not back to the reviewer.
     // D-119: a round ends at a merge gate (Request changes), or at a review-budget failure gate sent back (Rework): reviews started before it opened are history.
     const reworked = gates.filter((g) => g.kind === 'failure' && g.node === 'review' && g.decision === 'approve' && !isCostGate(g));
-    const round = Math.max(lastRow(nodeRuns, 'merge_gate')?.iteration ?? 0, lastRow(nodeRuns, 'research_gate')?.iteration ?? 0, ...nodeRuns
+    const round = Math.max(lastRow(nodeRuns, 'merge_gate')?.iteration ?? 0, lastAcceptGate(nodeRuns)?.iteration ?? 0, ...nodeRuns
       .filter((n) => n.node === 'review' && n.started_at !== null && reworked.some((g) => n.started_at! <= g.opened_at)).map((n) => n.iteration));
     const opined = nodeRuns.some((n) => n.node === 'review' && n.status === 'completed' && n.iteration > round && n.iteration < it);
     return opined ? end : { kind: 'review', iteration: it };
@@ -294,6 +297,21 @@ function collectCheck(w: string, tree: string, dir: string, baseRef: string): { 
   return { reasons, files: [...regular.slice(0, MAX_LISTED), ...(regular.length > MAX_LISTED ? [`and ${regular.length - MAX_LISTED} more`] : [])] };
 }
 
+/**
+ * D-193: the queued `change` item that commits accepted item `i`'s kept folder `kept` to the repository at `dir`, its artifact folder: a sibling
+ * (same parent, so it inherits repository and base branch; a root item's is a root item in its repository and on its base branch) that depends on `i`.
+ * A `decision` also gets an entry in the architecture doc's decision log, when one is configured.
+ */
+export function addToRepoItem(i: WorkItem, template: string /* research, decision or design: the profile's brief */, dir: string, kept: string, architectureDoc: string | null) {
+  const what = CONVENTIONAL_HEADER.exec(i.title)?.[2] ?? i.title;
+  const body = [`Copy the folder \`${kept}/\`, item #${i.id}'s accepted ${template}, to \`${dir}/\`, unchanged and with all its files.`,
+    ...(template === 'decision' && architectureDoc ? [`Add an entry to the decision log in \`${architectureDoc}\` that summarises the decision and links \`${dir}/README.md\`.`] : [])].join('\n\n');
+  return {
+    title: `docs: add ${what} (#${i.id}) to the repository`, body, template: 'change' as const, status: 'queued' as const, parent_id: i.parent_id, depends_on: [i.id],
+    ...(i.parent_id === null && { repository_id: i.repository_id, project_key: i.project_key, base_branch: i.base_branch }),
+  };
+}
+
 /** PR body and merge-gate section of an `external` run: the files its collect recorded, in place of a review. */
 const humanMarkdown = (collect: NodeRun | undefined) =>
   ['## Files', '', ...(parse(collect?.output).tail ?? '').split('\n').filter(Boolean).map((f) => `- ${oneLine(f)}`), '', 'Human-performed step; no model review'].join('\n');
@@ -351,12 +369,12 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
     return check(changed, readAt(w, head), art(i).artifact_dir);
   };
   // The test node of an artifact template: the check, then the item's own test_cmd if set; same result shape as runTest.
-  // D-179: Accept keeps the whole folder, so every entry must be one the research gate can show: a regular file within MAX_FILE.
+  // D-179: Accept keeps the whole folder, so every entry must be one the Accept gate can show: a regular file within MAX_FILE.
   const unshowable = (w: string, head: string, dir: string): string[] =>
     git(w, ['ls-tree', '-r', '-l', '-z', head, '--', `:(literal)${dir}/`], raw).split('\0').filter(Boolean).flatMap((e) => {
       const m = /^(\d+) \w+ [0-9a-f]+ +(-|\d+)\t([\s\S]*)$/.exec(e)!;
-      if (m[1] !== '100644' && m[1] !== '100755') return [`${JSON.stringify(m[3])} is not a regular file; the research gate cannot show it`];
-      return Number(m[2]) > MAX_FILE ? [`${JSON.stringify(m[3])} is over ${MAX_FILE >> 20} MiB; the research gate cannot show it`] : [];
+      if (m[1] !== '100644' && m[1] !== '100755') return [`${JSON.stringify(m[3])} is not a regular file; the Accept gate cannot show it`];
+      return Number(m[2]) > MAX_FILE ? [`${JSON.stringify(m[3])} is over ${MAX_FILE >> 20} MiB; the Accept gate cannot show it`] : [];
     }).slice(0, MAX_LISTED);
   const checkArtifact = async (p: ArtifactProfile, i: WorkItem, w: string, head: string): Promise<{ code: number | string; tail: string }> => {
     const reasons = [...reasonsAt(p.checkArtifact, i, w, head), ...(p.keepOnAccept ? unshowable(w, head, art(i).artifact_dir) : [])];
@@ -372,7 +390,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
     const w = r.worktree!;
     const it = buildIteration(rows);
     // A decided merge or decision gate's row completes before the next step: the merge, or the build of a Request changes round or after a decision (or the cost gate before it).
-    const decided = rows.findLast((n) => (n.node === 'merge_gate' || n.node === 'decision_gate' || n.node === 'research_gate' || (s.kind === 'collect' && n.node === 'human_gate')) && n.status === 'running');
+    const decided = rows.findLast((n) => (n.node === 'merge_gate' || n.node === 'decision_gate' || isAcceptGate(n.node) || (s.kind === 'collect' && n.node === 'human_gate')) && n.status === 'running');
     if ((s.kind === 'merge' || s.kind === 'accept' || s.kind === 'build' || s.kind === 'open_cost_gate' || s.kind === 'collect' || s.kind === 'open_human_gate') && decided) close(decided, 'completed');
     switch (s.kind) {
       case 'options': { // D-122: the options draft; anything but a completed session whose committed draft passes the check fails the run (D-41)
@@ -453,7 +471,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         // D-119: after a Request changes the builder gets the human's note and every finding of the latest completed review instead; nothing is answered.
         // A round that only brings a moved main in answers nothing: no request was made and the opinion was already answered.
         const moved = movedMain(prev('merge'));
-        const requested = !moved && (prev('merge_gate') ?? prev('research_gate')) !== undefined;
+        const requested = !moved && rows.some((n) => n.iteration === s.iteration - 1 && (n.node === 'merge_gate' || isAcceptGate(n.node)));
         const opinion = requested || moved ? [] : findingsOf(prev('review')?.output);
         const latestReview = requested ? rows.findLast((n) => n.node === 'review' && n.status === 'completed') : undefined;
         // D-160: the answer continues the session that wrote the code. Not after an interruption (the row's own session is the one to inspect), a model change, or a lost file.
@@ -483,7 +501,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         const head_sha = wt.headSha(w); // sampled before the command: the SHA the result is about
         const t = profile ? await checkArtifact(profile, i, w, head_sha) : await runTest(i.test_cmd ?? config.defaultTestCmd, w);
         halt();
-        // An artifact run also records the folder it checked (D-179: what a research gate shows and Accept commits).
+        // An artifact run also records the folder it checked (D-179: what an Accept gate shows and Accept keeps).
         end(t.code === 0 ? 'completed' : 'failed', { output: JSON.stringify({ exit: t.code, head_sha, ...(profile && { dir: art(i).artifact_dir }), tail: t.tail }) });
         return;
       }
@@ -585,9 +603,10 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         k.cur = undefined; // stays running until the gate is decided
         return;
       }
-      case 'open_research_gate': { // D-179: the document is read from the tested head the row records; nothing is pushed
+      case 'open_accept_gate': { // D-179, D-193: the folder is read from the tested head the row records; nothing is pushed
         const i = item();
-        k.cur = s.row ?? begin('research_gate', s.iteration);
+        const row = k.cur = s.row ?? begin('accept_gate', s.iteration);
+        const { node } = row; // a revived row from before D-193 is a research_gate: its gate keeps that node and kind
         // The test row pins the commit and folder: a rename while the gate is open must not move them.
         const { head_sha, dir } = checkedFolder(rows, s.iteration, i);
         if (!head_sha) throw new Error(`test ${s.iteration} recorded no head`);
@@ -595,8 +614,8 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         atomic(() => {
           store.updateRun(runId, { head_sha });
           store.openGate({
-            run_id: runId, node: 'research_gate', kind: 'research',
-            question: `Accept the research for #${i.id} ${i.title}? Accept keeps \`${dir}/\` in the factory (${outputDir(paths.stateDir, i.id)}); nothing is committed.`,
+            run_id: runId, node, kind: node === 'research_gate' ? 'research' : 'accept',
+            question: `Accept the ${profile!.brief} for #${i.id} ${i.title}? Accept keeps \`${dir}/\` in the factory (${outputDir(paths.stateDir, i.id)}); nothing is committed.`,
             ...gate,
           });
           setRun('running', 'paused');
@@ -604,7 +623,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         k.cur = undefined; // stays running until the gate is decided
         return;
       }
-      case 'accept': { // D-191: the folder the research gate showed, as it is at that head, into the state directory's outputs; nothing is committed
+      case 'accept': { // D-191: the folder the Accept gate showed, as it is at that head, into the state directory's outputs; nothing is committed
         resume();
         const i = item();
         begin('accept', s.iteration, s.row);
@@ -644,7 +663,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
       }
       case 'wait': {
         const { kind } = latest(gates)!;
-        if (kind !== 'merge' && kind !== 'research') setItem('active', 'blocked'); // failure, cost and decision gates block the item
+        if (kind !== 'merge' && kind !== 'research' && kind !== 'accept') setItem('active', 'blocked'); // failure, cost and decision gates block the item
         setRun('running', 'paused');
         return;
       }
@@ -730,14 +749,17 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         return; // finalize is derived next; it cleans up after everything that can fail the run has committed
       }
       case 'finalize': {
+        // D-193: Accept with Add to the repository queues the change that commits the kept folder, in the outcome's transaction.
+        const accepted = rows.some((n) => n.node === 'accept' && n.status === 'completed') ? gates.findLast((g) => gateClass(g) === 'accept') : undefined;
         atomic(() => {
           setItem('active', 'done');
           setRun('running', 'completed');
+          if (accepted?.add_to_repo) store.createItem(addToRepoItem(item(), profile!.brief, parse(lastRow(rows, 'accept')?.output).dir!, outputDir(paths.stateDir, r.item_id), config.architectureDoc));
           writeRetro();
         });
         // Destructive cleanup last, each step only if not stopped: the run is already terminal.
         halt();
-        if (rows.some((n) => n.node === 'pr')) await forge.deleteRemoteBranch(r.branch!); // a research run never pushed its branch (D-179)
+        if (rows.some((n) => n.node === 'pr')) await forge.deleteRemoteBranch(r.branch!); // an Accept run never pushed its branch (D-179, D-193)
         halt();
         k.unstage();
         if (existsSync(w)) wt.removeWorktree(paths.root, w, { deleteBranch: r.branch });

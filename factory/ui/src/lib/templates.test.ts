@@ -13,8 +13,13 @@ test('a research run labels build as research and test as document; the other no
   assert.equal(nodeLabelOf('research', 'build'), 'research');
   assert.equal(nodeLabelOf('research', 'test'), 'document');
   assert.equal(nodeLabelOf('research', 'review'), 'review');
-  assert.equal(nodeLabelOf('research', 'research_gate'), 'research_gate');
-  assert.deepEqual(templateGraph('research')?.nodes.map((n) => n.label), ['research', 'document', 'review', 'research_gate', 'accept', 'retro']);
+  assert.equal(nodeLabelOf('research', 'accept_gate'), 'accept_gate');
+  assert.deepEqual(templateGraph('research')?.nodes.map((n) => n.label), ['research', 'document', 'review', 'accept_gate', 'accept', 'retro']);
+  // D-193: decision and design end at the Accept gate too; one with a `pr` row from before keeps the PR flow
+  for (const t of ['decision', 'design']) {
+    assert.deepEqual(templateGraph(t)?.nodes.map((n) => n.id), ['options', 'decision_gate', 'build', 'test', 'review', 'accept_gate', 'accept', 'retro']);
+    assert.deepEqual(templateGraph(t, [{ node: 'pr' }])?.nodes.map((n) => n.id), ['options', 'decision_gate', 'build', 'test', 'review', 'pr', 'merge_gate', 'merge', 'retro']);
+  }
   assert.deepEqual(templateGraph('research', [{ node: 'pr' }])?.nodes.map((n) => n.label), ['research', 'document', 'review', 'pr', 'merge_gate', 'merge', 'retro']);
 });
 

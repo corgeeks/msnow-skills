@@ -58,6 +58,8 @@ export interface Gate {
   id: number; run_id: number; node: string; kind: string; question: string;
   recommendation: string | null; opened_at: string; closed_at: string | null;
   decision: GateDecision | null; note: string | null;
+  /** D-193: 1 when an Accept gate was accepted with Add to the repository; 0 otherwise. Absent only on a gate built outside the store. */
+  add_to_repo?: 0 | 1;
 }
 // Cost gates are failure gates told apart by this question prefix; they must not raise the build/review attempt budgets.
 export const costGatePrefix = (itemId: number) => `Item #${itemId} has spent $`;

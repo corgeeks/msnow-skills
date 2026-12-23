@@ -165,14 +165,14 @@ function overrideReason(store: Store, root: string | undefined, gateId: number):
 }
 
 /**
- * D-179: a research gate's folder at the commit its round checked, every regular file with its size and blob. The gate's round is the iteration
- * of its `research_gate` row (one gate per row, both in order). Undefined for another gate, or when the commit is gone from this clone.
+ * D-179, D-193: an Accept gate's folder at the commit its round checked, every regular file with its size and blob. The gate's round is the iteration
+ * of its row (`accept_gate`, or `research_gate` before D-193; one gate per row, both in order). Undefined for another gate, or when the commit is gone from this clone.
  */
-function researchFolder(store: Store, root: string | undefined, g: Gate): { dir: string; head_sha: string; files: { path: string; size: number; blob: string }[] } | undefined {
-  if (g.kind !== 'research' || root === undefined) return undefined;
-  const k = store.listRunGates(g.run_id).filter((x) => x.node === 'research_gate').findIndex((x) => x.id === g.id);
+function acceptFolder(store: Store, root: string | undefined, g: Gate): { dir: string; head_sha: string; files: { path: string; size: number; blob: string }[] } | undefined {
+  if (gateClass(g) !== 'accept' || root === undefined) return undefined;
+  const k = store.listRunGates(g.run_id).filter((x) => x.node === g.node).findIndex((x) => x.id === g.id);
   const rows = store.listNodeRuns(g.run_id);
-  const row = rows.filter((n) => n.node === 'research_gate')[k];
+  const row = rows.filter((n) => n.node === g.node)[k];
   if (!row) return undefined;
   const { head_sha, dir } = checkedFolder(rows, row.iteration, store.getItem(store.getRun(g.run_id).item_id));
   if (!head_sha) return undefined;
@@ -185,9 +185,9 @@ function researchFolder(store: Store, root: string | undefined, g: Gate): { dir:
   return { dir, head_sha, files };
 }
 
-/** The `document` of a research gate's view: README.md's text and the other files. */
+/** The `document` of an Accept gate's view: README.md's text and the other files. */
 function gateDocument(store: Store, root: string | undefined, g: Gate): GateDocument | undefined {
-  const f = researchFolder(store, root, g);
+  const f = acceptFolder(store, root, g);
   if (!f || root === undefined) return undefined;
   const readme = f.files.find((x) => x.path === 'README.md');
   const text = readme && readme.size <= MAX_README ? gitBlob(root, readme.blob, MAX_README)?.toString('utf8') ?? null : null;
@@ -409,6 +409,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; s
         const b = await body();
         const id = Number(m[1]);
         opt(b, 'note', isStr, 'a string');
+        opt(b, 'add_to_repo', (v) => typeof v === 'boolean', 'a boolean');
         if (b.action === undefined) bad('action is required: forward|back|stop');
         if (b.decision !== undefined) bad('the decision body was removed; send action only');
         if (!DIRECTIONS.includes(b.action as Direction)) bad(`action must be ${DIRECTIONS.join('|')}`);
@@ -417,7 +418,10 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; s
         checkAction(store, id, decision, note); // these checks run before decideGate's closed-gate 409
         if (decision === 'override') { const why = overrideReason(store, runRoot(store.getGate(id).run_id), id); if (why) bad(why); }
         if (decision === 'approve') checkLearn(store, id, note);
-        return store.decideGate(id, decision, note);
+        // D-193: Add to the repository goes with Accept only.
+        const addToRepo = b.add_to_repo === true;
+        if (addToRepo && (b.action !== 'forward' || gateClass(store.getGate(id)) !== 'accept')) bad('add_to_repo applies only to forward (Accept) on an Accept gate');
+        return store.decideGate(id, decision, note, addToRepo);
       },
     },
     { method: 'GET', pattern: /^\/api\/gates\/(\d+)\/folder$/, handler: ({ m }) => readGateFolder(store, Number(m[1])) },
@@ -436,11 +440,11 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; s
     try { return fstatSync(fd).isFile() ? readFileSync(fd) : undefined; } finally { closeSync(fd); }
   }
 
-  /** D-179: a file of a research gate's folder, by its path in the folder, from the commit the gate shows. Images and video keep their type; anything else, HTML included, is plain text. */
+  /** D-179: a file of an Accept gate's folder, by its path in the folder, from the commit the gate shows. Images and video keep their type; anything else, HTML included, is plain text. */
   function serveGateFile(res: http.ServerResponse, id: number, path: string): void {
     const gate = store.getGate(id);
     const root = runRoot(gate.run_id);
-    const f = researchFolder(store, root, gate)?.files.find((x) => x.path === path);
+    const f = acceptFolder(store, root, gate)?.files.find((x) => x.path === path);
     const data = f && root !== undefined && gitBlob(root, f.blob, MAX_FILE);
     if (!data) return sendErr(res, 404, 'not_found', `no file ${path} in this gate's folder on this clone`);
     const mime = artifactMime(path);

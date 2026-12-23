@@ -12,7 +12,9 @@ import { gateDocument } from '@/lib/gate-document';
 import { nodeLabelOf } from '@/lib/templates';
 
 // Every gate's text is Markdown: the daemon writes it that way (raw output fenced), and questions and notes carry item titles and code spans.
-const KIND: Record<string, string> = { plan: 'Plan', learn: 'Learn', decision: 'Decision', design: 'Design', merge: 'Merge', human: 'Human step', failure: 'Failure', research: 'Research' };
+const KIND: Record<string, string> = { plan: 'Plan', learn: 'Learn', decision: 'Decision', design: 'Design', merge: 'Merge', human: 'Human step', failure: 'Failure', research: 'Accept', accept: 'Accept' };
+/** D-193: an Accept gate (`research` before D-193), whose Accept can add the folder to the repository. */
+const isAccept = (g: GateView) => g.kind === 'accept' || g.kind === 'research';
 
 const artifactUrl = (id: number) => `/api/artifacts/${id}`;
 
@@ -57,7 +59,7 @@ function Artifacts({ gate }: { gate: GateView }) {
   );
 }
 
-/** D-179: a research gate's document, read by the daemon from the commit the gate shows: README.md rendered, the folder's other files linked. */
+/** D-179: an Accept gate's document, read by the daemon from the commit the gate shows: README.md rendered, the folder's other files linked. */
 function Document({ gate }: { gate: GateView }) {
   const doc = gateDocument(gate);
   if (!doc) return null;
@@ -97,6 +99,7 @@ function DecisionForm({ gate }: { gate: GateView }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const [confirmStop, setConfirmStop] = useState(false);
+  const [addToRepo, setAddToRepo] = useState(false);
   const isLearn = gate.kind === 'learn';
   const actions = (isLearn ? LEARN_ACTIONS : gate.actions ?? []).filter((a) => a.eligible);
   const required = actions.filter((a) => a.noteRequired).map((a) => a.label);
@@ -104,7 +107,7 @@ function DecisionForm({ gate }: { gate: GateView }) {
     setPending(true);
     setError(undefined);
     try {
-      await decideGate(gate.id, direction, note.trim());
+      await decideGate(gate.id, direction, note.trim(), direction === 'forward' && addToRepo);
       setConfirmStop(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e)); // the card itself closes via the SSE refetch
@@ -119,6 +122,12 @@ function DecisionForm({ gate }: { gate: GateView }) {
         <p className="text-muted-foreground text-xs">
           Route lines, one per proposal: <code className="font-mono">route &lt;n&gt; committed|personal|skip</code>. Apply proposals needs every <code className="font-mono">ask</code> proposal routed; other lines are free text.
         </p>
+      )}
+      {isAccept(gate) && (
+        <label className="flex items-center gap-2 text-xs">
+          <input type="checkbox" checked={addToRepo} disabled={pending} onChange={(e) => setAddToRepo(e.target.checked)} />
+          Add to the repository: with Accept, also queue a change that commits the folder to <code className="font-mono">docs/factory/artifacts/</code> through a PR
+        </label>
       )}
       <ul className="space-y-3">
         {actions.map((a) => {
@@ -150,7 +159,7 @@ function DecisionForm({ gate }: { gate: GateView }) {
       <details className="text-muted-foreground">
         <summary className="cursor-pointer">or from the CLI</summary>
         <div className="mt-1 flex flex-col gap-1">
-          {actions.map((a) => <code key={a.direction} className="select-all bg-muted rounded px-2 py-1 font-mono">factory {a.direction} {gate.id}</code>)}
+          {actions.map((a) => <code key={a.direction} className="select-all bg-muted rounded px-2 py-1 font-mono">factory {a.direction} {gate.id}{a.direction === 'forward' && addToRepo ? ' --add-to-repo' : ''}</code>)}
         </div>
       </details>
     </div>
@@ -180,7 +189,7 @@ export function GateCard({ gate, context, template }: { gate: GateView; context?
         <Document gate={gate} />
         {gate.recommendation && (
           <div className="space-y-1">
-            <p className="font-medium">{gate.kind === 'research' ? 'Review:' : 'Recommendation:'}</p>
+            <p className="font-medium">{isAccept(gate) ? 'Review:' : 'Recommendation:'}</p>
             <div role="region" aria-label={`${KIND[gate.kind] ?? gate.kind} recommendation`} tabIndex={0} className="max-h-[60vh] overflow-y-auto rounded border p-3 prose-code:before:content-none prose-code:after:content-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">
               <Markdown text={gate.recommendation} inert={gate.kind === 'learn'} links={Object.fromEntries((gate.artifacts ?? []).map((a) => [a.name, artifactUrl(a.id)]))} />
             </div>

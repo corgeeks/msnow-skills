@@ -52,8 +52,10 @@ commands:
   import <prd-dir> [--repo NAME] [--dry-run]
                                           import a PRD directory (--repo: as for add, for the whole batch)
   start <id...> | --all                   queue ready leaves (ready -> queued)
-  forward <gate-id> [--note N]            accept the gate and move on (merge, accept research, open the PR as-is, keep spending, create children)
-  back <gate-id> [--note N]               do more work on the item (request changes, revise, rework, re-plan; a note is required on merge, research and plan gates)
+  forward <gate-id> [--note N] [--add-to-repo]
+                                          accept the gate and move on (merge, accept, open the PR as-is, keep spending, create children);
+                                          --add-to-repo: on an Accept gate, also queue a change that commits the kept folder to the repository
+  back <gate-id> [--note N]               do more work on the item (request changes, revise, rework, re-plan; a note is required on merge, Accept and plan gates)
   stop <gate-id> [--note N]               cancel the item
                                           which of the three a gate offers, and what each does: factory status
   watch [id...] [--repo NAME] [--activity] [--json] [--report-status]
@@ -102,7 +104,7 @@ const COMMANDS: Record<string, Opts> = {
   import: { 'dry-run': { type: 'boolean' }, repo: { type: 'string' } },
   upgrade: { version: { type: 'string' } },
   start: { all: { type: 'boolean' } },
-  forward: { note: { type: 'string' } },
+  forward: { note: { type: 'string' }, 'add-to-repo': { type: 'boolean' } },
   back: { note: { type: 'string' } },
   link: {},
   unlink: {},
@@ -287,7 +289,7 @@ export async function main(argv: string[]): Promise<number> {
       case 'start': return await start(api, v.all === true, pos);
       case 'forward': case 'back': case 'stop': {
         const id = int(one('gate-id'), 'gate-id');
-        const g: Gate = await api.post(`/api/gates/${id}/decision`, { action: cmd, note: v.note });
+        const g: Gate = await api.post(`/api/gates/${id}/decision`, { action: cmd, note: v.note, add_to_repo: v['add-to-repo'] });
         const t = takenAction(g);
         out(`gate ${id}: ${t ? `${t.label} (${t.direction})` : cmd}`);
         return 0;
