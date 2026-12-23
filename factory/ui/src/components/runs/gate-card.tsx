@@ -7,6 +7,7 @@ import { formatBytes, formatTime } from '@/lib/format';
 import { TONE } from '@/components/status-badge';
 import { InlineMarkdown, Markdown } from '@/components/markdown';
 import { decideGate, type Direction, type GateActionView, type GateView } from '@/lib/api';
+import { OutputsDocument } from '@/components/outputs-document';
 import { GateFiles } from '@/components/runs/gate-files';
 import { gateDocument } from '@/lib/gate-document';
 import { nodeLabelOf } from '@/lib/templates';
@@ -59,33 +60,10 @@ function Artifacts({ gate }: { gate: GateView }) {
   );
 }
 
-/** D-179: an Accept gate's document, read by the daemon from the commit the gate shows: README.md rendered, the folder's other files linked. */
+/** D-179: an Accept gate's document, read by the daemon from the commit the gate shows; rendered as the item page renders a kept folder (D-192). */
 function Document({ gate }: { gate: GateView }) {
   const doc = gateDocument(gate);
-  if (!doc) return null;
-  return (
-    <div className="space-y-2">
-      <p className="font-medium">Document: <code className="font-mono">{doc.title}</code></p>
-      <div role="region" aria-label="Research document" tabIndex={0} className="max-h-[70vh] overflow-y-auto rounded border p-3 prose-code:before:content-none prose-code:after:content-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">
-        {doc.readme === null
-          ? <p>README.md is too large to show here: <a href={doc.readmeUrl} target="_blank" rel="noreferrer" className="underline">open it</a>.</p>
-          : <Markdown text={doc.readme} links={doc.links} />}
-      </div>
-      {doc.files.length > 0 && (
-        <>
-          <p className="font-medium">Other files in the folder:</p>
-          <ul className="space-y-1">
-            {doc.files.map((f) => (
-              <li key={f.path} className="space-x-2">
-                <a href={f.url} target="_blank" rel="noreferrer" className="underline break-all">{f.path}</a>
-                <span className="text-muted-foreground text-xs">{formatBytes(f.size)}</span>
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
-    </div>
-  );
+  return doc ? <OutputsDocument view={doc} title={doc.title} label="Accept document" /> : null;
 }
 
 // A learn gate is outside the Gate actions table (architecture.md section 5b): the daemon sends no `actions` for it.
