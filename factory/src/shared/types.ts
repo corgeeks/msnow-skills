@@ -7,8 +7,10 @@ export type NodeStatus = (typeof NODE_STATUSES)[number];
 export const TIERS = ['heavy', 'standard', 'light'] as const;
 export type Tier = (typeof TIERS)[number];
 /** Run templates. Validated in app code, not by a DB CHECK, so adding one needs no migration. */
-export const TEMPLATES = ['change', 'plan', 'learn', 'research', 'decision', 'design', 'external'] as const;
+export const TEMPLATES = ['change', 'plan', 'learn', 'research', 'decision', 'design', 'external', 'feature'] as const;
 export type Template = (typeof TEMPLATES)[number];
+/** The templates an item may be given; `feature` runs only on a plan item the engine finishes (D-196). */
+export const ITEM_TEMPLATES = TEMPLATES.filter((t) => t !== 'feature');
 export type GateDecision = 'approve' | 'reject' | 'override' | 'changes';
 /** What a client sends to decide a gate; the Gate actions table (architecture.md section 5) maps it to a `GateDecision`. */
 export type Direction = 'forward' | 'back' | 'stop';

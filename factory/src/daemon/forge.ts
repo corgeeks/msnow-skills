@@ -6,7 +6,10 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { git, gitAsync, createQueue, GitError, REMOTE_TIMEOUT_MS, type Queue } from './git.ts';
 
-export interface PrState { number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; mergeable: string; mergeStateStatus: string; headRefOid: string; checks: number }
+/** `checkRuns`: each status check with its outcome (`conclusion`, else `state` or `status`), as `statusCheckRollup` gives them. */
+export interface PrState { number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; mergeable: string; mergeStateStatus: string; headRefOid: string; checks: number; checkRuns: { name: string; status: string }[] }
+/** How a pull request lands on its base (D-196): GitHub's `--merge`, `--squash` or `--rebase`. */
+export type MergeMethod = 'merge' | 'squash' | 'rebase';
 
 export type Forge = ReturnType<typeof createForge>;
 
@@ -45,7 +48,11 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
 
   const viewOnce = async (n: number): Promise<PrState> => {
     const v = JSON.parse(await gh(['pr', 'view', String(n), '--json', 'number,state,mergeable,mergeStateStatus,headRefOid,statusCheckRollup']));
-    return { number: v.number, state: v.state, mergeable: v.mergeable, mergeStateStatus: v.mergeStateStatus, headRefOid: v.headRefOid, checks: (v.statusCheckRollup ?? []).length };
+    const rollup: Record<string, string | undefined>[] = v.statusCheckRollup ?? [];
+    return {
+      number: v.number, state: v.state, mergeable: v.mergeable, mergeStateStatus: v.mergeStateStatus, headRefOid: v.headRefOid, checks: rollup.length,
+      checkRuns: rollup.map((c) => ({ name: c.name || c.context || '(unnamed)', status: c.conclusion || c.state || c.status || 'PENDING' })),
+    };
   };
   const prState = async (n: number): Promise<PrState> => {
     let s = await viewOnce(n);
@@ -57,6 +64,8 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
   };
 
   return {
+    /** The branch of origin this repository's runs are cut from and its PRs target (`config.git.baseBranch`). */
+    baseBranch: base,
     ensureMainWorktree: () => run(async () => {
       await fetchNow();
       // A directory there that is not a worktree of this checkout (left by a removed repository of the same name) is replaced, never reset.
@@ -103,10 +112,33 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
     },
     commentPr: async (n: number, body: string) => { await withBody(body, (f) => gh(['pr', 'comment', String(n), '--body-file', f])); },
     prState,
-    /** Squash-merges under `<PR title> (#n)`, read from the PR at merge time (a title edited on GitHub counts), so the subject on `main` does not depend on the repository's squash setting or on the branch's commits (D-171). */
-    mergePr: (n: number, headSha: string) => run(async () => {
-      const title = String(JSON.parse(await gh(['pr', 'view', String(n), '--json', 'title'])).title ?? '').trim();
-      await gh(['pr', 'merge', String(n), '--squash', '--match-head-commit', headSha, ...(title ? ['--subject', `${title} (#${n})`] : [])]);
+    /** D-196: the open PR from `head` into `base`, if any (an interrupted run finds the PR it opened instead of opening another). */
+    findPr: async (head: string, base: string): Promise<{ number: number; url: string } | undefined> => {
+      const [p] = JSON.parse(await gh(['pr', 'list', '--head', head, '--base', base, '--state', 'open', '--json', 'number,url'])) as { number: number; url: string }[];
+      return p && { number: p.number, url: p.url };
+    },
+    /** D-196: commits on `origin/<branch>` that `origin/<onto>` lacks, after a fetch; 0 when origin has no such branch. */
+    commitsAhead: async (branch: string, onto: string): Promise<number> => {
+      await fetchNow();
+      const ref = (b: string) => `refs/remotes/origin/${b}`;
+      try { git(o.root, ['rev-parse', '--verify', '-q', `${ref(branch)}^{commit}`]); } catch { return 0; }
+      return Number(git(o.root, ['rev-list', '--count', `${ref(onto)}..${ref(branch)}`]));
+    },
+    /** D-196: the merge methods the repository allows, read from GitHub (`allow_merge_commit`, `allow_squash_merge`, `allow_rebase_merge`), in the order the factory prefers them. */
+    mergeMethods: async (): Promise<MergeMethod[]> => {
+      const r = JSON.parse(await gh(['api', 'repos/{owner}/{repo}']));
+      return (['merge', 'squash', 'rebase'] as const).filter((m) => r[{ merge: 'allow_merge_commit', squash: 'allow_squash_merge', rebase: 'allow_rebase_merge' }[m]] === true);
+    },
+    /**
+     * Merges under `<PR title> (#n)`, read from the PR at merge time (a title edited on GitHub counts), so the subject on `main` does not depend on the
+     * repository's squash setting or on the branch's commits (D-171). A squash unless `method` says otherwise (D-196), with `body` as the commit body;
+     * a rebase takes neither subject nor body.
+     */
+    mergePr: (n: number, headSha: string, m: { method?: MergeMethod; body?: string } = {}) => run(async () => {
+      const method = m.method ?? 'squash';
+      const title = method === 'rebase' ? '' : String(JSON.parse(await gh(['pr', 'view', String(n), '--json', 'title'])).title ?? '').trim();
+      await gh(['pr', 'merge', String(n), `--${method}`, '--match-head-commit', headSha, ...(title ? ['--subject', `${title} (#${n})`] : []),
+        ...(m.body !== undefined && method !== 'rebase' ? ['--body', m.body] : [])]);
       const deadline = Date.now() + 30_000;
       while ((await prState(n)).state !== 'MERGED') {
         if (Date.now() >= deadline) throw new Error(`PR #${n} not merged within 30s`);

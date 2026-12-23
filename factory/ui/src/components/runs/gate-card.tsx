@@ -13,7 +13,7 @@ import { gateDocument } from '@/lib/gate-document';
 import { nodeLabelOf } from '@/lib/templates';
 
 // Every gate's text is Markdown: the daemon writes it that way (raw output fenced), and questions and notes carry item titles and code spans.
-const KIND: Record<string, string> = { plan: 'Plan', learn: 'Learn', decision: 'Decision', design: 'Design', merge: 'Merge', human: 'Human step', failure: 'Failure', research: 'Accept', accept: 'Accept' };
+const KIND: Record<string, string> = { plan: 'Plan', learn: 'Learn', decision: 'Decision', design: 'Design', merge: 'Merge', human: 'Human step', failure: 'Failure', research: 'Accept', accept: 'Accept', feature: 'Feature' };
 /** D-193: an Accept gate (`research` before D-193), whose Accept can add the folder to the repository. */
 const isAccept = (g: GateView) => g.kind === 'accept' || g.kind === 'research';
 

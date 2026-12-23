@@ -45,7 +45,7 @@ const OPTIONS_FIRST = optionsFirst(ACCEPT_LOOP);
 // A decision or design run that opened a PR before D-193.
 const OPTIONS_FIRST_PR = optionsFirst(CHANGE);
 
-// Mirrors docs/factory/architecture.md sections 5 (change), 5a (plan), 5b (learn), 5c (research: the change loop ending at an Accept gate, D-121, D-179, D-193), 5d (decision: options, decision gate, then the change loop ending at an Accept gate, D-122, D-193) 5e (design: the same prefix, D-123) and 5f (external, D-124); update together. Unknown templates have no graph.
+// Mirrors docs/factory/architecture.md sections 5 (change), 5a (plan), 5b (learn), 5c (research: the change loop ending at an Accept gate, D-121, D-179, D-193), 5d (decision: options, decision gate, then the change loop ending at an Accept gate, D-122, D-193) 5e (design: the same prefix, D-123), 5f (external, D-124) and 5g (feature, D-196); update together. Unknown templates have no graph.
 export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
   change: CHANGE,
   research: RESEARCH,
@@ -60,6 +60,14 @@ export const TEMPLATE_GRAPHS: Record<Template, TemplateGraph> = {
     edges: [
       { from: 'human_gate', to: 'collect' }, { from: 'collect', to: 'pr' }, { from: 'pr', to: 'merge_gate' },
       { from: 'merge_gate', to: 'merge' }, { from: 'merge', to: 'retro' }, { from: 'collect', to: 'human_gate', back: true },
+    ],
+  },
+  // D-196: no PR (every child cancelled, nothing ahead) goes straight to retro; a failed merge opens the gate again.
+  feature: {
+    nodes: ids('feature_pr', 'feature_gate', 'feature_merge', 'retro'),
+    edges: [
+      { from: 'feature_pr', to: 'feature_gate' }, { from: 'feature_gate', to: 'feature_merge' }, { from: 'feature_merge', to: 'retro' },
+      { from: 'feature_pr', to: 'retro' }, { from: 'feature_merge', to: 'feature_gate', back: true },
     ],
   },
   learn: {

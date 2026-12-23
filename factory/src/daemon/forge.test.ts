@@ -100,7 +100,7 @@ test('branch flow: push, open, comment, view, merge, sync', async () => {
   assert.deepEqual(pr, { number: 1, url: 'https://github.com/fake/repo/pull/1' });
   await s.forge.commentPr(1, 'a comment');
   assert.deepEqual(s.ghState().prs['1'].comments, ['a comment']);
-  assert.deepEqual(await s.forge.prState(1), { number: 1, state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: sha, checks: 0 });
+  assert.deepEqual(await s.forge.prState(1), { number: 1, state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: sha, checks: 0, checkRuns: [] });
 
   await assert.rejects(s.forge.mergePr(1, '0'.repeat(40)), /head commit mismatch/);
   assert.equal((await s.forge.prState(1)).state, 'OPEN');

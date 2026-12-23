@@ -4,6 +4,7 @@ import { runChange as realRunChange, runExternal, runTest, INTERRUPTED, type Cha
 import { DECISION, DESIGN, RESEARCH } from './artifacts.ts';
 import { runPlan } from './template-plan.ts';
 import { runLearn } from './template-learn.ts';
+import { createdFeatureBranch, featureRunning, runFeature } from './template-feature.ts';
 import { errorMessage, releaseItem } from './run-kit.ts';
 import type { RepoSetup } from './repo-context.ts';
 import type * as Worktrees from './worktrees.ts';
@@ -16,7 +17,7 @@ export type Runner = (ctx: ChangeContext) => Promise<void>;
 export const RUNNERS: Record<Template, Runner> = {
   change: realRunChange, plan: runPlan, learn: runLearn,
   research: (ctx) => realRunChange(ctx, RESEARCH), decision: (ctx) => realRunChange(ctx, DECISION),
-  design: (ctx) => realRunChange(ctx, DESIGN), external: runExternal,
+  design: (ctx) => realRunChange(ctx, DESIGN), external: runExternal, feature: runFeature,
 };
 
 export type EngineDeps = Pick<ChangeContext, 'store' | 'bus' | 'runSession'> & {
@@ -218,7 +219,8 @@ export function createEngine(deps: EngineDeps) {
     inFlight.set(runId, p);
   }
 
-  const free = () => config.loop.maxParallel - store.listRuns({}).filter((r) => r.status === 'running').length; // global (D-175)
+  // Global (D-175). A `feature` run takes no slot: it runs no session and holds no worktree (D-196).
+  const free = () => config.loop.maxParallel - store.listRuns({}).filter((r) => r.status === 'running' && r.template !== 'feature').length;
 
   /**
    * The item's own base branch (D-174b), its or an ancestor's, when it is not the repository's. That branch has no health check:
@@ -348,13 +350,30 @@ export function createEngine(deps: EngineDeps) {
     await Promise.all([...contexts.values()].map(tickRepo));
   }
 
+  /**
+   * D-196: a container whose children are all closed and whose feature branch the factory created is not done yet: it goes `active` and a `feature`
+   * run opens its PRs and its gate. True when that run exists (started now or before).
+   */
+  function finishFeature(parent: WorkItem): boolean {
+    if (parent.status === 'done' || parent.status === 'cancelled' || !createdFeatureBranch(parent)) return false;
+    if (featureRunning(store, parent.id)) return true;
+    const run = store.atomic(() => {
+      if (parent.status !== 'active') store.transitionItem(parent.id, parent.status, 'active');
+      const r = store.createRun({ item_id: parent.id, template: 'feature' });
+      return store.transitionRun(r.id, 'pending', 'running');
+    });
+    launch(run.id);
+    return true;
+  }
+
   function rollUp(itemId: number) {
     let id = store.getItem(itemId).parent_id;
     while (id !== null) {
       const parent = store.getItem(id);
       const kids = store.getChildren(id).map((c) => c.status);
-      const target: ItemStatus | undefined = kids.every((s) => s === 'done' || s === 'cancelled') ? 'done'
+      let target: ItemStatus | undefined = kids.every((s) => s === 'done' || s === 'cancelled') ? 'done'
         : kids.some((s) => s === 'active' || s === 'queued' || s === 'blocked') ? 'active' : undefined;
+      if (target === 'done' && finishFeature(parent)) target = undefined;
       if (target && target !== parent.status) {
         try { store.transitionItem(id, parent.status, target); } catch (e) {
           if (e instanceof ConflictError) { log(`roll-up of item ${id} conflicted`, e); return; }
@@ -397,8 +416,10 @@ export function createEngine(deps: EngineDeps) {
       // An item created as done (import) is a merge too. A same-status done → done write is not a merge.
       // Per repository (D-175): a dependency in another repository is met on `done` and needs no refetch here.
       if ((e.type === 'item.updated' || e.type === 'item.created') && e.item_id !== null && e.data.status === 'done' && e.data.from !== 'done') {
-        const c = contextOf(store.getItem(e.item_id).repository_id);
-        if (c) { c.doneSeen++; c.lastFetch = undefined; }
+        // D-196: a finished feature merged into the base of every repository its branch was created in.
+        const it = store.getItem(e.item_id);
+        const ids = new Set([it.repository_id, ...(createdFeatureBranch(it)?.repositories ?? []).map((n) => store.listRepositories().find((r) => r.name === n)?.id ?? null)]);
+        for (const id of ids) { const c = contextOf(id); if (c) { c.doneSeen++; c.lastFetch = undefined; } }
       }
       if (e.type === 'item.updated' && e.item_id !== null && ['done', 'cancelled', 'blocked'].includes(e.data.status as string)) rollUp(e.item_id);
       if (e.type === 'gate.closed' && e.run_id !== null && store.getRun(e.run_id).status === 'paused') launch(e.run_id);
@@ -411,6 +432,11 @@ export function createEngine(deps: EngineDeps) {
   return {
     async start() {
       for (const r of store.listRepositories()) contexts.set(r.id, context(r, undefined, false));
+      // D-196: a closed plan whose feature run never started (a stop right after its last child closed) or failed starts one now; recovery launches it.
+      for (const i of store.listItems()) {
+        const kids = store.getChildren(i.id);
+        if (kids.length && kids.every((c) => c.status === 'done' || c.status === 'cancelled')) finishFeature(i);
+      }
       const unfinished = store.listRuns({}).filter((r) => r.status === 'running' || r.status === 'paused');
       for (const run of unfinished) if (!contextOf(run.repository_id)) recover(run); // no repository, or one no longer registered: failed now
       unsubscribe = bus.subscribe(onEvent);

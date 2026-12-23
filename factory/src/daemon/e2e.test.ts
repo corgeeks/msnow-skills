@@ -76,10 +76,18 @@ test('e2e', { concurrency: 1 }, async (t) => {
     for (const n of ['a', 'b'] as const) assert.equal(f.repos[n].git(['ls-remote', 'origin', `refs/heads/${feature}`]).split('\t')[0], tips[n]);
     assert.equal(await main(['start', String(parent.id), '--port', String(f.port)]), 0);
     await merge(2);
-    await waitFor(() => f.store.getItem(parent.id).status === 'done');
+    // D-196: with both children closed the plan opens one PR per repository, from the feature branch into that repository's base, behind one gate.
+    const fg = await waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === 'feature'));
+    assert.equal(f.store.getItem(parent.id).status, 'active');
     assert.deepEqual([features('a').length, features('b').length, features('a', feature).length, features('b', feature).length], [1, 1, 2, 2]);
     assert.deepEqual([f.repos.a.git(['rev-parse', 'origin/main']), f.repos.b.git(['rev-parse', 'origin/release'])], [tips.a, tips.b]);
     assert.deepEqual([f.repos.a.gh().prs['2'].base, f.repos.b.gh().prs['2'].branch, f.repos.b.gh().prs['2'].base], [feature, `factory/${kids[1].id}-1`, feature]);
+    assert.deepEqual(['a', 'b'].map((n) => [f.repos[n].gh().prs['3'].branch, f.repos[n].gh().prs['3'].base, f.repos[n].gh().prs['3'].state]), [[feature, 'main', 'OPEN'], [feature, 'release', 'OPEN']]);
+    assert.equal(f.store.listGates({ open: true }).filter((g) => g.kind === 'feature').length, 1);
+    await f.decide(fg.id, 'approve');
+    await waitFor(() => f.store.getItem(parent.id).status === 'done');
+    assert.deepEqual([features('a').length, features('b').length], [2, 2]);
+    for (const n of ['a', 'b']) assert.equal(f.repos[n].git(['ls-remote', 'origin', `refs/heads/${feature}`]), '');
 
     // Registered while the daemon runs: its context is built before the row, and its items dispatch without a restart.
     const res = await fetch(`${f.base}/api/repositories`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path: f.repos.c.root }) });
@@ -93,23 +101,36 @@ test('e2e', { concurrency: 1 }, async (t) => {
     assert.deepEqual((await health()).map((r) => r.name), ['a', 'b', c.name]);
   });
 
-  await t.test('a plan with two children: Create children creates and pushes the feature branch; both children are cut from it and merged into it, main untouched (D-195)', async (t) => {
-    const child = (title: string, deps: number[] = []) => ({ title, body: `**Do:** ${title}`, tier: 'light', template: 'change', depends_on: deps });
-    const f = await setupFactory(t, { script: (c) => c.role === 'plan' ? proposes({ summary: 'two', children: [child('feat: one'), child('feat: two', [0])] }) : defaultScript(c) });
-    const tip = f.git(['rev-parse', 'origin/main']);
-    const log = () => f.git(['log', '--format=%H', 'origin/main']);
-    const before = log();
+  // D-195, D-196: a plan with two children lands them on its feature branch; once both are closed, one PR into main waits behind a feature gate.
+  const child = (title: string, deps: number[] = []) => ({ title, body: `**Do:** ${title}`, tier: 'light', template: 'change', depends_on: deps });
+  const twoKids: Script = (c) => c.role === 'plan' ? proposes({ summary: 'two', children: [child('feat: one'), child('feat: two', [0])] }) : defaultScript(c);
+  const featureGate = (f: F) => waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === 'feature'));
+  /** Plans `feat(x)!: the big thing` and creates its two children on the feature branch. */
+  async function planned(f: F) {
     const parent = f.store.createItem({ title: 'feat(x)!: the big thing', body: 'b', template: 'plan', repository_id: f.repository.id });
     f.store.transitionItem(parent.id, 'draft', 'ready');
     f.store.transitionItem(parent.id, 'ready', 'queued');
     const planGate = await waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === 'plan'));
-    const feature = `feature/${parent.id}-the-big-thing`;
     await f.decide(planGate.id, 'approve');
     const kids = await waitFor(() => { const k = f.store.getChildren(parent.id); return k.length === 2 ? k : null; });
+    return { parent, kids, feature: `feature/${parent.id}-the-big-thing` };
+  }
+  /** Starts every ready child and merges each of the `n` merge gates as it opens. */
+  async function mergeKids(f: F, parentId: number, n: number) {
+    assert.equal(await main(['start', String(parentId), '--port', String(f.port)]), 0);
+    for (let i = 0; i < n; i++) await f.decide((await waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === 'merge'))).id, 'approve');
+  }
+  const remote = (f: F, branch: string) => f.git(['ls-remote', 'origin', `refs/heads/${branch}`]).split('\t')[0];
+
+  await t.test('a plan with two children: the feature branch holds both, then one PR into main behind the feature gate; Merge squashes it with both subjects in the body (D-195, D-196)', async (t) => {
+    const f = await setupFactory(t, { script: twoKids });
+    const tip = f.git(['rev-parse', 'origin/main']);
+    const log = () => f.git(['log', '--format=%H', 'origin/main']);
+    const before = log();
+    const { parent, kids, feature } = await planned(f);
     f.git(['fetch', '-q', 'origin']);
     assert.equal(f.git(['rev-parse', `origin/${feature}`]), tip);
     assert.deepEqual([f.store.getItem(parent.id).base_branch, f.store.getItem(parent.id).feature_branch], [feature, JSON.stringify({ branch: feature, repositories: ['fixture'] })]);
-    assert.equal(log(), before);
     assert.equal(await main(['start', String(parent.id), '--port', String(f.port)]), 0);
     for (const n of [1, 2]) {
       const gate = await waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === 'merge'));
@@ -118,10 +139,115 @@ test('e2e', { concurrency: 1 }, async (t) => {
       assert.deepEqual([f.gh().prs[String(n)].branch, f.gh().prs[String(n)].base], [`factory/${kids[n - 1].id}-1`, feature]);
       await f.decide(gate.id, 'approve');
     }
-    await waitFor(() => f.store.getItem(parent.id).status === 'done');
+    const gate = await featureGate(f);
     f.git(['fetch', '-q', 'origin']);
     assert.match(f.git(['ls-tree', '-r', '--name-only', `origin/${feature}`]), /^factory\/feature-1\.txt$[\s\S]*^factory\/feature-2\.txt$/m);
     assert.equal(log(), before);
+    const open = Object.values(f.gh().prs).filter((p) => p.state === 'OPEN');
+    assert.deepEqual(open.map((p) => [p.branch, p.base, p.title]), [[feature, 'main', `feat(x)!: #${parent.id} the big thing`]]);
+    assert.match(open[0].body, new RegExp(`#${kids[0].id} feat: one[\\s\\S]*#${kids[1].id} feat: two[\\s\\S]*### Cancelled children\\n\\n- none`));
+    assert.equal(f.store.getItem(parent.id).status, 'active');
+    assert.equal(f.store.getRun(gate.run_id).template, 'feature');
+    assert.match(gate.recommendation!, /\[PR #3\]\(https:\/\/github\.com\/fake\/repo\/pull\/3\) into `main`[^\n]*Mergeable: MERGEABLE \(CLEAN\)\. Checks: none reported\. Merge will use a \*\*squash\*\* \(allowed: squash\)\./);
+    const view = (await (await fetch(`${f.base}/api/gates?open=1`)).json() as { id: number; actions: { direction: string; label: string }[] }[]).find((g) => g.id === gate.id)!;
+    assert.deepEqual(view.actions.map((a) => [a.direction, a.label]), [['forward', 'Merge'], ['stop', 'Close']]);
+    await f.decide(gate.id, 'approve');
+    await waitFor(() => f.store.getItem(parent.id).status === 'done');
+    f.git(['fetch', '-q', '--prune', 'origin']);
+    assert.match(f.git(['ls-tree', '-r', '--name-only', 'origin/main']), /^factory\/feature-1\.txt$[\s\S]*^factory\/feature-2\.txt$/m);
+    assert.equal(f.git(['rev-list', '--count', `${tip}..origin/main`]), '1');
+    assert.equal(f.git(['log', '-1', '--format=%s', 'origin/main']), `feat(x)!: #${parent.id} the big thing (#3)`);
+    const body = f.git(['log', '-1', '--format=%b', 'origin/main']);
+    assert.ok(body.includes(`\n\nfeat: #${kids[0].id} one (#1)\n\nfeat: #${kids[1].id} two (#2)`), body);
+    assert.equal(f.gh().prs['3'].method, 'squash');
+    assert.equal(remote(f, feature), '');
+    const run = f.store.getRun(gate.run_id);
+    assert.equal(run.status, 'completed');
+    assert.match(f.store.getRetro(run.id)!.notes, /Merged PR #3 \(fixture\)/);
+  });
+
+  await t.test('a repository that allows merge commits: Merge makes one, and the children\'s commits reach main (D-196)', async (t) => {
+    const f = await setupFactory(t, { script: twoKids, merge: { fixture: 'merge,squash,rebase' } });
+    const { parent, kids } = await planned(f);
+    await mergeKids(f, parent.id, 2);
+    const gate = await featureGate(f);
+    assert.match(gate.recommendation!, /Merge will use a \*\*merge commit\*\* \(allowed: merge, squash, rebase\)\./);
+    await f.decide(gate.id, 'approve');
+    await waitFor(() => f.store.getItem(parent.id).status === 'done');
+    f.git(['fetch', '-q', 'origin']);
+    assert.equal(f.git(['log', '-1', '--format=%P', 'origin/main']).split(' ').length, 2);
+    assert.equal(f.git(['log', '-1', '--format=%s', 'origin/main']), `feat(x)!: #${parent.id} the big thing (#3)`);
+    const subjects = f.git(['log', '--format=%s', 'origin/main']);
+    for (const [k, n] of [[kids[0], 1], [kids[1], 2]] as const) assert.ok(subjects.includes(`#${k.id} ${k.title.slice('feat: '.length)} (#${n})`), subjects);
+    assert.equal(f.gh().prs['3'].method, 'merge');
+  });
+
+  await t.test('a cancelled child: the PR still opens and the gate lists it; Close closes the PR with the note and keeps the branch (D-196)', async (t) => {
+    const f = await setupFactory(t, { script: twoKids });
+    const { parent, kids, feature } = await planned(f);
+    f.store.transitionItem(kids[1].id, 'ready', 'cancelled');
+    await mergeKids(f, parent.id, 1);
+    const gate = await featureGate(f);
+    assert.match(gate.recommendation!, new RegExp(`### Cancelled children\\n\\n- #${kids[1].id} feat: two \\(\`fixture\`\\)\\n\\nThese were not built`));
+    assert.match(f.gh().prs['2'].body, new RegExp(`### Cancelled children\\n\\n- #${kids[1].id} feat: two`));
+    assert.equal(f.gh().prs['2'].title, `feat(x)!: #${parent.id} the big thing`);
+    const tip = remote(f, feature);
+    await f.decide(gate.id, 'reject', 'not this way');
+    await waitFor(() => f.store.getItem(parent.id).status === 'cancelled');
+    assert.deepEqual([f.gh().prs['2'].state, f.gh().prs['2'].comments], ['CLOSED', ['not this way']]);
+    assert.equal(remote(f, feature), tip);
+    assert.equal(f.store.getRun(gate.run_id).status, 'cancelled');
+  });
+
+  await t.test('every child cancelled: no PR, the branch is deleted, the plan is done and its retro says why (D-196)', async (t) => {
+    const f = await setupFactory(t, { script: twoKids });
+    const { parent, kids, feature } = await planned(f);
+    assert.notEqual(remote(f, feature), '');
+    for (const k of kids) f.store.transitionItem(k.id, 'ready', 'cancelled');
+    await waitFor(() => f.store.getItem(parent.id).status === 'done');
+    const run = f.store.listRuns({ item_id: parent.id }).find((r) => r.template === 'feature')!;
+    assert.equal(run.status, 'completed');
+    assert.match(f.store.getRetro(run.id)!.notes, /^No pull request: every child was cancelled\. The feature branch `feature\/\d+-the-big-thing` was deleted\.$/);
+    assert.equal(remote(f, feature), '');
+    assert.deepEqual(f.gh().prs, {});
+  });
+
+  await t.test('a PR merged by the owner on GitHub counts as merged: Merge skips it and finishes (D-196)', async (t) => {
+    const f = await setupFactory(t, { script: twoKids });
+    const { parent, feature } = await planned(f);
+    await mergeKids(f, parent.id, 2);
+    const gate = await featureGate(f);
+    await f.forge.mergePr(3, (await f.forge.prState(3)).headRefOid); // the owner, on GitHub
+    f.git(['fetch', '-q', 'origin']);
+    const merged = f.git(['rev-parse', 'origin/main']);
+    await f.decide(gate.id, 'approve');
+    await waitFor(() => f.store.getItem(parent.id).status === 'done');
+    f.git(['fetch', '-q', 'origin']);
+    assert.equal(f.git(['rev-parse', 'origin/main']), merged);
+    assert.equal(remote(f, feature), '');
+    assert.deepEqual(f.store.listGates({ run_id: gate.run_id }).map((g) => g.id), [gate.id]); // no second gate: nothing failed
+  });
+
+  await t.test('a restart between feature_pr and the gate finds the PR by its head branch and opens no second one (D-196)', async (t) => {
+    const f = await setupFactory(t, { script: twoKids });
+    const { parent, feature } = await planned(f);
+    let stopping: Promise<void> | undefined;
+    f.bus.subscribe((e) => { if (!stopping && e.type === 'node.updated' && e.node === 'feature_pr' && e.data.status === 'running') stopping = f.engine.stop(); });
+    await mergeKids(f, parent.id, 2);
+    await waitFor(() => stopping);
+    await stopping;
+    const run = f.store.listRuns({ item_id: parent.id }).find((r) => r.template === 'feature')!;
+    assert.deepEqual(summary(f, run.id), ['feature_pr#1:running']);
+    // The daemon died right after `gh pr create`, before it recorded the PR.
+    await f.forge.openPr({ branch: feature, base: 'main', title: 'opened before the crash', body: '' });
+    f.engine = f.newEngine();
+    await f.engine.start();
+    const gate = await featureGate(f);
+    assert.deepEqual(Object.keys(f.gh().prs), ['1', '2', '3']);
+    assert.deepEqual(out(f.nodes(run.id).find((n) => n.node === 'feature_pr')!.output).prs.map((p: { number: number }) => p.number), [3]);
+    assert.deepEqual(summary(f, run.id), ['feature_pr#1:completed', 'feature_gate#1:completed']);
+    await f.decide(gate.id, 'approve');
+    await waitFor(() => f.store.getItem(parent.id).status === 'done');
   });
 
   await t.test('happy path to merged', async (t) => {
@@ -570,6 +696,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     await f.decide((await nextGate('merge')).id, 'approve'); // change
     const changePrompt = await build(4);
     for (const dir of [kept, keptDecision]) assert.ok(changePrompt.includes(`outputs: ${dir}/ — README.md`), dir);
+    await f.decide((await nextGate('feature')).id, 'approve'); // D-196: the feature branch lands on main through one PR
     await waitFor(() => f.store.getItem(parent.id).status === 'done');
     assert.deepEqual(f.store.getChildren(parent.id).map((k) => k.status), ['done', 'done', 'done']);
   });

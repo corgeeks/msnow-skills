@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { humanNotes } from './run-kit.ts';
-import { TEMPLATES, type Gate } from '../shared/types.ts';
+import { ITEM_TEMPLATES, type Gate } from '../shared/types.ts';
 import { buildExecutorPrompt, buildPlannerPrompt, buildReviewerPrompt, parseVerdict, render, NO_VERDICT_FINDING, type ExecutorVars, type ReviewerVars } from './prompts.ts';
 
 const exec: ExecutorVars = {
@@ -119,6 +119,6 @@ test('planner prompt lists the registered repositories and says where a child wi
 
 test('planner prompt lists every template, so a new one cannot be left out of the guidance', () => {
   const plan = buildPlannerPrompt({ item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', sibling_outputs: '', architecture_doc: null, previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/a', repositories: '', repository: '' });
-  for (const t of TEMPLATES) assert.ok(plan.includes(`\n- \`${t}\`:`), t);
+  for (const t of ITEM_TEMPLATES) assert.ok(plan.includes(`\n- \`${t}\`:`), t);
   assert.match(plan, /\n## Composing\n/);
 });

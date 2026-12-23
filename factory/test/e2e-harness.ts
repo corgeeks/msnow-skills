@@ -55,14 +55,15 @@ export async function waitFor<T>(pred: () => T, timeoutMs = 15000): Promise<NonN
   }
 }
 
-type GhState = { prs: Record<string, { state: string; base?: string; branch: string; body: string; comments: string[] }> };
+type GhState = { prs: Record<string, { state: string; base?: string; branch: string; title: string; body: string; comments: string[]; method?: string }> };
 
 /**
  * One daemon (store, engine, API) over the state directory `<T>/state`, serving one git repository per name in `repos` (default: one, `fixture`), each with
  * its own origin and fake gh. `later` names repositories made but not registered. `baseBranch`: each repository's base is that branch of origin, which holds
- * one file (`big.txt`) that `main` does not; `bases` sets that per repository name.
+ * one file (`big.txt`) that `main` does not; `bases` sets that per repository name. `merge`: per repository name, the merge methods its fake GitHub
+ * allows (`merge,squash,rebase`; default `squash`).
  */
-export async function setupFactory(t: TestContext, opts: { script?: Script; baseBranch?: string; bases?: Record<string, string>; repos?: string[]; later?: string[]; maxParallel?: number } = {}) {
+export async function setupFactory(t: TestContext, opts: { script?: Script; baseBranch?: string; bases?: Record<string, string>; repos?: string[]; later?: string[]; maxParallel?: number; merge?: Record<string, string> } = {}) {
   const script = opts.script ?? defaultScript;
   const names = opts.repos ?? ['fixture'];
   const made = [...names, ...(opts.later ?? [])].map((name) => ({ name, ...makeRepos() }));
@@ -132,7 +133,7 @@ export async function setupFactory(t: TestContext, opts: { script?: Script; base
       const m = made.find((x) => realpathSync(x.root) === realpathSync(repo.path))!;
       const setup = await openRepository(repo, {
         stateDir: state, machine: { ...config, port }, packageDir: join(repo.path, 'factory'), // each fixture repo hosts a fake factory/ dir
-        ghCommand: ['env', `FAKE_GH_REMOTE=${m.origin}`, `FAKE_GH_STATE=${ghState(m.dir)}`, 'GH_PROMPT_DISABLED=1', process.execPath, FAKE_GH],
+        ghCommand: ['env', `FAKE_GH_REMOTE=${m.origin}`, `FAKE_GH_STATE=${ghState(m.dir)}`, `FAKE_GH_MERGE=${opts.merge?.[m.name] ?? 'squash'}`, 'GH_PROMPT_DISABLED=1', process.execPath, FAKE_GH],
       });
       forges.set(repo.name, setup.forge);
       return setup;

@@ -14,7 +14,7 @@ import { costGateSpend, itemCap, stepInput } from './run-kit.ts';
 import { RouteError, challengeOf, checkProjects, learnOf, resolveRoutes } from './template-learn.ts';
 import { ConflictError, CycleError, NotFoundError, type Store } from './store.ts';
 import type { Bus } from './bus.ts';
-import { ITEM_STATUSES, PROJECT_KEY, REPO_NAME, TEMPLATES, TIERS, isCostGate, type Config, type Direction, type FactoryEvent, type Gate, type GateActionView, type GateDecision, type GateDocument, type GateView, type GateWithPr, type MachineConfig, type Repository, type RepositoryHealth } from '../shared/types.ts';
+import { ITEM_STATUSES, ITEM_TEMPLATES, PROJECT_KEY, REPO_NAME, TIERS, isCostGate, type Config, type Direction, type FactoryEvent, type Gate, type GateActionView, type GateDecision, type GateDocument, type GateView, type GateWithPr, type MachineConfig, type Repository, type RepositoryHealth } from '../shared/types.ts';
 import { GATE_ACTIONS, consequenceOf, gateClass, takenAction, type GateAction, type GateLive } from '../shared/gate-actions.ts';
 
 /** A registered repository while the daemon serves it (D-175): its checkout, its main worktree in the state directory, and the user config ⊕ its own. */
@@ -67,7 +67,7 @@ function itemFields(b: Body): void {
   opt(b, 'tier', isIn(TIERS), TIERS.join('|'), true);
   opt(b, 'test_cmd', isStr, 'a string', true);
   opt(b, 'priority', isInt, 'an integer');
-  opt(b, 'template', isIn(TEMPLATES), TEMPLATES.join('|'));
+  opt(b, 'template', isIn(ITEM_TEMPLATES), ITEM_TEMPLATES.join('|'));
   opt(b, 'status', isIn(ITEM_STATUSES), ITEM_STATUSES.join('|'));
   opt(b, 'source_ref', isStr, 'a string', true);
   opt(b, 'project_key', isStr, 'a string', true);
@@ -242,7 +242,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; s
     const cls = gateClass(g, store.getRun(g.run_id).template);
     if (!cls) return { ...g, actions: [] };
     const live: GateLive = {};
-    if (cls !== 'plan' && cls !== 'learn' && cls !== 'decision' && cls !== 'design' && cls !== 'human' && cls !== 'merge_external') {
+    if (cls !== 'plan' && cls !== 'learn' && cls !== 'decision' && cls !== 'design' && cls !== 'human' && cls !== 'merge_external' && cls !== 'feature') {
       const i = stepInput(store, config, store.getRun(g.run_id));
       if (cls === 'cost') {
         live.spend = i.itemCost;
@@ -367,7 +367,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; s
         opt(rest, 'tier', isIn(TIERS), TIERS.join('|'), true);
         opt(rest, 'test_cmd', isStr, 'a string', true);
         opt(rest, 'priority', isInt, 'an integer');
-        opt(rest, 'template', isIn(TEMPLATES), TEMPLATES.join('|'));
+        opt(rest, 'template', isIn(ITEM_TEMPLATES), ITEM_TEMPLATES.join('|'));
         opt(rest, 'project_key', isStr, 'a string', true);
         opt(rest, 'base_branch', isBranchName, 'a branch name', true);
         opt(rest, 'repository', isStr, 'a repository name', true);
