@@ -811,7 +811,12 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
           const land = async () => {
             if (into === undefined) await forge.mergePr(n, r.head_sha!);
             else if ((await forge.mergeMethods()).includes('merge')) await forge.mergePr(n, r.head_sha!, { method: 'merge' });
-            else await forge.fastForward(r.head_sha!, into);
+            else {
+              // The push bypasses GitHub: only the open PR the gate approved, still at that head and into that branch, lands.
+              const st = await forge.prState(n);
+              if (st.state !== 'OPEN' || st.headRefOid !== r.head_sha || st.baseRefName !== into) throw new Error(`PR #${n} is ${st.state} at ${st.headRefOid} into ${st.baseRefName}, not the approved head into ${into}`);
+              await forge.fastForward(r.head_sha!, into);
+            }
           };
           // A forge error is retried (it may be transient, and the merge may have happened anyway). A conflict with a moved main is not
           // retried and does not fail the run: the row records that main, and the next step is a new round on the same branch and PR.
