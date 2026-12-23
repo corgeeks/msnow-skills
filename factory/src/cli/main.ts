@@ -57,7 +57,7 @@ commands:
   stop <gate-id> [--note N]               cancel the item
                                           which of the three a gate offers, and what each does: factory status
   watch [id...] [--repo NAME] [--activity] [--json] [--report-status]
-                                          follow events live (of the items and their descendants, or all); --repo: only items in that repository, and its main.red/main.green;
+                                          follow events live (of the items and their descendants, or all); --repo: only items in that repository, and its main.red/main.green/repository.updated;
                                           Ctrl-C exits 0; --report-status shows the scope's status in herdr (on a terminal)
   wait <id> [--timeout sec]               block until the item (or a descendant) needs you or is finished
 

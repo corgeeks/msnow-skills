@@ -100,7 +100,7 @@ export function createEngine(deps: EngineDeps) {
   function open(c: RepoContext): Promise<void> {
     c.openedAt = clock();
     c.opening ??= (async () => {
-      const was = c.error;
+      const was = c.setup ? null : c.error; // undefined: not opened yet
       try {
         await removing.get(c.repository.name); // a removed repository of that name: its main worktree is gone before this one is opened
         const setup = await deps.openRepository(c.repository);
@@ -111,8 +111,9 @@ export function createEngine(deps: EngineDeps) {
         c.error = errorMessage(e);
         log(`repository ${c.repository.name} (${c.repository.path}) is down; its items stay queued`, e);
       } finally { c.opening = undefined; }
-      // Down, up again, or down with another error: a retry that fails the same way records nothing (D-199).
-      if (c.error !== was && live(c)) store.recordEvent('repository.updated', { repository: c.repository.name, error: c.error ?? null });
+      // Opened, down, up again, or down with another error: a retry that fails the same way records nothing (D-199).
+      const now = c.error ?? null;
+      if (now !== was && live(c)) store.recordEvent('repository.updated', { repository: c.repository.name, error: now });
     })();
     return c.opening;
   }

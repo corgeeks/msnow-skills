@@ -359,7 +359,7 @@ factory start --all       # queue every ready leaf
 - `back <gate-id> [--note N]` — more work on the item: Request changes (`back <merge-gate> --note "rename x"`), Rework (`back <failure-gate>`), Re-plan (`back <plan-gate> --note "fewer children"`); a note is required on merge and plan gates.
 - `stop <gate-id> [--note N]` — Cancel item (`stop <cost-gate> --note "too big"`); on a learn gate it applies nothing and returns the item to `ready`. [Gate actions](docs/factory/architecture.md#5-the-change-loop).
 - `undep <id> <depends-on-id>` — remove a dependency edge.
-- `watch [id...] [--repo NAME] [--activity] [--json]` — follow the event stream live for the given items and their descendants, or for everything. `--repo` keeps the events of items in that repository, plus its `main.red`/`main.green` (whose data names the `repository`). Ctrl-C exits 0.
+- `watch [id...] [--repo NAME] [--activity] [--json]` — follow the event stream live for the given items and their descendants, or for everything. `--repo` keeps the events of items in that repository, plus its `main.red`/`main.green`/`repository.updated` (whose data names the `repository`). Ctrl-C exits 0.
 - `wait <id> [--timeout sec]` — block until the item or a descendant needs you or is finished. Exit codes: 0 done, 3 a gate is open (prints it), 4 timeout, 5 cancelled; 1 API or import error, 2 daemon unreachable, 64 usage.
 
 Factory-made commits are unsigned (`commit.gpgsign=false`) and skip the repository's Git hooks (`core.hooksPath=/dev/null`), because an interactive signer or a failing hook can't be answered unattended.

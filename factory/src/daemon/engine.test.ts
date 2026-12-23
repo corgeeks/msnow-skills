@@ -891,22 +891,22 @@ test('addRepository builds the context before the row; one that fails leaves no 
   assert.deepEqual(engine.repositories().map((r) => r.name).sort(), ['x', 'y']);
 });
 
-test('repositories() reports the loaded settings of an up repository only; repository.updated is recorded once per change of its open error (D-199)', async (t) => {
+test('repositories() reports the loaded settings of an up repository only; repository.updated is recorded once per change of its open state (D-199)', async (t) => {
   const { store, engine, y, failing } = setupTwo(t, 2, 0, undefined, 'y');
-  const updates = () => store.listEvents().filter((e) => e.type === 'repository.updated').map((e) => e.data);
+  const updates = (name: string) => store.listEvents().filter((e) => e.type === 'repository.updated' && e.data.repository === name).map((e) => e.data.error);
   const config = (name: string) => engine.repositories().find((r) => r.name === name)!.config;
   await engine.start();
-  assert.deepEqual(updates(), [{ repository: 'y', error: `no ${y.repos.root}` }]);
+  assert.deepEqual([updates('x'), updates('y')], [[null], [`no ${y.repos.root}`]]); // the first open of each
   assert.deepEqual([config('x'), config('y')], [{ baseBranch: 'main', defaultTestCmd: 'test ! -e BROKEN', architectureDoc: 'docs/factory/architecture.md' }, undefined]);
   await engine.tick(); // the same failure again
-  assert.equal(updates().length, 1);
+  assert.equal(updates('y').length, 1);
   failing.set('y', 'other');
   await engine.tick();
-  assert.deepEqual(updates().slice(1), [{ repository: 'y', error: 'other' }]);
+  assert.deepEqual(updates('y').slice(1), ['other']);
   failing.delete('y');
   await engine.tick();
-  assert.deepEqual(updates().slice(2), [{ repository: 'y', error: null }]);
+  assert.deepEqual(updates('y').slice(2), [null]);
   assert.deepEqual(Object.keys(config('y')!).sort(), ['architectureDoc', 'baseBranch', 'defaultTestCmd']);
   await engine.tick();
-  assert.equal(updates().length, 3);
+  assert.deepEqual([updates('x').length, updates('y').length], [1, 3]);
 });

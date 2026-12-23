@@ -118,7 +118,10 @@ test('a daemon outside any repository serves the registered repositories, refuse
   const store = createStore(db, createBus());
   store.createRepository({ name: 'a', path: a.root });
   store.createRepository({ name: 'b', path: b.root });
+  store.createRepository({ name: 'gone', path: join(env.state, 'no-such-repository') }); // cannot be opened: down, no settings
   db.close();
+  mkdirSync(join(a.root, '.factory'));
+  writeFileSync(join(a.root, '.factory', 'config.json'), JSON.stringify({ defaultTestCmd: 'make check', architectureDoc: null }));
   // c's origin is a GitHub URL (factory repo add requires one); git in the daemon reads it from c's local origin.
   const github = 'https://github.com/o/c.git';
   git(c.root, ['remote', 'set-url', 'origin', github]);
@@ -127,11 +130,14 @@ test('a daemon outside any repository serves the registered repositories, refuse
   const { child, base } = await startDaemon(['--port', '0'], daemonEnv);
   try {
     const cfg = { baseBranch: 'main', defaultTestCmd: DEFAULT_CONFIG.defaultTestCmd, architectureDoc: DEFAULT_CONFIG.architectureDoc };
-    const health = async () => (await (await fetch(`${base}/api/health`)).json()) as { repositories: { name: string; path: string; main: { sha: string } | null; config?: unknown }[] };
+    const cfgA = { baseBranch: 'main', defaultTestCmd: 'make check', architectureDoc: null }; // a's own config.json: a null architectureDoc is kept, not defaulted
+    const health = async () => (await (await fetch(`${base}/api/health`)).json()) as { repositories: { name: string; path: string; main: { sha: string } | null; config?: unknown; error?: string }[] };
     const mainSha = (name: string) => { try { return git(join(env.state, 'repos', name, 'main'), ['rev-parse', 'HEAD']); } catch { return undefined; } };
     const shaOf = (r: { root: string }) => git(r.root, ['rev-parse', 'origin/main']);
-    await waitFor(async () => mainSha('a') === shaOf(a) && mainSha('b') === shaOf(b));
-    assert.deepEqual((await health()).repositories, [{ name: 'a', path: a.root, main: null, config: cfg }, { name: 'b', path: b.root, main: null, config: cfg }]); // up, with its settings; main is tested once a change item needs it (D-46a)
+    await waitFor(async () => mainSha('a') === shaOf(a) && mainSha('b') === shaOf(b) && (await health()).repositories.every((r) => r.config || r.error));
+    const down = (await health()).repositories.find((r) => r.name === 'gone')!;
+    assert.ok(down.error && !('config' in down));
+    assert.deepEqual((await health()).repositories.filter((r) => r.name !== 'gone'), [{ name: 'a', path: a.root, main: null, config: cfgA }, { name: 'b', path: b.root, main: null, config: cfg }]); // up, with its settings; main is tested once a change item needs it (D-46a)
 
     // A second daemon on another port, same state directory: refused before it opens the database.
     const second = spawn(process.execPath, [MAIN, '--port', '0'], { cwd: tmpdir(), stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, ...env } });
