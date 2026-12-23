@@ -20,8 +20,9 @@ export function GateFiles({ gateId }: { gateId: number }) {
   const zone = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const names = useRef(new Set<string>());
+  const [version, setVersion] = useState(0); // a file replaced under the same name keeps its URL: the previews load again on every listing
 
-  const show = (f: GateFolder) => { names.current = new Set(f.files.map((x) => x.name)); setFolder(f); };
+  const show = (f: GateFolder) => { names.current = new Set(f.files.map((x) => x.name)); setFolder(f); setVersion((v) => v + 1); };
   const fail = (what: string, e: unknown) => setErrors((all) => [...all, `${what}: ${e instanceof Error ? e.message : String(e)}`]);
 
   const add = async (files: File[], pasted = false) => {
@@ -95,7 +96,7 @@ export function GateFiles({ gateId }: { gateId: number }) {
               {!f.name.includes('/') && (
                 <Button size="xs" variant="ghost" aria-label={`Remove ${f.name}`} onClick={() => { setErrors([]); gateFolder.remove(gateId, f.name).then(show, (e) => fail(f.name, e)); }}>Remove</Button>
               )}
-              {isImage(f.name) && fileUrl(folder, f.name) && <img src={fileUrl(folder, f.name)} alt={f.name} loading="lazy" className="basis-full max-h-64 max-w-full rounded border bg-white object-contain" />}
+              {isImage(f.name) && fileUrl(folder, f.name) && <img src={`${fileUrl(folder, f.name)}?v=${version}`} alt={f.name} loading="lazy" className="basis-full max-h-64 max-w-full rounded border bg-white object-contain" />}
             </li>
           ))}
         </ul>

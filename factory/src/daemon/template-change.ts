@@ -261,7 +261,7 @@ export function nextExternalStep({ run, nodeRuns, gates, retro }: StepInput): St
   const collect = lastRow(nodeRuns, 'collect', it);
   if (collect) return collect.status !== 'completed' ? { kind: 'open_human_gate', iteration: it + 1 } : parse(collect.output).kept ? { kind: 'finalize' }
     // a collect that committed before D-194 with no pr row yet: collected again, into the store, never published
-    : nodeRuns.some((n) => n.node === 'pr') ? { kind: 'pr', iteration: it } : { kind: 'collect', iteration: it };
+    : nodeRuns.some((n) => n.node === 'pr') ? { kind: 'pr', iteration: it } : { kind: 'collect', iteration: it, row: collect };
   const hg = lastRow(nodeRuns, 'human_gate', it)!;
   const g = rowGate(nodeRuns, gates, 'human_gate');
   if (!g) return { kind: 'open_human_gate', iteration: it, row: hg.status === 'running' ? hg : undefined };
@@ -273,14 +273,15 @@ const ASK_END = '/, then approve';
 /**
  * D-194: the folder a run's human gates ask for, `join(root, rel)`: item `id`'s kept folder `<state>/outputs/<id>/` (root `<state>/outputs`), or,
  * when the run's first human gate was opened before D-194, the folder in worktree `w` its question named (root `w`), read back from the question
- * so that a later title edit never moves it. No symlink may stand in `rel`.
+ * so that a later title edit never moves it. Only the question's closing instruction counts (a first gate's question ends with it), so a title
+ * that quotes a worktree path never names the folder, and a `rel` that could leave `w` is ignored. No symlink may stand in `rel`.
  */
 export const humanFolder = (gates: Gate[], w: string, id: number, stateDir: string): { root: string; rel: string } => {
   const q = gates.find((g) => g.node === 'human_gate')?.question ?? '';
-  const at = w ? q.lastIndexOf(`${ASK}${w}/`) : -1;
-  const end = at < 0 ? -1 : q.indexOf(ASK_END, at);
-  const kept = outputDir(stateDir, id);
-  return end < 0 ? { root: dirname(kept), rel: String(id) } : { root: w, rel: q.slice(at + ASK.length + w.length + 1, end) };
+  const at = q.lastIndexOf(ASK);
+  const rel = w && at >= 0 && q.startsWith(`${ASK}${w}/`, at) && q.endsWith(ASK_END) ? q.slice(at + ASK.length + w.length + 1, -ASK_END.length) : '';
+  if (rel && rel.split('/').every((p) => p !== '' && p !== '.' && p !== '..')) return { root: w, rel };
+  return { root: dirname(outputDir(stateDir, id)), rel: String(id) };
 };
 
 const MAX_LISTED = 50;
@@ -480,9 +481,14 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         if (dg?.status === 'running') k.cur = dg; // an unexpected error below fails this node too
         // D-194: a human gate's folder in the state directory outlives the attempt; the retro says where.
         const folder = external ? humanFolder(gates, w, r.item_id, paths.stateDir) : undefined;
-        // A gate from before D-194 names a worktree folder, which cleanup removes: its files are copied into the store first.
-        const keptAt = !folder ? undefined : folder.root !== w ? join(folder.root, folder.rel)
-          : checkFolder(folder.root, folder.rel).files.length ? storeFromFolder(paths.stateDir, join(folder.root, folder.rel), r.item_id) : undefined;
+        // A gate from before D-194 names a worktree folder, which cleanup removes: its files are copied into the store first, when they all pass and
+        // the store has no folder for the item yet. Otherwise nothing is overwritten or dropped: the worktree stays, and the retro names its folder.
+        const legacy = folder && folder.root === w ? join(w, folder.rel) : undefined;
+        const legacyHasFiles = legacy !== undefined && (() => { try { return readdirSync(legacy).length > 0; } catch { return false; } })();
+        const storeFree = !existsSync(outputDir(paths.stateDir, r.item_id));
+        const keepWorktree = legacyHasFiles && (checkFolder(w, folder!.rel).reasons.length > 0 || !storeFree);
+        const keptAt = !folder ? undefined : !legacy ? join(folder.root, folder.rel) : keepWorktree ? legacy
+          : legacyHasFiles ? storeFromFolder(paths.stateDir, legacy, r.item_id) : undefined;
         const keptNote = keptAt ? `The files are kept in ${keptAt}/ for a later attempt of the item.` : '';
         // After a merge gate's Request changes (external) a PR exists: it is closed first, as the stop rule does.
         if (r.pr_number !== null && (await forge.prState(r.pr_number)).state === 'OPEN') {
@@ -502,7 +508,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         try { if (r.branch && rows.some((n) => n.node === 'pr')) await forge.deleteRemoteBranch(r.branch); }
         catch (e) { console.error(`factory: run ${runId}: remote branch cleanup failed: ${errorMessage(e)}`); }
         halt();
-        try { k.unstage(); wt.removeWorktree(paths.root, w, { deleteBranch: r.branch }); }
+        try { k.unstage(); if (!keepWorktree) wt.removeWorktree(paths.root, w, { deleteBranch: r.branch }); }
         catch (e) { console.error(`factory: run ${runId}: cleanup failed: ${errorMessage(e)}`); }
         return;
       }
@@ -742,7 +748,9 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
       case 'collect': {
         resume();
         const i = item();
-        begin('collect', s.iteration, s.row);
+        // A collect that committed before D-194 with no pr row yet runs again on its own row, now into the store.
+        if (s.row?.status === 'completed') k.cur = store.transitionNodeRun(s.row.id, 'completed', 'running');
+        else begin('collect', s.iteration, s.row);
         const { root, rel } = humanFolder(gates, w, i.id, paths.stateDir);
         if (!rows.some((n) => n.node === 'pr')) { // D-194: the folder is checked in place and kept; a worktree folder (a gate from before D-194) is copied into the state directory
           const { reasons, files } = checkFolder(root, rel);

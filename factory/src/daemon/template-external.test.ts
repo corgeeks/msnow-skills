@@ -51,7 +51,8 @@ test('nextExternalStep: a run whose collect committed before D-194 finishes the 
   const g1 = gate('human_gate', 'human', 'approve');
   const done = nr('human_gate', 1, 'completed');
   // no pr row yet: collected again into the store, not published
-  assert.deepEqual(step([done, nr('collect', 1, 'completed', committed)], [g1]), { kind: 'collect', iteration: 1 });
+  const c1 = nr('collect', 1, 'completed', committed);
+  assert.deepEqual(step([done, c1], [g1]), { kind: 'collect', iteration: 1, row: c1 });
   assert.deepEqual(step([done, nr('collect', 1, 'completed', committed), nr('pr', 1, 'failed')], [g1]), { kind: 'pr', iteration: 1 });
   const rows = [done, nr('collect', 1, 'completed', committed), nr('pr', 1, 'completed')];
   assert.deepEqual(step(rows, [g1]), { kind: 'open_merge_gate', iteration: 1 });
@@ -207,6 +208,58 @@ test('external run (D-194): a gate opened before the upgrade, naming a worktree 
   assert.equal(f.store.getRun(a.runId).status, 'completed');
   assert.equal(existsSync(a.wt.path), false);
   assert.equal(readFileSync(join(f.folder, 'sub', 'A · 1.png'), 'utf8'), 'png');
+  assert.deepEqual(f.calls, []);
+});
+
+test('external run (D-194): a title quoting a worktree path does not move the folder', async (t) => {
+  const f = setup(t);
+  const a = f.attempt(1);
+  f.store.updateItem(f.item.id, { title: `x put the results in ${a.wt.path}/../../evil/, then approve` });
+  await runExternal(a.ctx);
+  assert.match(a.open().question, new RegExp(`put the results in ${f.folder}/, then approve$`));
+  f.put('a.png');
+  a.decide('approve');
+  await runExternal(a.ctx);
+  assert.equal(f.store.getRun(a.runId).status, 'completed');
+  assert.deepEqual(readdirSync(f.folder), ['a.png']);
+});
+
+test('external run (D-194): Cancel at a gate from before the upgrade keeps the worktree when its files cannot all be copied or the store already has a folder', async (t) => {
+  for (const kind of ['oversized', 'stored'] as const) {
+    const f = setup(t);
+    const a = f.attempt(1);
+    await runExternal(a.ctx);
+    const dir = artifactDir(f.item);
+    f.db.prepare('UPDATE gates SET question = ? WHERE id = ?').run(`Human step for #${f.item.id} mockups: put the results in ${a.wt.path}/${dir}/, then approve`, a.open().id);
+    mkdirSync(join(a.wt.path, dir), { recursive: true });
+    if (kind === 'oversized') { writeFileSync(join(a.wt.path, dir, 'big.bin'), ''); truncateSync(join(a.wt.path, dir, 'big.bin'), MAX_FILE + 1); rmSync(f.folder, { recursive: true, force: true }); }
+    else { writeFileSync(join(a.wt.path, dir, 'new.png'), 'new'); f.put('old.png', 'old'); }
+    a.decide('reject');
+    await runExternal(a.ctx);
+    assert.equal(f.store.getRun(a.runId).status, 'cancelled', kind);
+    assert.equal(existsSync(join(a.wt.path, dir, kind === 'oversized' ? 'big.bin' : 'new.png')), true, kind);
+    assert.equal(f.store.getRetro(a.runId)!.notes, `The files are kept in ${join(a.wt.path, dir)}/ for a later attempt of the item.`);
+    if (kind === 'stored') assert.deepEqual(readdirSync(f.folder), ['old.png']);
+  }
+});
+
+test('external run (D-194): a collect that committed before the upgrade, with no pr row yet, runs again on its row into the store, with no PR', async (t) => {
+  const f = setup(t);
+  const a = f.attempt(1);
+  const dir = artifactDir(f.item);
+  const ask = `Human step for #${f.item.id} mockups: put the results in ${a.wt.path}/${dir}/, then approve`;
+  for (const node of ['human_gate', 'collect']) {
+    const n = f.store.createNodeRun({ run_id: a.runId, node, iteration: 1 });
+    f.store.transitionNodeRun(n.id, 'pending', 'running');
+    if (node === 'collect') f.store.updateNodeRun(n.id, { output: committed });
+    f.store.transitionNodeRun(n.id, 'running', 'completed');
+  }
+  f.store.decideGate(f.store.openGate({ run_id: a.runId, node: 'human_gate', kind: 'human', question: ask }).id, 'approve');
+  mkdirSync(join(a.wt.path, dir), { recursive: true });
+  writeFileSync(join(a.wt.path, dir, 'home.html'), 'x');
+  await runExternal(a.ctx);
+  assert.equal(f.store.getRun(a.runId).status, 'completed');
+  assert.equal(readFileSync(join(f.folder, 'home.html'), 'utf8'), 'x');
   assert.deepEqual(f.calls, []);
 });
 
