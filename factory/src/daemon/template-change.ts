@@ -48,6 +48,8 @@ type Out = { main_sha?: string; pre_sha?: string; rules?: string; head_sha?: str
 const MERGE = GATE_ACTIONS.merge.forward!.label;
 const ACCEPT = GATE_ACTIONS.accept.forward!.label;
 /** D-193: the node of an Accept gate; `research_gate` before D-193. */
+/** D-193: a decision run that opened its PR before D-193 may still change the decision log its old brief asked for. */
+const LEGACY_DECISION_LOG = 'docs/factory/architecture.md';
 const isAcceptGate = (node: string) => node === 'accept_gate' || node === 'research_gate';
 const lastAcceptGate = (rows: NodeRun[], iteration?: number) => rows.findLast((n) => isAcceptGate(n.node) && (iteration === undefined || n.iteration === iteration));
 /** Waits between attempts of a merge that failed for a reason other than a conflict (a forge error); tests shorten it. */
@@ -308,7 +310,8 @@ export function addToRepoItem(i: WorkItem, template: string /* research, decisio
     ...(template === 'decision' && architectureDoc ? [`Add an entry to the decision log in \`${architectureDoc}\` that summarises the decision and links \`${dir}/README.md\`.`] : [])].join('\n\n');
   return {
     title: `docs: add ${what} (#${i.id}) to the repository`, body, template: 'change' as const, status: 'queued' as const, parent_id: i.parent_id, depends_on: [i.id],
-    ...(i.parent_id === null && { repository_id: i.repository_id, project_key: i.project_key, base_branch: i.base_branch }),
+    repository_id: i.repository_id, base_branch: i.base_branch, // the accepted item's own routing, which may differ from its parent's
+    ...(i.parent_id === null && { project_key: i.project_key }),
   };
 }
 
@@ -364,9 +367,9 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
     const m = /^100\d{3} blob ([0-9a-f]+)\t/.exec(git(w, ['ls-tree', '-z', head, '--', f], raw));
     return m ? git(w, ['cat-file', 'blob', m[1]], raw) : undefined;
   };
-  const reasonsAt = (check: ArtifactProfile['checkArtifact'], i: WorkItem, w: string, head: string): string[] => {
+  const reasonsAt = (check: ArtifactProfile['checkArtifact'], i: WorkItem, w: string, head: string, allowed: string[] = []): string[] => {
     const changed = git(w, ['diff', '--name-only', '--no-renames', '-z', `${baseRef}...${head}`], raw).split('\0').filter(Boolean);
-    return check(changed, readAt(w, head), art(i).artifact_dir);
+    return check(changed.filter((f) => !allowed.includes(f)), readAt(w, head), art(i).artifact_dir);
   };
   // The test node of an artifact template: the check, then the item's own test_cmd if set; same result shape as runTest.
   // D-179: Accept keeps the whole folder, so every entry must be one the Accept gate can show: a regular file within MAX_FILE.
@@ -376,8 +379,8 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
       if (m[1] !== '100644' && m[1] !== '100755') return [`${JSON.stringify(m[3])} is not a regular file; the Accept gate cannot show it`];
       return Number(m[2]) > MAX_FILE ? [`${JSON.stringify(m[3])} is over ${MAX_FILE >> 20} MiB; the Accept gate cannot show it`] : [];
     }).slice(0, MAX_LISTED);
-  const checkArtifact = async (p: ArtifactProfile, i: WorkItem, w: string, head: string): Promise<{ code: number | string; tail: string }> => {
-    const reasons = [...reasonsAt(p.checkArtifact, i, w, head), ...(p.keepOnAccept ? unshowable(w, head, art(i).artifact_dir) : [])];
+  const checkArtifact = async (p: ArtifactProfile, i: WorkItem, w: string, head: string, legacyPr: boolean): Promise<{ code: number | string; tail: string }> => {
+    const reasons = [...reasonsAt(p.checkArtifact, i, w, head, legacyPr && p.brief === 'decision' ? [LEGACY_DECISION_LOG] : []), ...(p.keepOnAccept && !legacyPr ? unshowable(w, head, art(i).artifact_dir) : [])];
     if (reasons.length) return { code: 1, tail: reasons.join('\n') };
     return i.test_cmd ? runTest(i.test_cmd, w) : { code: 0, tail: `artifact check of ${art(i).artifact_dir}/ passed` };
   };
@@ -499,7 +502,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         const i = item();
         begin('test', s.iteration, s.row);
         const head_sha = wt.headSha(w); // sampled before the command: the SHA the result is about
-        const t = profile ? await checkArtifact(profile, i, w, head_sha) : await runTest(i.test_cmd ?? config.defaultTestCmd, w);
+        const t = profile ? await checkArtifact(profile, i, w, head_sha, rows.some((n) => n.node === 'pr')) : await runTest(i.test_cmd ?? config.defaultTestCmd, w);
         halt();
         // An artifact run also records the folder it checked (D-179: what an Accept gate shows and Accept keeps).
         end(t.code === 0 ? 'completed' : 'failed', { output: JSON.stringify({ exit: t.code, head_sha, ...(profile && { dir: art(i).artifact_dir }), tail: t.tail }) });

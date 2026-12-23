@@ -89,9 +89,11 @@ export const awaitingNodes = (gates: Gate[]): Set<string> =>
 
 /** Template graph decorated with each node's latest run, iteration count, and open gate. */
 export function workflowNodes(graph: TemplateGraph, nodeRuns: NodeRun[], gates: Gate[]): FlowNode[] {
-  const open = awaitingNodes(gates);
+  // D-193: an Accept gate opened before D-193 has node research_gate; it sits where accept_gate does.
+  const at = (node: string) => node === 'research_gate' ? 'accept_gate' : node;
+  const open = new Set([...awaitingNodes(gates)].map(at));
   return graph.nodes.map((n) => {
-    const runs = nodeRuns.filter((r) => r.node === n.id);
+    const runs = nodeRuns.filter((r) => at(r.node) === n.id);
     const latest = runs.at(-1);
     const awaiting = open.has(n.id);
     const sub = [runs.length > 1 ? `×${runs.length}` : '', awaiting ? 'awaiting decision' : ''].filter(Boolean).join(' · ');
