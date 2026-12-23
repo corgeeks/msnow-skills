@@ -44,12 +44,12 @@ export type Step =
   | { kind: 'open_human_gate' | 'collect'; iteration: number; row?: NodeRun } // D-124 external
   | { kind: 'wait' | 'finalize' | 'stop' | 'retro' | 'done' | 'reject' }; // reject: a rejected decision or human gate
 
-type Out = { main_sha?: string; pre_sha?: string; rules?: string; head_sha?: string; dir?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string; tail?: string };
+type Out = { main_sha?: string; pre_sha?: string; rules?: string; head_sha?: string; dir?: string; verdict?: string; findings?: (string | Finding)[]; touches_factory?: boolean; resumed?: boolean; session_cost_usd?: number; reply?: string; tail?: string; accept_check?: boolean };
 const MERGE = GATE_ACTIONS.merge.forward!.label;
 const ACCEPT = GATE_ACTIONS.accept.forward!.label;
-/** D-193: the node of an Accept gate; `research_gate` before D-193. */
 /** D-193: a decision run that opened its PR before D-193 may still change the decision log its old brief asked for. */
 const LEGACY_DECISION_LOG = 'docs/factory/architecture.md';
+/** D-193: the node of an Accept gate; `research_gate` before D-193. */
 const isAcceptGate = (node: string) => node === 'accept_gate' || node === 'research_gate';
 const lastAcceptGate = (rows: NodeRun[], iteration?: number) => rows.findLast((n) => isAcceptGate(n.node) && (iteration === undefined || n.iteration === iteration));
 /** Waits between attempts of a merge that failed for a reason other than a conflict (a forge error); tests shorten it. */
@@ -154,14 +154,17 @@ function derive(i: StepInput, profile?: ArtifactProfile): Step {
   if (override) return { kind: 'pr', iteration: it, override };
   const review = lastRow(nodeRuns, 'review', it);
   const verdict = review?.status === 'completed' ? parse(review.output).verdict : undefined;
+  const test = lastRow(nodeRuns, 'test', it);
   // D-179, D-193: where the change loop opens its PR, an artifact run opens its Accept gate; a run that opened a PR before (D-179, D-193) keeps the PR flow.
-  const end: Step = profile?.keepOnAccept && !nodeRuns.some((n) => n.node === 'pr') ? { kind: 'open_accept_gate', iteration: it } : { kind: 'pr', iteration: it };
-  if (verdict === 'approve') return end;
+  // D-193: a passing test that did not check the folder for Accept (a decision or design round tested for its PR before D-193) is run again first;
+  // if it fails, the round goes back to the builder as any failed test does.
+  const end: Step = !profile?.keepOnAccept || nodeRuns.some((n) => n.node === 'pr') ? { kind: 'pr', iteration: it }
+    : parse(test?.output).accept_check ? { kind: 'open_accept_gate', iteration: it } : { kind: 'test', iteration: it };
+  if (verdict === 'approve' && test?.status !== 'failed') return end;
   if (gate?.kind === 'failure' && gate.decision === 'reject') return { kind: 'stop' };
 
   if (it === 0) return { kind: 'build', iteration: 1 };
   const build = lastRow(nodeRuns, 'build', it)!;
-  const test = lastRow(nodeRuns, 'test', it);
   if (build.status === 'completed' && !test) return { kind: 'test', iteration: it };
   if (test?.status === 'completed' && (!review || review.status === 'failed')) {
     // D-162: one second opinion per round. Once it is given, the builder's answer goes to the human, not back to the reviewer.
@@ -300,18 +303,19 @@ function collectCheck(w: string, tree: string, dir: string, baseRef: string): { 
 }
 
 /**
- * D-193: the queued `change` item that commits accepted item `i`'s kept folder `kept` to the repository at `dir`, its artifact folder: a sibling
- * (same parent, so it inherits repository and base branch; a root item's is a root item in its repository and on its base branch) that depends on `i`.
+ * D-193: the queued `change` item that commits accepted item `i`'s folder to the repository at `dir`, its artifact folder: a sibling (same parent)
+ * that depends on `i`, routed as `i` is (its repository and base branch, which a child takes from its parent unless it sets its own; a root item's
+ * follow-up is a root item in its project). `body` takes `kept`, the follow-up's own snapshot of the accepted folder.
  * A `decision` also gets an entry in the architecture doc's decision log, when one is configured.
  */
-export function addToRepoItem(i: WorkItem, template: string /* research, decision or design: the profile's brief */, dir: string, kept: string, architectureDoc: string | null) {
+export function addToRepoItem(i: WorkItem, template: string /* research, decision or design: the profile's brief */, dir: string, architectureDoc: string | null) {
   const what = CONVENTIONAL_HEADER.exec(i.title)?.[2] ?? i.title;
-  const body = [`Copy the folder \`${kept}/\`, item #${i.id}'s accepted ${template}, to \`${dir}/\`, unchanged and with all its files.`,
-    ...(template === 'decision' && architectureDoc ? [`Add an entry to the decision log in \`${architectureDoc}\` that summarises the decision and links \`${dir}/README.md\`.`] : [])].join('\n\n');
   return {
-    title: `docs: add ${what} (#${i.id}) to the repository`, body, template: 'change' as const, status: 'queued' as const, parent_id: i.parent_id, depends_on: [i.id],
-    repository_id: i.repository_id, base_branch: i.base_branch, // the accepted item's own routing, which may differ from its parent's
+    title: `docs: add ${what} (#${i.id}) to the repository`, template: 'change' as const, status: 'queued' as const, parent_id: i.parent_id, depends_on: [i.id],
+    repository_id: i.repository_id, base_branch: i.base_branch,
     ...(i.parent_id === null && { project_key: i.project_key }),
+    body: (kept: string) => [`Copy the folder \`${kept}/\`, item #${i.id}'s accepted ${template}, to \`${dir}/\`, unchanged and with all its files.`,
+      ...(template === 'decision' && architectureDoc ? [`Add an entry to the decision log in \`${architectureDoc}\` that summarises the decision and links \`${dir}/README.md\`.`] : [])].join('\n\n'),
   };
 }
 
@@ -502,10 +506,11 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         const i = item();
         begin('test', s.iteration, s.row);
         const head_sha = wt.headSha(w); // sampled before the command: the SHA the result is about
-        const t = profile ? await checkArtifact(profile, i, w, head_sha, rows.some((n) => n.node === 'pr')) : await runTest(i.test_cmd ?? config.defaultTestCmd, w);
+        const legacyPr = rows.some((n) => n.node === 'pr');
+        const t = profile ? await checkArtifact(profile, i, w, head_sha, legacyPr) : await runTest(i.test_cmd ?? config.defaultTestCmd, w);
         halt();
-        // An artifact run also records the folder it checked (D-179: what an Accept gate shows and Accept keeps).
-        end(t.code === 0 ? 'completed' : 'failed', { output: JSON.stringify({ exit: t.code, head_sha, ...(profile && { dir: art(i).artifact_dir }), tail: t.tail }) });
+        // An artifact run also records the folder it checked (D-179: what an Accept gate shows and Accept keeps), and whether it checked it for Accept (D-193).
+        end(t.code === 0 ? 'completed' : 'failed', { output: JSON.stringify({ exit: t.code, head_sha, ...(profile && { dir: art(i).artifact_dir }), ...(profile?.keepOnAccept && !legacyPr && { accept_check: true }), tail: t.tail }) });
         return;
       }
       case 'review': {
@@ -752,12 +757,18 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         return; // finalize is derived next; it cleans up after everything that can fail the run has committed
       }
       case 'finalize': {
-        // D-193: Accept with Add to the repository queues the change that commits the kept folder, in the outcome's transaction.
+        // D-193: Accept with Add to the repository queues the change that commits the folder, in the outcome's transaction. The follow-up gets its own
+        // copy of the accepted commit's folder (`outputs/<its id>/`): a later Accept of this item replaces this item's folder, never what was chosen for publication.
         const accepted = rows.some((n) => n.node === 'accept' && n.status === 'completed') ? gates.findLast((g) => gateClass(g) === 'accept') : undefined;
         atomic(() => {
           setItem('active', 'done');
           setRun('running', 'completed');
-          if (accepted?.add_to_repo) store.createItem(addToRepoItem(item(), profile!.brief, parse(lastRow(rows, 'accept')?.output).dir!, outputDir(paths.stateDir, r.item_id), config.architectureDoc));
+          if (accepted?.add_to_repo) {
+            const { head_sha, dir } = parse(lastRow(rows, 'accept')?.output);
+            const { body, ...follow } = addToRepoItem(item(), profile!.brief, dir!, config.architectureDoc);
+            const s = store.createItem({ ...follow, body: '' });
+            store.updateItem(s.id, { body: body(storeFromCommit(paths.stateDir, paths.root, head_sha!, dir!, s.id)) });
+          }
           writeRetro();
         });
         // Destructive cleanup last, each step only if not stopped: the run is already terminal.

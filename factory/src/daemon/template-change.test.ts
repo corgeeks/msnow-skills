@@ -9,14 +9,14 @@ import { createStore } from './store.ts';
 import { runSession, type SessionOptions } from './omp.ts';
 import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
-import { cutDiff, INTERRUPTED, MERGE_RETRY, nextStep, RESTART_HINT, REVERTED, runChange, type ChangeContext } from './template-change.ts';
+import { addToRepoItem, cutDiff, INTERRUPTED, MERGE_RETRY, nextStep, RESTART_HINT, REVERTED, runChange, type ChangeContext } from './template-change.ts';
 import { actionLabel, costGateSpend, PROFILE_CLOSE, PROFILE_OPEN, type StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { testText } from './retro.ts';
 import { artifactDir, DECISION, DESIGN, outputDir, RESEARCH, storedOutputs } from './artifacts.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
 import type { Forge } from './forge.ts';
-import { isCostGate, type Activity, type Gate, type NodeRun, type Run } from '../shared/types.ts';
+import { isCostGate, type Activity, type Gate, type NodeRun, type Run, type WorkItem } from '../shared/types.ts';
 
 // ── nextStep table ──
 
@@ -34,7 +34,7 @@ const verdict = (v: string) => JSON.stringify({ pre_sha: 'a', verdict: v, findin
 const step = (nodeRuns: NodeRun[], gates: Gate[] = [], o: Partial<StepInput> = {}) =>
   nextStep({ run: baseRun, nodeRuns, gates, retro: false, config, itemCost: 0, tier: null, approvedSpend: 0, ...o });
 const kind = (s: ReturnType<typeof nextStep>) => ({ ...s, row: undefined });
-const ok = (i: number) => [nr('build', i, 'completed'), nr('test', i, 'completed')];
+const ok = (i: number) => [nr('build', i, 'completed'), nr('test', i, 'completed', JSON.stringify({ exit: 0, accept_check: true }))];
 const failedTests = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, k) => [nr('build', from + k, 'completed'), nr('test', from + k, 'failed', 'exit 1')]).flat();
 
@@ -239,6 +239,20 @@ test('nextStep (D-122): a decision run drafts options and waits on the decision 
   assert.deepEqual(d(mg, [...decided('approve'), gate('merge_gate', 'merge', 'approve')]), { kind: 'merge', iteration: 1 });
   assert.deepEqual(nextStep({ run: baseRun, nodeRuns: reviewed, gates: decided('approve'), retro: false, config, itemCost: 0, tier: null, approvedSpend: 0 }, DESIGN),
     { kind: 'open_accept_gate', iteration: 1 });
+  // D-193: a round tested before D-193 (for its PR, no Accept check) is checked again before its Accept gate; a failure goes back to the builder
+  const old = [opts, nr('decision_gate', 1, 'completed'), nr('build', 1, 'completed'), nr('test', 1, 'completed', JSON.stringify({ exit: 0, head_sha: 'a' })), nr('review', 1, 'completed', verdict('approve'))];
+  assert.deepEqual(d(old, decided('approve')), { kind: 'test', iteration: 1 });
+  assert.deepEqual(d([...old, nr('test', 1, 'failed', JSON.stringify({ exit: 1, accept_check: true }))], decided('approve')), { kind: 'build', iteration: 2 });
+  assert.deepEqual(d([...old, nr('test', 1, 'completed', JSON.stringify({ exit: 0, accept_check: true }))], decided('approve')), { kind: 'open_accept_gate', iteration: 1 });
+  assert.deepEqual(kind(d([...old, nr('pr', 1, 'completed')], decided('approve'))), { kind: 'open_merge_gate', iteration: 1, row: undefined }); // with its PR, no re-check
+});
+
+test('addToRepoItem (D-193): the follow-up is routed as the accepted item, its own repository and base branch included; a root item\'s stays in its project', () => {
+  const i = { id: 7, parent_id: 3, title: 'feat(x): pick a store', repository_id: 2, base_branch: 'hotfix', project_key: 'P' } as WorkItem;
+  const { body, ...f } = addToRepoItem(i, 'design', 'd/7-x', 'docs/a.md');
+  assert.deepEqual(f, { title: 'docs: add pick a store (#7) to the repository', template: 'change', status: 'queued', parent_id: 3, depends_on: [7], repository_id: 2, base_branch: 'hotfix' });
+  assert.equal(body('/s/outputs/9'), 'Copy the folder `/s/outputs/9/`, item #7\'s accepted design, to `d/7-x/`, unchanged and with all its files.'); // no decision log for a design
+  assert.equal(addToRepoItem({ ...i, parent_id: null }, 'decision', 'd/7-x', null).project_key, 'P');
 });
 
 test('nextStep (D-123): a design run is the options-first loop; options complete a design gate, Choose continues at build 1, Cancel item rejects', () => {
@@ -759,7 +773,10 @@ test('decision (D-193): the round ends at an Accept gate; Accept with Add to the
   assert.equal(siblings.length, 1);
   const [s] = siblings;
   assert.deepEqual([s.title, s.template, s.status, s.base_branch], [`docs: add pick a store (#${f.item.id}) to the repository`, 'change', 'queued', null]);
-  assert.equal(s.body, `Copy the folder \`${kept}/\`, item #${f.item.id}'s accepted decision, to \`${dir}/\`, unchanged and with all its files.\n\n`
+  // the follow-up copies its own snapshot of the accepted commit's folder, which a later Accept of the item cannot replace
+  const snapshot = outputDir(f.ctx.paths.stateDir, s.id);
+  assert.equal(readFileSync(join(snapshot, 'README.md'), 'utf8'), ACCEPTED);
+  assert.equal(s.body, `Copy the folder \`${snapshot}/\`, item #${f.item.id}'s accepted decision, to \`${dir}/\`, unchanged and with all its files.\n\n`
     + `Add an entry to the decision log in \`docs/factory/architecture.md\` that summarises the decision and links \`${dir}/README.md\`.`);
   assert.deepEqual(f.store.getDeps(s.id).map((x) => x.id), [f.item.id]);
   assert.equal(f.store.baseBranchOf(s.id), 'release'); // inherited from the parent
