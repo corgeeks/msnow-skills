@@ -421,6 +421,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; s
         // D-194: Add to the repository goes with the forward of a human gate only.
         const addToRepo = b.add_to_repo === true;
         if (addToRepo && (b.action !== 'forward' || gateClass(store.getGate(id)) !== 'human')) bad('add_to_repo applies only to forward (Collect files) on a human gate');
+        if (addToRepo && store.listNodeRuns(store.getGate(id).run_id).some((n) => n.node === 'pr')) bad('add_to_repo does not apply to a run that opened a PR before D-194');
         return store.decideGate(id, decision, note, addToRepo);
       },
     },

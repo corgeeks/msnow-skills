@@ -259,7 +259,9 @@ export function nextExternalStep({ run, nodeRuns, gates, retro }: StepInput): St
   if (mg) return afterMergeGate(nodeRuns, gates, mg, { kind: 'open_human_gate', iteration: it + 1 });
   if (lastRow(nodeRuns, 'pr', it)?.status === 'completed') return { kind: 'open_merge_gate', iteration: it };
   const collect = lastRow(nodeRuns, 'collect', it);
-  if (collect) return collect.status !== 'completed' ? { kind: 'open_human_gate', iteration: it + 1 } : parse(collect.output).kept ? { kind: 'finalize' } : { kind: 'pr', iteration: it };
+  if (collect) return collect.status !== 'completed' ? { kind: 'open_human_gate', iteration: it + 1 } : parse(collect.output).kept ? { kind: 'finalize' }
+    // a collect that committed before D-194 with no pr row yet: collected again, into the store, never published
+    : nodeRuns.some((n) => n.node === 'pr') ? { kind: 'pr', iteration: it } : { kind: 'collect', iteration: it };
   const hg = lastRow(nodeRuns, 'human_gate', it)!;
   const g = rowGate(nodeRuns, gates, 'human_gate');
   if (!g) return { kind: 'open_human_gate', iteration: it, row: hg.status === 'running' ? hg : undefined };
@@ -346,7 +348,8 @@ export function addToRepoItem(i: WorkItem, template: string /* research, decisio
     ...(template === 'decision' && architectureDoc ? [`Add an entry to the decision log in \`${architectureDoc}\` that summarises the decision and links \`${dir}/README.md\`.`] : [])].join('\n\n');
   return {
     title: `docs: add ${what} (#${i.id}) to the repository`, body, template: 'change' as const, status: 'queued' as const, parent_id: i.parent_id, depends_on: [i.id],
-    ...(i.parent_id === null && { repository_id: i.repository_id, project_key: i.project_key, base_branch: i.base_branch }),
+    repository_id: i.repository_id, // a child may live in another repository than its parent
+    ...(i.parent_id === null && { project_key: i.project_key, base_branch: i.base_branch }),
   };
 }
 
@@ -477,7 +480,10 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         if (dg?.status === 'running') k.cur = dg; // an unexpected error below fails this node too
         // D-194: a human gate's folder in the state directory outlives the attempt; the retro says where.
         const folder = external ? humanFolder(gates, w, r.item_id, paths.stateDir) : undefined;
-        const keptNote = folder && folder.root !== w ? `The files are kept in ${join(folder.root, folder.rel)}/ for a later attempt of the item.` : '';
+        // A gate from before D-194 names a worktree folder, which cleanup removes: its files are copied into the store first.
+        const keptAt = !folder ? undefined : folder.root !== w ? join(folder.root, folder.rel)
+          : checkFolder(folder.root, folder.rel).files.length ? storeFromFolder(paths.stateDir, join(folder.root, folder.rel), r.item_id) : undefined;
+        const keptNote = keptAt ? `The files are kept in ${keptAt}/ for a later attempt of the item.` : '';
         // After a merge gate's Request changes (external) a PR exists: it is closed first, as the stop rule does.
         if (r.pr_number !== null && (await forge.prState(r.pr_number)).state === 'OPEN') {
           halt();
@@ -718,7 +724,10 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         k.cur = s.row ?? begin('human_gate', s.iteration);
         const { root, rel } = humanFolder(gates, w, i.id, paths.stateDir);
         const folder = join(root, rel);
-        mkdirSync(folder, { recursive: true }); // an earlier attempt's folder and its files stay
+        // An earlier attempt's folder and its files stay. Nothing is created through a symlink or over a file of that name: collect refuses those, with the reasons, at the gate.
+        if (!symlinked(root, ...rel.split('/').map((_, n, p) => join(root, ...p.slice(0, n + 1))))) {
+          try { mkdirSync(folder, { recursive: true }); } catch (e) { if (!['EEXIST', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e; }
+        }
         atomic(() => {
           setItem('active', 'blocked');
           store.openGate({

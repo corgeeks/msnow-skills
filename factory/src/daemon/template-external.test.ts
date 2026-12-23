@@ -9,7 +9,7 @@ import { createStore } from './store.ts';
 import * as worktrees from './worktrees.ts';
 import { artifactDir, MAX_FILE, outputDir } from './artifacts.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
-import { INTERRUPTED, nextExternalStep, runExternal, type ChangeContext } from './template-change.ts';
+import { addToRepoItem, INTERRUPTED, nextExternalStep, runExternal, type ChangeContext } from './template-change.ts';
 import type { StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
@@ -50,7 +50,9 @@ test('nextExternalStep (D-194): human gate, collect, then the run finishes; a re
 test('nextExternalStep: a run whose collect committed before D-194 finishes the PR flow', () => {
   const g1 = gate('human_gate', 'human', 'approve');
   const done = nr('human_gate', 1, 'completed');
-  assert.deepEqual(step([done, nr('collect', 1, 'completed', committed)], [g1]), { kind: 'pr', iteration: 1 });
+  // no pr row yet: collected again into the store, not published
+  assert.deepEqual(step([done, nr('collect', 1, 'completed', committed)], [g1]), { kind: 'collect', iteration: 1 });
+  assert.deepEqual(step([done, nr('collect', 1, 'completed', committed), nr('pr', 1, 'failed')], [g1]), { kind: 'pr', iteration: 1 });
   const rows = [done, nr('collect', 1, 'completed', committed), nr('pr', 1, 'completed')];
   assert.deepEqual(step(rows, [g1]), { kind: 'open_merge_gate', iteration: 1 });
   const mg = (d: Gate['decision']) => gate('merge_gate', 'merge', d);
@@ -240,4 +242,10 @@ test('external run: a run that opened a PR before D-194 finishes the old flow: R
   assert.equal(git(a.wt.path, ['show', '--format=', '--name-only', 'HEAD']), `${dir}/home.html`);
   assert.deepEqual(f.calls.map((c) => c[0]), ['pushBranch', 'commentPr']);
   assert.equal(existsSync(f.folder), false); // the old flow keeps nothing in the store
+});
+
+test('addToRepoItem (D-194): the queued change lands in the external item\'s own repository, also for a child in another repository than its parent', () => {
+  const child = { id: 7, title: 'feat: mock the page', parent_id: 3, repository_id: 2, project_key: null, base_branch: null } as unknown as Parameters<typeof addToRepoItem>[0];
+  const made = addToRepoItem(child, 'files', 'docs/factory/artifacts/7-mock-the-page', '/s/outputs/7', null);
+  assert.deepEqual([made.repository_id, made.parent_id, made.depends_on, made.title], [2, 3, [7], 'docs: add mock the page (#7) to the repository']);
 });
