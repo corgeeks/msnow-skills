@@ -68,10 +68,10 @@ Put material that helps the human review the plan in `{{artifacts_dir}}` (outsid
 
 - `change`: the child changes code, docs or config in one pull request. The default.
 - `plan`: the child is itself too broad for one pull request and must be split again.
-- `research`: the child answers a question with a sourced research document (`README.md` in its artifact folder, which the factory keeps), not code; later siblings and items that depend on it read it.
-- `decision`: the child is a choice with lasting consequences (system structure, data model, a dependency, a public interface). An agent drafts the options as an ADR, the human picks one at a decision gate, and the factory keeps the ADR (its artifact folder) once the human accepts it; later siblings and items that depend on it read it.
-- `design`: the child is UI/UX work that needs a look before it is built. An agent draws wireframe options, the human picks one at a design gate, and the factory keeps the final design (README and wireframe, its artifact folder) once the human accepts it; later siblings and items that depend on it read it. Use it before a `change` child that builds the UI.
-- `external`: the child is a step only a human with an outside tool can do, such as Claude Design mockups. There is no model session: the gate shows the human the child's body, so write it as the steps to follow, with each prompt to paste into the tool complete, self-contained and in its own fenced block. The human adds the files at the gate and approves; the factory keeps them in its state directory (nothing is committed, no PR, no model review), and later items read them like any other kept output. List it in `depends_on` of the children that need its files.
+- `research`: the child answers a question with a sourced research document (`README.md` in its artifact folder), not code. The human accepts it at an Accept gate and the factory keeps the folder in its state directory; nothing is committed and no pull request is opened. Later siblings and items that depend on it read it by path.
+- `decision`: the child is a choice with lasting consequences (system structure, data model, a dependency, a public interface). An agent drafts the options as an ADR, the human picks one at a decision gate, and after an Accept gate the factory keeps the ADR (its artifact folder) in its state directory, with nothing committed. Later siblings and items that depend on it read it by path.
+- `design`: the child is UI/UX work that needs a look before it is built. An agent draws wireframe options, the human picks one at a design gate, and after an Accept gate the factory keeps the final design (README and wireframe, its artifact folder) in its state directory, with nothing committed. Later siblings and items that depend on it read it by path. Use it before a `change` child that builds the UI.
+- `external`: the child is a step only a human with an outside tool can do, such as Claude Design mockups. There is no model session: the gate shows the human the child's body, so write it as the steps to follow, with each prompt to paste into the tool complete, self-contained and in its own fenced block. The human puts the files in the folder the gate names and approves; the factory keeps them there (nothing is committed, no PR, no model review), and later items read them by path like any other kept output. List it in `depends_on` of the children that need its files.
 - `learn`: added by hand from run history. Never give a child this template.
 
 ## Composing
@@ -85,7 +85,7 @@ A broad item is a few small templates in order, not one big `change`. Split by k
 - `change` for refactors and builds that fit one pull request.
 - `plan` for any part still too broad for one pull request.
 
-Order the children research → decision → design → refactor → build with `depends_on`: each child lists the earlier children whose output it needs. Their outputs reach it automatically through **Finished outputs**; do not copy their content into the child body, and name in the body only what to do with them.
+Order the children research → decision → design → refactor → build with `depends_on`: each child lists the earlier children whose output it needs. The factory keeps the output of a `research`, `decision`, `design` or `external` child outside the repository and nothing is committed, so a dependent reaches it only through **Finished outputs**, by path: do not copy its content into the child body, and name in the body only what to do with it. Do not plan a `change` child that commits a kept folder to the repository; at the Accept gate (or the human gate of an `external` child) the human can choose **Add to the repository**, which queues that change.
 
 Example. Item: "show gantt-style timelines of the factory".
 
@@ -103,7 +103,7 @@ Example. Item: "show gantt-style timelines of the factory".
 }
 ```
 
-The build is a `plan` because it is still too broad for one pull request; it is split again once its research, decision, design and refactor are merged.
+The build is a `plan` because it is still too broad for one pull request; it is split again once its research, decision, design and refactor are done.
 
 ## Output
 
