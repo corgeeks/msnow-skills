@@ -120,7 +120,12 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
     createBranch: (branch: string, from = base) => run(async () => {
       if (await gitAsync(o.root, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`])) return false;
       await fetchNow();
-      await gitAsync(o.root, ['push', 'origin', `refs/remotes/origin/${from}:refs/heads/${branch}`]);
+      try { // only while still absent: a branch someone pushed since the check is theirs, never claimed
+        await gitAsync(o.root, ['push', `--force-with-lease=refs/heads/${branch}:`, 'origin', `refs/remotes/origin/${from}:refs/heads/${branch}`]);
+      } catch (e) {
+        if (await gitAsync(o.root, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`])) return false;
+        throw e;
+      }
       return true;
     }),
     deleteRemoteBranch: (branch: string) => run(async () => {

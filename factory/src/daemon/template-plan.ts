@@ -176,8 +176,10 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
   const land = async (i: WorkItem, plan: Plan, gate: Gate, rows: NodeRun[], gates: Gate[]): Promise<ItemPatch | undefined> => {
     const set = store.baseBranchOf(i.id);
     const inherited = set !== null && set !== config.git.baseBranch ? set : null;
-    const target = gate.branch === null || gate.branch === undefined ? defaultLanding(store, i.id, rows, config.git.baseBranch) : gate.branch || null;
-    if (target === undefined || target === inherited) return {};
+    const dflt = defaultLanding(store, i.id, rows, config.git.baseBranch);
+    if (dflt === undefined) return {}; // a gate opened before D-195: today's landing, whatever branch the decision names
+    const target = gate.branch === null || gate.branch === undefined ? dflt : gate.branch || null;
+    if (target === inherited) return {};
     if (target === null) return inherited ? { base_branch: config.git.baseBranch } : {};
     const pg = rows.findLast((n) => n.node === 'plan_gate')!;
     const out = gateOut(pg);
@@ -198,11 +200,11 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
       const artifacts = store.listGates({ run_id: runId }).find((g) => g.id === first.id)?.artifacts.map(({ name, mime, size, sha256 }) => ({ name, mime, size, sha256 }));
       k.atomic(() => store.openGate({
         run_id: runId, node: 'plan_gate', kind: 'plan', question: first.question, artifacts,
-        recommendation: `**Creating \`${target}\` failed**, so no child was created; decide again.\n\n${fence(why)}\n\n${first.recommendation ?? ''}`,
+        recommendation: `**Creating \`${target}\` failed**, so no child was created; decide again.${created.size ? ` It was already created in ${[...created].map((r) => `\`${r}\``).join(', ')} and stays there.` : ''}\n\n${fence(why)}\n\n${first.recommendation ?? ''}`,
       }));
       return undefined;
     }
-    return { base_branch: target, feature_branch: created.size ? JSON.stringify([...created]) : null };
+    return { base_branch: target, feature_branch: created.size ? JSON.stringify({ branch: target, repositories: [...created] }) : null };
   };
   const k = runKit(ctx);
   // Runs AFTER the terminal transaction, best-effort: the human's decision is already recorded, so a failing

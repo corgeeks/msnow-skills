@@ -72,7 +72,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     await f.decide(planGate.id, 'approve');
     const kids = await waitFor(() => { const k = f.store.getChildren(parent.id); return k.length === 2 ? k : null; });
     assert.deepEqual(kids.map((k) => k.repository_id), [a.id, b.id]);
-    assert.deepEqual([f.store.getItem(parent.id).base_branch, JSON.parse(f.store.getItem(parent.id).feature_branch!)], [feature, ['a', 'b']]);
+    assert.deepEqual([f.store.getItem(parent.id).base_branch, JSON.parse(f.store.getItem(parent.id).feature_branch!)], [feature, { branch: feature, repositories: ['a', 'b'] }]);
     for (const n of ['a', 'b'] as const) assert.equal(f.repos[n].git(['ls-remote', 'origin', `refs/heads/${feature}`]).split('\t')[0], tips[n]);
     assert.equal(await main(['start', String(parent.id), '--port', String(f.port)]), 0);
     await merge(2);
@@ -108,7 +108,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     const kids = await waitFor(() => { const k = f.store.getChildren(parent.id); return k.length === 2 ? k : null; });
     f.git(['fetch', '-q', 'origin']);
     assert.equal(f.git(['rev-parse', `origin/${feature}`]), tip);
-    assert.deepEqual([f.store.getItem(parent.id).base_branch, f.store.getItem(parent.id).feature_branch], [feature, '["fixture"]']);
+    assert.deepEqual([f.store.getItem(parent.id).base_branch, f.store.getItem(parent.id).feature_branch], [feature, JSON.stringify({ branch: feature, repositories: ['fixture'] })]);
     assert.equal(log(), before);
     assert.equal(await main(['start', String(parent.id), '--port', String(f.port)]), 0);
     for (const n of [1, 2]) {
