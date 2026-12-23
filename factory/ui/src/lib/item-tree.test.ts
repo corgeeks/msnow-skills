@@ -5,7 +5,7 @@ import { itemLabel, itemMatcher, NO_REPOSITORY, treeRows } from './item-tree.ts'
 
 const item = (id: number, parent_id: number | null, over: Partial<ItemSummary> = {}): ItemSummary => ({
   id, parent_id, type: 'task', title: `t${id}`, body: '', spec_path: null, tier: null, test_cmd: null, priority: 0, template: 'change', status: 'active',
-  source_ref: null, created_at: '2026-01-01', updated_at: '2026-01-01', closed_at: null, project_key: null, project_seq: null, base_branch: null, repository_id: null, repository: null, open_deps: 0, ...over,
+  source_ref: null, created_at: '2026-01-01', updated_at: '2026-01-01', closed_at: null, project_key: null, project_seq: null, base_branch: null, feature_branch: null, repository_id: null, repository: null, open_deps: 0, ...over,
 });
 const opts = { showParents: true, sort: 'id' as const, desc: false };
 const ids = (rows: { item: ItemSummary }[]) => rows.map((r) => r.item.id);

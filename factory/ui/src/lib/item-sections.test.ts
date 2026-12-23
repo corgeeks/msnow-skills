@@ -6,7 +6,7 @@ import { validateItemsSearch } from './items-search.ts';
 
 const item = (id: number, parent_id: number | null, status: ItemStatus = 'active', over: Partial<ItemSummary> = {}): ItemSummary => ({
   id, parent_id, type: 'task', title: `t${id}`, body: '', spec_path: null, tier: null, test_cmd: null, priority: 0, template: 'change', status,
-  source_ref: null, created_at: `2026-01-${String(id).padStart(2, '0')}`, updated_at: '2026-01-01', closed_at: null, project_key: null, project_seq: null, base_branch: null, repository_id: null, repository: null, open_deps: 0, ...over,
+  source_ref: null, created_at: `2026-01-${String(id).padStart(2, '0')}`, updated_at: '2026-01-01', closed_at: null, project_key: null, project_seq: null, base_branch: null, feature_branch: null, repository_id: null, repository: null, open_deps: 0, ...over,
 });
 const heads = (s: Section[]) => s.map((x) => x.head.item.id);
 const flat = (r: SectionRow): number[] => [r.item.id, ...r.kids.flatMap(flat)];

@@ -5,7 +5,7 @@ import { groupByRepository, queueReasons } from './running.ts';
 
 const item = (id: number, repository: string | null, over: Partial<ItemSummary> = {}): ItemSummary => ({
   id, parent_id: null, type: 'task', title: `t${id}`, body: '', spec_path: null, tier: null, test_cmd: null, priority: 0, template: 'change', status: 'queued',
-  source_ref: null, created_at: '2026-01-01', updated_at: '2026-01-01', closed_at: null, project_key: null, project_seq: null, base_branch: null,
+  source_ref: null, created_at: '2026-01-01', updated_at: '2026-01-01', closed_at: null, project_key: null, project_seq: null, base_branch: null, feature_branch: null,
   repository_id: repository === null ? null : 1, repository, open_deps: 0, ...over,
 });
 const main = (status: 'green' | 'red') => ({ sha: 'abc1234', status, checked_at: '' });
