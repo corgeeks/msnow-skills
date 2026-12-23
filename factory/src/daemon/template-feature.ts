@@ -20,8 +20,8 @@ export interface FeaturePr { repository: string; number: number; url: string; ba
 interface PrOut { prs: FeaturePr[]; why?: string }
 /** A `feature_gate` row's output: per repository, the head the gate showed (what Merge is pinned to) and the method it named. */
 interface GateOut { heads: Record<string, string>; methods: Record<string, MergeMethod> }
-/** What `work_items.feature_branch` holds (D-195). */
-interface FeatureBranch { branch: string; repositories: string[] }
+/** What `work_items.feature_branch` holds (D-195). `from`: the branch it was cut from and its PRs target, null for each repository's base; absent before D-196. */
+interface FeatureBranch { branch: string; repositories: string[]; from?: string | null }
 
 const parse = <T>(s: string | null | undefined, empty: T): T => { try { return JSON.parse(s ?? '') ?? empty; } catch { return empty; } };
 const lastRow = (rows: NodeRun[], node: string) => rows.findLast((n) => n.node === node);
@@ -97,10 +97,12 @@ export async function runFeature(ctx: ChangeContext): Promise<void> {
     if (!fb) throw new Error(`item #${i.id} has no feature branch the factory created`);
     return fb;
   };
-  // A nested plan's branch was created from the branch it inherited, and merges back into it; else each repository's base (D-195).
-  const inheritedBase = (i: WorkItem): string | null => {
+  // The branch it was cut from, and merges back into: recorded at creation; for a branch recorded before D-196, the one a nested plan inherited.
+  const baseOf = (fb: FeatureBranch, forge: Forge): string => {
+    if (fb.from !== undefined) return fb.from ?? forge.baseBranch;
+    const i = k.item();
     const b = i.parent_id === null ? null : store.baseBranchOf(i.parent_id);
-    return b !== null && b !== config.git.baseBranch ? b : null;
+    return b !== null && b !== config.git.baseBranch ? b : forge.baseBranch;
   };
   const children = (i: WorkItem) => {
     const kids = store.getChildren(i.id);
@@ -117,19 +119,23 @@ export async function runFeature(ctx: ChangeContext): Promise<void> {
     return `### Done children\n\n${list(done)}\n\n### Cancelled children\n\n${cancelled.length ? `${list(cancelled)}\n\nThese were not built; the feature lands without them.` : '- none'}`;
   };
   const prsOf = (rows: NodeRun[]) => parse<PrOut>(lastRow(rows, 'feature_pr')?.output, { prs: [] }).prs;
-  /** Deletes the remote branch, except in a repository without a PR whose branch has commits ahead now (pushed while the gate waited): those are returned. */
-  const deleteBranches = async (fb: FeatureBranch, prs: FeaturePr[]): Promise<string[]> => {
+  /**
+   * Deletes the remote branch, returning the repositories where it is kept because it holds commits nothing merged: one with a PR whose branch
+   * moved past the head that merged, one without a PR whose branch has commits ahead now (both pushed while the gate waited).
+   */
+  const deleteBranches = async (fb: FeatureBranch, landed: Record<string, string>): Promise<string[]> => {
     const kept: string[] = [];
     for (const name of fb.repositories) {
       const forge = forgeOf(name);
-      if (!prs.some((p) => p.repository === name) && await forge.commitsAhead(fb.branch, inheritedBase(k.item()) ?? forge.baseBranch)) { k.halt(); kept.push(name); continue; }
-      await forge.deleteRemoteBranch(fb.branch);
+      const gone = landed[name] ? await forge.deleteRemoteBranch(fb.branch, landed[name])
+        : !await forge.commitsAhead(fb.branch, baseOf(fb, forge)) && await forge.deleteRemoteBranch(fb.branch);
       k.halt();
+      if (!gone) kept.push(name);
     }
     return kept;
   };
-  const keptNote = (fb: FeatureBranch, kept: string[]) => kept.length
-    ? ` It was kept in ${kept.map((n) => `\`${n}\``).join(', ')}, where it has commits ahead of the base that no pull request holds.` : '';
+  const keptNote = (kept: string[]) => kept.length
+    ? ` It was kept in ${kept.map((n) => `\`${n}\``).join(', ')}, where it holds commits no merged pull request does.` : '';
 
   async function exec(s: Step, r: Run, rows: NodeRun[], gates: Gate[]): Promise<void> {
     switch (s.kind) {
@@ -146,7 +152,7 @@ export async function runFeature(ctx: ChangeContext): Promise<void> {
           const body = `The feature branch \`${fb.branch}\` of #${i.id} ${oneLine(i.title)}, opened by the factory once every child was closed (D-196).\n\n${childrenMarkdown(i)}`;
           for (const name of [...fb.repositories].sort()) {
             const forge = forgeOf(name);
-            const base = inheritedBase(i) ?? forge.baseBranch;
+            const base = baseOf(fb, forge);
             const ahead = await forge.commitsAhead(fb.branch, base);
             k.halt();
             if (!ahead) continue;
@@ -180,8 +186,9 @@ export async function runFeature(ctx: ChangeContext): Promise<void> {
             how = `Merge will use a **${{ merge: 'merge commit', squash: 'squash', rebase: 'rebase' }[out.methods[p.repository]]}** (allowed: ${allowed.join(', ')}).`;
           } catch (e) { how = `**${errorMessage(e)}**: Merge will fail here.`; }
           const checks = st.checkRuns.length ? st.checkRuns.map((c) => `${oneLine(c.name)}: ${c.status}`).join(', ') : 'none reported';
+          const retargeted = st.baseRefName !== p.base ? ` (**retargeted from \`${p.base}\` on GitHub; Merge will fail here**)` : '';
           lines.push(st.state === 'OPEN'
-            ? `- \`${p.repository}\`: [PR #${p.number}](${p.url}) into \`${p.base}\` at \`${st.headRefOid.slice(0, 12)}\`. Mergeable: ${st.mergeable} (${st.mergeStateStatus}). Checks: ${checks}. ${how}`
+            ? `- \`${p.repository}\`: [PR #${p.number}](${p.url}) into \`${st.baseRefName}\`${retargeted} at \`${st.headRefOid.slice(0, 12)}\`. Mergeable: ${st.mergeable} (${st.mergeStateStatus}). Checks: ${checks}. ${how}`
             : `- \`${p.repository}\`: [PR #${p.number}](${p.url}) into \`${p.base}\` is already ${st.state === 'MERGED' ? 'merged' : '**closed** on GitHub; Merge will fail here'}.`);
         }
         const failed = s.iteration > 1 ? rows.findLast((n) => n.node === 'feature_merge' && n.iteration === s.iteration - 1) : undefined;
@@ -210,13 +217,16 @@ export async function runFeature(ctx: ChangeContext): Promise<void> {
         k.begin('feature_merge', s.iteration, s.row);
         const { done } = children(i);
         let kept: string[] = [];
+        const landed: Record<string, string> = {}; // per repository, the head that merged: the branch is deleted only while still there
         try {
           for (const p of [...prsOf(rows)].sort((a, b) => a.repository.localeCompare(b.repository))) {
             const forge = forgeOf(p.repository);
             const st = await forge.prState(p.number);
             k.halt();
-            if (st.state === 'MERGED') continue; // merged by the owner on GitHub, or before an interruption
+            if (st.state === 'MERGED') { landed[p.repository] = st.headRefOid; continue; } // merged by the owner on GitHub, or before an interruption
             if (st.state !== 'OPEN') throw new Error(`PR #${p.number} in ${p.repository} is ${st.state}`);
+            // Pinning the head does not pin the base: a PR retargeted on GitHub is not what the gate showed.
+            if (st.baseRefName !== p.base) throw new Error(`PR #${p.number} in ${p.repository} now targets ${st.baseRefName}, not ${p.base}: it was retargeted on GitHub`);
             const head = shown.heads[p.repository];
             if (!head) throw new Error(`the gate recorded no head for PR #${p.number} in ${p.repository}`);
             const method = pickMethod(await forge.mergeMethods()); // read again: the setting may have changed since the gate opened
@@ -227,9 +237,10 @@ export async function runFeature(ctx: ChangeContext): Promise<void> {
             const mine = done.filter((c) => c.repository === p.repository).map((c) => ({ item: c, pr: childPr(c)?.pr_number ?? null }));
             const body = method === 'squash' ? squashBody(fb.branch, mine) : method === 'merge' ? `Merges the feature branch ${fb.branch}.` : undefined;
             await forge.mergePr(p.number, head, { method, body });
+            landed[p.repository] = head;
             k.halt();
           }
-          kept = await deleteBranches(fb, prsOf(rows));
+          kept = await deleteBranches(fb, landed);
         } catch (e) {
           if (e === STOP || ctx.stopped()) throw e;
           k.end('failed', { output: JSON.stringify({ error: errorMessage(e) }) });
@@ -244,35 +255,40 @@ export async function runFeature(ctx: ChangeContext): Promise<void> {
         k.atomic(() => {
           k.setItem(k.item().status, 'done');
           k.setRun('running', 'completed');
-          k.writeRetro(1, [], `Merged ${prs.map((p) => `PR #${p.number} (${p.repository})`).join(', ')}; the feature branch \`${branchOf(k.item()).branch}\` was deleted.${keptNote(branchOf(k.item()), kept)}`);
+          k.writeRetro(1, [], `Merged ${prs.map((p) => `PR #${p.number} (${p.repository})`).join(', ')}; the feature branch \`${branchOf(k.item()).branch}\` was deleted.${keptNote(kept)}`);
         });
         return;
       }
       case 'empty': { // no PR: the branch is deleted and the item is done
         const i = k.item();
         const fb = branchOf(i);
-        const kept = await deleteBranches(fb, []);
+        const kept = await deleteBranches(fb, {});
         k.atomic(() => {
           k.setItem(i.status, 'done');
           k.setRun('running', 'completed');
-          k.writeRetro(1, [], `No pull request: ${parse<PrOut>(lastRow(rows, 'feature_pr')?.output, { prs: [] }).why ?? 'nothing to merge'}. The feature branch \`${fb.branch}\` was deleted.${keptNote(fb, kept)}`);
+          k.writeRetro(1, [], `No pull request: ${parse<PrOut>(lastRow(rows, 'feature_pr')?.output, { prs: [] }).why ?? 'nothing to merge'}. The feature branch \`${fb.branch}\` was deleted.${keptNote(kept)}`);
         });
         return;
       }
       case 'close': {
+        // The owner's Close is final: a PR that cannot be closed is named in the retro, never a failed run (whose next run would open PRs again).
         const gate = latest(gates)!;
+        const open: string[] = [];
         for (const p of prsOf(rows)) {
-          const forge = forgeOf(p.repository);
-          if ((await forge.prState(p.number)).state !== 'OPEN') continue;
-          k.halt();
-          await forge.closePr(p.number, gate.note ?? undefined);
+          try {
+            const forge = forgeOf(p.repository);
+            if ((await forge.prState(p.number)).state === 'OPEN') await forge.closePr(p.number, gate.note ?? undefined);
+          } catch (e) {
+            if (e === STOP || ctx.stopped()) throw e;
+            open.push(`[PR #${p.number}](${p.url}) in \`${p.repository}\` (${oneLine(errorMessage(e))})`);
+          }
           k.halt();
         }
         k.atomic(() => {
           k.setRun(r.status, 'cancelled');
           const i = k.item();
           if (i.status !== 'done' && i.status !== 'cancelled') store.transitionItem(i.id, i.status, 'cancelled');
-          k.writeRetro(1, [], `Closed; the feature branch \`${branchOf(i).branch}\` is kept.`);
+          k.writeRetro(1, [], `Closed; the feature branch \`${branchOf(i).branch}\` is kept.${open.length ? ` Could not close ${open.join(', ')}: close it on GitHub.` : ''}`);
         });
         return;
       }

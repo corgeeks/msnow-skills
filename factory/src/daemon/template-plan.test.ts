@@ -218,7 +218,7 @@ test('approve creates the children with mapped deps; item ready, run completed, 
   // the feature branch is on origin at main's tip, main is untouched, and the plan item lands its children there (they inherit it)
   assert.equal(f.remote(feature), main);
   assert.equal(f.remote('main'), main);
-  assert.deepEqual([f.store.getItem(f.item.id).base_branch, f.store.getItem(f.item.id).feature_branch], [feature, JSON.stringify({ branch: feature, repositories: ['fixture'] })]);
+  assert.deepEqual([f.store.getItem(f.item.id).base_branch, f.store.getItem(f.item.id).feature_branch], [feature, JSON.stringify({ branch: feature, repositories: ['fixture'], from: null })]);
   assert.deepEqual(kids.map((k) => [k.base_branch, f.store.baseBranchOf(k.id)]), [[null, feature], [null, feature], [null, feature]]);
   assert.ok(!existsSync(a.wt.path));
   assert.throws(() => git(f.repos.root, ['rev-parse', '--verify', `refs/heads/${a.wt.branch}`]));
@@ -553,7 +553,7 @@ test('Create children with another branch name: that branch is created from the 
   const { f, a, item, feature, main } = await gated(t, twoKids);
   f.decide(a.runId, 'approve', undefined, 'team/other');
   await a.run();
-  assert.deepEqual([item().base_branch, item().feature_branch, f.remote('team/other'), f.remote(feature), f.remote('main')], ['team/other', JSON.stringify({ branch: 'team/other', repositories: ['fixture'] }), main, '', main]);
+  assert.deepEqual([item().base_branch, item().feature_branch, f.remote('team/other'), f.remote(feature), f.remote('main')], ['team/other', JSON.stringify({ branch: 'team/other', repositories: ['fixture'], from: null }), main, '', main]);
 });
 
 test('a branch already on origin is used as it is and recorded as the person\'s', async (t) => {
@@ -600,7 +600,7 @@ test('a nested plan defaults to the branch it inherits; a new name there is cut 
     if (choice === undefined) {
       assert.deepEqual([item.base_branch, item.feature_branch, f.store.baseBranchOf(item.id), f.remote(`feature/${item.id}-big`)], [null, null, 'feat/x', '']);
     } else {
-      assert.deepEqual([item.base_branch, item.feature_branch, f.remote(choice)], [choice, JSON.stringify({ branch: choice, repositories: ['fixture'] }), f.remote('feat/x')]);
+      assert.deepEqual([item.base_branch, item.feature_branch, f.remote(choice)], [choice, JSON.stringify({ branch: choice, repositories: ['fixture'], from: 'feat/x' }), f.remote('feat/x')]);
     }
   }
 });

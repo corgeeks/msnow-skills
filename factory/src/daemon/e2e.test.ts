@@ -72,7 +72,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     await f.decide(planGate.id, 'approve');
     const kids = await waitFor(() => { const k = f.store.getChildren(parent.id); return k.length === 2 ? k : null; });
     assert.deepEqual(kids.map((k) => k.repository_id), [a.id, b.id]);
-    assert.deepEqual([f.store.getItem(parent.id).base_branch, JSON.parse(f.store.getItem(parent.id).feature_branch!)], [feature, { branch: feature, repositories: ['a', 'b'] }]);
+    assert.deepEqual([f.store.getItem(parent.id).base_branch, JSON.parse(f.store.getItem(parent.id).feature_branch!)], [feature, { branch: feature, repositories: ['a', 'b'], from: null }]);
     for (const n of ['a', 'b'] as const) assert.equal(f.repos[n].git(['ls-remote', 'origin', `refs/heads/${feature}`]).split('\t')[0], tips[n]);
     assert.equal(await main(['start', String(parent.id), '--port', String(f.port)]), 0);
     await merge(2);
@@ -130,7 +130,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     const { parent, kids, feature } = await planned(f);
     f.git(['fetch', '-q', 'origin']);
     assert.equal(f.git(['rev-parse', `origin/${feature}`]), tip);
-    assert.deepEqual([f.store.getItem(parent.id).base_branch, f.store.getItem(parent.id).feature_branch], [feature, JSON.stringify({ branch: feature, repositories: ['fixture'] })]);
+    assert.deepEqual([f.store.getItem(parent.id).base_branch, f.store.getItem(parent.id).feature_branch], [feature, JSON.stringify({ branch: feature, repositories: ['fixture'], from: null })]);
     assert.equal(await main(['start', String(parent.id), '--port', String(f.port)]), 0);
     for (const n of [1, 2]) {
       const gate = await waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === 'merge'));
@@ -226,6 +226,71 @@ test('e2e', { concurrency: 1 }, async (t) => {
     assert.equal(f.git(['rev-parse', 'origin/main']), merged);
     assert.equal(remote(f, feature), '');
     assert.deepEqual(f.store.listGates({ run_id: gate.run_id }).map((g) => g.id), [gate.id]); // no second gate: nothing failed
+  });
+
+  await t.test('a branch pushed to after the owner merged its PR on GitHub is kept, and the retro says so (D-196)', async (t) => {
+    const f = await setupFactory(t, { script: twoKids });
+    const { parent, feature } = await planned(f);
+    await mergeKids(f, parent.id, 2);
+    const gate = await featureGate(f);
+    await f.forge.mergePr(3, (await f.forge.prState(3)).headRefOid); // the owner, on GitHub
+    f.git(['fetch', '-q', 'origin']);
+    const late = f.git(['commit-tree', `origin/${feature}^{tree}`, '-p', `origin/${feature}`, '-m', 'late']);
+    f.git(['push', '-q', 'origin', `${late}:refs/heads/${feature}`]);
+    await f.decide(gate.id, 'approve');
+    await waitFor(() => f.store.getItem(parent.id).status === 'done');
+    assert.equal(remote(f, feature), late);
+    assert.match(f.store.getRetro(gate.run_id)!.notes, /It was kept in `fixture`, where it holds commits no merged pull request does\.$/);
+  });
+
+  await t.test('a PR retargeted on GitHub is not merged: the gate opens again with the reason (D-196)', async (t) => {
+    const f = await setupFactory(t, { script: twoKids });
+    const { parent } = await planned(f);
+    await mergeKids(f, parent.id, 2);
+    const gate = await featureGate(f);
+    f.git(['fetch', '-q', 'origin']);
+    const tip = f.git(['rev-parse', 'origin/main']);
+    f.editGh((s) => { s.prs['3'].base = 'other'; });
+    await f.decide(gate.id, 'approve');
+    const again = await waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === 'feature' && g.id !== gate.id));
+    assert.match(again.recommendation!, /PR #3 in fixture now targets other, not main: it was retargeted on GitHub/);
+    assert.match(again.recommendation!, /into `other` \(\*\*retargeted from `main` on GitHub; Merge will fail here\*\*\)/);
+    assert.deepEqual([f.gh().prs['3'].state, f.store.getItem(parent.id).status], ['OPEN', 'active']);
+    f.git(['fetch', '-q', 'origin']);
+    assert.equal(f.git(['rev-parse', 'origin/main']), tip);
+  });
+
+  await t.test('a plan with its own base: the feature branch is cut from it and its PR targets it, not main (D-196)', async (t) => {
+    const f = await setupFactory(t, { script: twoKids });
+    f.git(['push', '-q', 'origin', 'origin/main:refs/heads/release']);
+    const parent = f.store.createItem({ title: 'feat(x)!: the big thing', body: 'b', template: 'plan', repository_id: f.repository.id, base_branch: 'release' } as never);
+    f.store.transitionItem(parent.id, 'draft', 'ready');
+    f.store.transitionItem(parent.id, 'ready', 'queued');
+    const planGate = await waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === 'plan'));
+    const feature = 'feature/rel';
+    const res = await fetch(`${f.base}/api/gates/${planGate.id}/decision`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'forward', branch: feature }) });
+    assert.equal(res.status, 200, await res.text());
+    await waitFor(() => f.store.getChildren(parent.id).length === 2);
+    assert.equal(JSON.parse(f.store.getItem(parent.id).feature_branch!).from, 'release');
+    await mergeKids(f, parent.id, 2);
+    await featureGate(f);
+    assert.deepEqual([f.gh().prs['3'].branch, f.gh().prs['3'].base], [feature, 'release']);
+  });
+
+  await t.test('a PR that cannot be closed: Close still ends the item, the retro names the PR, and a restart opens nothing (D-196)', async (t) => {
+    const f = await setupFactory(t, { script: twoKids });
+    const { parent } = await planned(f);
+    await mergeKids(f, parent.id, 2);
+    const gate = await featureGate(f);
+    f.editGh((s) => { s.prs['3'].refuseClose = true; });
+    await f.decide(gate.id, 'reject', 'no');
+    await waitFor(() => f.store.getItem(parent.id).status === 'cancelled');
+    assert.equal(f.store.getRun(gate.run_id).status, 'cancelled');
+    assert.match(f.store.getRetro(gate.run_id)!.notes, /Could not close \[PR #3\]\([^)]*\) in `fixture` \(.*close refused.*\): close it on GitHub\./);
+    await f.engine.stop();
+    f.engine = f.newEngine();
+    await f.engine.start();
+    assert.deepEqual([f.store.listRuns({ item_id: parent.id }).filter((r) => r.template === 'feature').length, Object.keys(f.gh().prs)], [1, ['1', '2', '3']]);
   });
 
   await t.test('a restart between feature_pr and the gate finds the PR by its head branch and opens no second one (D-196)', async (t) => {

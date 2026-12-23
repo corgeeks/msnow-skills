@@ -204,7 +204,8 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
       }));
       return undefined;
     }
-    return { base_branch: target, feature_branch: created.size ? JSON.stringify({ branch: target, repositories: [...created] }) : null };
+    // `from`: what it was cut from (null: each repository's base), the branch its feature PRs target (D-196).
+    return { base_branch: target, feature_branch: created.size ? JSON.stringify({ branch: target, repositories: [...created], from: inherited }) : null };
   };
   const k = runKit(ctx);
   // Runs AFTER the terminal transaction, best-effort: the human's decision is already recorded, so a failing

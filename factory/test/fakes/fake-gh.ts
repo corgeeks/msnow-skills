@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DAEMON_COMMIT_FLAGS, git } from '../../src/daemon/git.ts';
 
-interface Pr { number: number; base?: string; branch: string; title: string; body: string; state: 'OPEN' | 'CLOSED' | 'MERGED'; comments: string[]; unknownViews?: number; headSha?: string; method?: string }
+interface Pr { number: number; base?: string; branch: string; title: string; body: string; state: 'OPEN' | 'CLOSED' | 'MERGED'; comments: string[]; unknownViews?: number; headSha?: string; method?: string; refuseClose?: boolean }
 interface State { next: number; prs: Record<string, Pr> }
 
 const remote = process.env.FAKE_GH_REMOTE!;
@@ -69,7 +69,7 @@ switch (sub) {
     let mergeable = 'MERGEABLE';
     if ((p.unknownViews ?? 0) > 0) { p.unknownViews!--; mergeable = 'UNKNOWN'; save(); }
     const headRefOid = p.state === 'MERGED' ? p.headSha! : remoteSha(p.branch) || p.headSha || '';
-    process.stdout.write(JSON.stringify({ number: p.number, state: p.state, mergeable, mergeStateStatus: 'CLEAN', headRefOid, statusCheckRollup: [] }) + '\n');
+    process.stdout.write(JSON.stringify({ number: p.number, state: p.state, mergeable, mergeStateStatus: 'CLEAN', headRefOid, baseRefName: p.base ?? 'main', statusCheckRollup: [] }) + '\n');
     break;
   }
   case 'merge': {
@@ -105,6 +105,7 @@ switch (sub) {
   case 'close': {
     const { flags, pos } = parse(['comment']);
     const p = pr(pos[0]);
+    if (p.refuseClose) die(1, 'fake-gh: close refused');
     p.state = 'CLOSED';
     p.headSha = remoteSha(p.branch) || p.headSha;
     if (flags.comment) p.comments.push(flags.comment);

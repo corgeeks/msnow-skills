@@ -50,7 +50,7 @@ function setupTwo(t: TestContext, maxParallel: number, mainPollMs = 0, clock?: (
   const calls: ChangeContext[] = [];
   const engine = createEngine({
     store, bus, config, runSession, worktrees, tickMs: 60_000, mainPollMs, clock,
-    runners: { change: (ctx) => { calls.push(ctx); return new Promise(() => {}); } },
+    runners: { change: (ctx) => { calls.push(ctx); return new Promise(() => {}); }, feature: (ctx) => { calls.push(ctx); return new Promise(() => {}); } },
     openRepository: async (repo) => {
       await hold[repo.name];
       if (repo.name === down) throw new Error(`no ${repo.path}`);
@@ -825,6 +825,22 @@ test('a repository slow to open at start holds no other; its paused run resumes 
   gate.resolve();
   await starting;
   assert.deepEqual(calls.map((c) => c.runId).slice(1), [run.id]);
+});
+
+test('a feature run across two repositories is recovered once the last of them is open, not when its own opens (D-196)', async (t) => {
+  const gate = Promise.withResolvers<void>();
+  const { store, engine, x, calls } = setupTwo(t, 2, 0, undefined, undefined, { y: gate.promise });
+  const plan = store.createItem({ title: 'plan', status: 'queued', repository_id: x.row.id });
+  store.transitionItem(plan.id, 'queued', 'active');
+  store.updateItem(plan.id, { base_branch: 'feature/1-plan', feature_branch: JSON.stringify({ branch: 'feature/1-plan', repositories: ['x', 'y'], from: null }) });
+  store.createItem({ title: 'kid', status: 'done', repository_id: x.row.id, parent_id: plan.id } as never);
+  const run = store.transitionRun(store.createRun({ item_id: plan.id, template: 'feature' }).id, 'pending', 'running');
+  const starting = engine.start();
+  await sleep(500); // x is open by now; y is held
+  assert.deepEqual(calls.map((c) => c.runId), []);
+  gate.resolve();
+  await starting;
+  assert.deepEqual(calls.map((c) => c.runId), [run.id]);
 });
 
 test('a repository that cannot be opened is down: its items stay queued, its running run and one without a repository fail with the reason; the other dispatches', async (t) => {

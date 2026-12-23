@@ -1056,7 +1056,7 @@ test('merge reject records its retro with the cancellation; a stop during remote
   const f = setup(t);
   await runChange(f.ctx);
   f.decide('reject', 'no');
-  f.ctx.forge.deleteRemoteBranch = async () => { f.stop = true; };
+  f.ctx.forge.deleteRemoteBranch = async () => { f.stop = true; return true; };
   await runChange(f.ctx);
   assert.equal(f.store.getRun(f.runId).status, 'cancelled');
   assert.equal(f.store.getItem(f.item.id).status, 'cancelled');

@@ -7,7 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { git, gitAsync, createQueue, GitError, REMOTE_TIMEOUT_MS, type Queue } from './git.ts';
 
 /** `checkRuns`: each status check with its outcome (`conclusion`, else `state` or `status`), as `statusCheckRollup` gives them. */
-export interface PrState { number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; mergeable: string; mergeStateStatus: string; headRefOid: string; checks: number; checkRuns: { name: string; status: string }[] }
+export interface PrState { number: number; state: 'OPEN' | 'CLOSED' | 'MERGED'; mergeable: string; mergeStateStatus: string; headRefOid: string; baseRefName: string; checks: number; checkRuns: { name: string; status: string }[] }
 /** How a pull request lands on its base (D-196): GitHub's `--merge`, `--squash` or `--rebase`. */
 export type MergeMethod = 'merge' | 'squash' | 'rebase';
 
@@ -47,10 +47,10 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
   const syncNow = async () => { await fetchNow(); await resetNow(); };
 
   const viewOnce = async (n: number): Promise<PrState> => {
-    const v = JSON.parse(await gh(['pr', 'view', String(n), '--json', 'number,state,mergeable,mergeStateStatus,headRefOid,statusCheckRollup']));
+    const v = JSON.parse(await gh(['pr', 'view', String(n), '--json', 'number,state,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup']));
     const rollup: Record<string, string | undefined>[] = v.statusCheckRollup ?? [];
     return {
-      number: v.number, state: v.state, mergeable: v.mergeable, mergeStateStatus: v.mergeStateStatus, headRefOid: v.headRefOid, checks: rollup.length,
+      number: v.number, state: v.state, mergeable: v.mergeable, mergeStateStatus: v.mergeStateStatus, headRefOid: v.headRefOid, baseRefName: v.baseRefName, checks: rollup.length,
       checkRuns: rollup.map((c) => ({ name: c.name || c.context || '(unnamed)', status: c.conclusion || c.state || c.status || 'PENDING' })),
     };
   };
@@ -160,12 +160,24 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
       }
       return true;
     }),
-    deleteRemoteBranch: (branch: string) => run(async () => {
+    /**
+     * Deletes `branch` on origin; true when it is gone. With `expect` (D-196), only while its tip is that commit: false, and the branch kept, when
+     * it has moved (commits pushed after the head that merged).
+     */
+    deleteRemoteBranch: (branch: string, expect?: string) => run(async () => {
       try {
-        await gitAsync(o.root, ['push', 'origin', '--delete', branch]);
+        await gitAsync(o.root, ['push', ...(expect ? [`--force-with-lease=refs/heads/${branch}:${expect}`] : []), 'origin', '--delete', branch]);
       } catch (e) {
-        if (!(e instanceof GitError && /remote ref does not exist/.test(e.stderr))) throw e;
+        if (!(e instanceof GitError)) throw e;
+        if (/remote ref does not exist/.test(e.stderr)) return true;
+        if (expect) { // a refused lease: gone already, or moved
+          const tip = (await gitAsync(o.root, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`])).split(/\s/)[0];
+          if (!tip) return true;
+          if (tip !== expect) return false;
+        }
+        throw e;
       }
+      return true;
     }),
   };
 }
