@@ -372,8 +372,8 @@ test('e2e', { concurrency: 1 }, async (t) => {
       : defaultScript(c);
     const f = await setupFactory(t, { script });
     const remote = () => {
-      f.git(['fetch', '-q', '--prune', 'origin']);
-      return { log: f.git(['log', '--format=%H %s', 'origin/main']), heads: f.git(['ls-remote', '--heads', 'origin']), prs: JSON.stringify(f.gh().prs) };
+      // The bare origin itself: a fetch into the daemon's clone races the daemon's own fetches for the ref lock.
+      return { log: gitOut(f.origin, ['log', '--format=%H %s', 'main']), heads: gitOut(f.origin, ['for-each-ref', 'refs/heads']), prs: JSON.stringify(f.gh().prs) };
     };
     const before = remote();
     const item = f.store.createItem({ title: 'Survey the options', body: 'b', template: 'research', repository_id: f.repository.id });
@@ -428,7 +428,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     assert.equal(await main(['start', String(parent.id), '--port', String(f.port)]), 0);
 
     const nextGate = (kind: string) => waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === kind));
-    const inMain = () => { f.git(['fetch', '-q', 'origin']); return f.git(['ls-tree', '-r', '--name-only', 'origin/main']); };
+    const inMain = () => gitOut(f.origin, ['ls-tree', '-r', '--name-only', 'main']); // the bare origin: no fetch racing the daemon's
     const build = async (n: number) => (await waitFor(() => f.prompts.find((p) => p.role === 'build' && p.n === n))).prompt;
 
     const rg = await nextGate('research'); // D-179: a research gate, no PR
