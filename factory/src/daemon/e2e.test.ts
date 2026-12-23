@@ -470,7 +470,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     const inMain = () => gitOut(f.origin, ['ls-tree', '-r', '--name-only', 'main']); // the bare origin: no fetch racing the daemon's
     const build = async (n: number) => (await waitFor(() => f.prompts.find((p) => p.role === 'build' && p.n === n))).prompt;
 
-    const rg = await nextGate('research'); // D-179: a research gate, no PR
+    const rg = await nextGate('accept'); // D-179, D-193: an Accept gate, no PR
     assert.equal(rg.pr_number ?? null, null);
     const research = outputDir(await build(1));
     // The API shows the folder from the checked commit, so a later change in the worktree does not alter what Accept keeps.
