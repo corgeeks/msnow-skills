@@ -38,6 +38,10 @@ function parse(allowed: string[], bools: string[] = []) {
 }
 const remoteSha = (branch: string) => git(remote, ['ls-remote', remote, `refs/heads/${branch}`]).split(/\s/)[0] ?? '';
 const pr = (n: string | undefined) => state.prs[n ?? ''] ?? die(1, `fake-gh: no pull request ${n}`);
+/** A git command's answer in the remote: exit 0 true, 1 false; anything else throws. */
+const yes = (args: string[]) => {
+  try { git(remote, args); return true; } catch (e) { if ((e as { status?: number }).status === 1) return false; throw e; }
+};
 
 switch (sub) {
   case 'create': {
@@ -66,7 +70,10 @@ switch (sub) {
     const { flags, pos } = parse(['json']);
     const p = pr(pos[0]);
     if (flags.json === 'title') { process.stdout.write(JSON.stringify({ title: p.title }) + '\n'); break; }
-    let mergeable = 'MERGEABLE';
+    // As GitHub does: a PR whose head was pushed into its base is merged; mergeability is a real merge of the two tips.
+    const [head, into] = [remoteSha(p.branch), remoteSha(p.base ?? 'main')];
+    if (p.state === 'OPEN' && head && into && head !== into && yes(['merge-base', '--is-ancestor', head, into])) { p.state = 'MERGED'; p.headSha = head; save(); }
+    let mergeable = p.state === 'OPEN' && head && into && !yes(['merge-tree', '--write-tree', '--quiet', into, head]) ? 'CONFLICTING' : 'MERGEABLE';
     if ((p.unknownViews ?? 0) > 0) { p.unknownViews!--; mergeable = 'UNKNOWN'; save(); }
     const headRefOid = p.state === 'MERGED' ? p.headSha! : remoteSha(p.branch) || p.headSha || '';
     process.stdout.write(JSON.stringify({ number: p.number, state: p.state, mergeable, mergeStateStatus: 'CLEAN', headRefOid, baseRefName: p.base ?? 'main', statusCheckRollup: [] }) + '\n');

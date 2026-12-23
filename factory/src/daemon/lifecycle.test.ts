@@ -129,7 +129,7 @@ test('a daemon outside any repository serves the registered repositories, refuse
     const mainSha = (name: string) => { try { return git(join(env.state, 'repos', name, 'main'), ['rev-parse', 'HEAD']); } catch { return undefined; } };
     const shaOf = (r: { root: string }) => git(r.root, ['rev-parse', 'origin/main']);
     await waitFor(async () => mainSha('a') === shaOf(a) && mainSha('b') === shaOf(b));
-    assert.deepEqual((await health()).repositories, [{ name: 'a', path: a.root, main: null }, { name: 'b', path: b.root, main: null }]); // up; main is tested once a change item needs it (D-46a)
+    assert.deepEqual((await health()).repositories, [{ name: 'a', path: a.root, main: null, branches: [] }, { name: 'b', path: b.root, main: null, branches: [] }]); // up; main is tested once a change item needs it (D-46a)
 
     // A second daemon on another port, same state directory: refused before it opens the database.
     const second = spawn(process.execPath, [MAIN, '--port', '0'], { cwd: tmpdir(), stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, ...env } });

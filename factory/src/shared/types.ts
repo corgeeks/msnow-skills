@@ -16,7 +16,7 @@ export type GateDecision = 'approve' | 'reject' | 'override' | 'changes';
 export type Direction = 'forward' | 'back' | 'stop';
 export type EventType =
   | 'item.created' | 'item.updated' | 'run.created' | 'run.updated' | 'project.created' | 'repository.created' | 'repository.deleted'
-  | 'node.updated' | 'gate.opened' | 'gate.closed' | 'retro.recorded' | 'main.red' | 'main.green' | 'session.denied';
+  | 'node.updated' | 'gate.opened' | 'gate.closed' | 'retro.recorded' | 'main.red' | 'main.green' | 'branch.red' | 'branch.green' | 'session.denied';
 
 /** A registered repository (D-175): `path` is the realpath of its main worktree. */
 export interface Repository { id: number; name: string; path: string; created_at: string }
@@ -95,8 +95,10 @@ export interface FactoryEvent {
 }
 /** Health of `origin/main` under `config.defaultTestCmd`; in GET /api/health as `main` (null until a change item first needs it, D-46a). */
 export interface MainHealth { sha: string; status: 'green' | 'red'; checked_at: string }
-/** `GET /api/health`'s `repositories` (D-175): each registered repository's main health (null until its first check), and why it is down. */
-export interface RepositoryHealth { name: string; path: string; main: MainHealth | null; error?: string }
+/** A feature branch the factory created, checked as main is (D-197): in GET /api/health under its repository once a change child first needed it. */
+export interface BranchHealth extends MainHealth { branch: string }
+/** `GET /api/health`'s `repositories` (D-175): each registered repository's main health (null until its first check), its checked feature branches (D-197), and why it is down. */
+export interface RepositoryHealth { name: string; path: string; main: MainHealth | null; branches: BranchHealth[]; error?: string }
 export interface Activity { run_id: number; node: string; text: string; at: string } // transient, never persisted
 export interface BatchItem {          // POST /api/items/batch input (import + CLI)
   ref: string; parent_ref?: string; depends_on_refs?: string[];

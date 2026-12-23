@@ -4,7 +4,7 @@ import { createFileRoute, Link } from '@tanstack/react-router';
 import { FlowGraph } from '@/components/flow/flow-graph';
 import { Inline, Stack, Surface } from '@/components/layout';
 import { StatusBadge } from '@/components/status-badge';
-import { RepositoryMainBadge } from '@/components/main-health';
+import { HEALTH_EVENTS, RepositoryHealthBadges } from '@/components/main-health';
 import { Skeleton } from '@/components/ui/skeleton';
 import { api, type ActiveRun, type Activity, type ItemSummary, type RepositoryHealth } from '@/lib/api';
 import { useLatestActivity, useResource } from '@/lib/events';
@@ -18,7 +18,7 @@ export const Route = createFileRoute('/running')({ component: Page });
 function Page() {
   const { data: runs, error } = useActiveRuns();
   const { data: items, error: itemsError } = useResource(api.items(), { refetchOn: ['item.created', 'item.updated'] });
-  const { data: health } = useResource(api.health(), { refetchOn: ['main.red', 'main.green'] });
+  const { data: health } = useResource(api.health(), { refetchOn: [...HEALTH_EVENTS] });
   const activity = useLatestActivity();
   const maxParallel = health?.maxParallel;
   const repositories = health?.repositories;
@@ -96,7 +96,7 @@ function ByRepository<T>({ entries, repositoryOf, repositories, children }: { en
         return (
           <div key={repository ?? ''} data-repository={repository ?? ''}>
             <Stack space="100">
-              <h3 className="flex items-center gap-2 text-sm font-semibold">{repository ?? 'No repository'}{repo && <RepositoryMainBadge repo={repo} />}</h3>
+              <h3 className="flex flex-wrap items-center gap-2 text-sm font-semibold">{repository ?? 'No repository'}{repo && <RepositoryHealthBadges repo={repo} />}</h3>
               {children(es)}
             </Stack>
           </div>

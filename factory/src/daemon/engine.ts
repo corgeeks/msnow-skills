@@ -39,34 +39,39 @@ const now = () => new Date().toISOString();
 const log = (msg: string, e?: unknown) => console.error(`engine: ${msg}${e ? `: ${(e as Error).message ?? e}` : ''}`);
 
 type MainResult = Omit<MainHealth, 'sha'> & { exit_code: number | string; output: string };
+/** One checked branch's health: one default-test run per SHA, cached in memory. */
+interface Health {
+  last?: MainHealth;
+  results: Map<string, MainResult>;
+  lastFetch?: number; // cleared when an item of this repository is marked done, so the next due check fetches
+  covers: number; // how many of the repository's done transitions were seen when the fetch behind `last` started
+  failed: boolean; // the last check threw: its items take no slot until a check succeeds
+}
 /**
  * One registered repository (D-175): its setup while it is up, else the error that keeps it down (its items stay queued, its runs cannot launch),
- * and its own main health: one default-test run per SHA of its base branch, cached in memory.
+ * and the health of each branch it checks: its base branch, and each feature branch the factory created that a change waited on (D-197).
  */
 interface RepoContext {
   repository: Repository;
   setup?: RepoSetup;
   error?: string;
   openedAt: number;
-  main?: MainHealth;
-  mainResults: Map<string, MainResult>;
-  lastFetch?: number; // cleared when an item of this repository is marked done, so the next due check fetches
-  // Done transitions of this repository's items seen so far, and how many of them were already done when the fetch behind `main` started.
-  // A dependent is only dispatched on a `main` that covers every done transition (the fetch can fail, or finish before a dep merges).
+  health: Map<string, Health>; // by branch
+  // Done transitions of this repository's items seen so far. A dependent is only dispatched on a branch tip whose fetch started after every one
+  // of them (`Health.covers`): the fetch can fail, or finish before a dep merges.
   doneSeen: number;
-  mainCovers: number;
-  checkFailed: boolean; // the last checkMain threw: its items take no slot until a check succeeds
   started: boolean; // false from start() until its runs are recovered: nothing of it launches or dispatches before
   opening?: Promise<void>; // open() in progress
-  lanes: Record<Lane, { ticking?: Promise<void>; again: boolean }>; // the lane's dispatch pass in progress, and whether to run one more after it
+  lanes: Map<Lane, { ticking?: Promise<void>; again: boolean }>; // each lane's dispatch pass in progress, and whether to run one more after it
 }
 
 /**
- * A repository dispatches in two lanes that never wait for each other (D-46a). `checked`: `change` items on the repository's base branch, which its
- * default test command will judge, so they start only from a green main. `unchecked`: everything else (planning, research and the other templates run no
- * repository tests; an item under its own base branch has no health check), cut from the branch's tip as fetched for the pass.
+ * A repository dispatches in lanes that never wait for each other (D-46a). A checked lane, named by its branch: the `change` items that land on that
+ * branch, which the default test command will judge, so they start only from its green tip: the repository's base branch, and each feature branch
+ * the factory created (D-197). `null`, the unchecked lane: everything else (planning, research and the other templates run no repository tests; a
+ * branch a person set has no health check), cut from the branch's tip as fetched for the pass.
  */
-type Lane = 'checked' | 'unchecked';
+type Lane = string | null;
 
 export function createEngine(deps: EngineDeps) {
   const { store, config, worktrees: wt, bus } = deps;
@@ -83,7 +88,8 @@ export function createEngine(deps: EngineDeps) {
 
   const abort = new AbortController();
 
-  const context = (repository: Repository, setup?: RepoSetup, started = true): RepoContext => ({ repository, setup, started, openedAt: clock(), mainResults: new Map(), doneSeen: 0, mainCovers: 0, checkFailed: false, lanes: { checked: { again: false }, unchecked: { again: false } } });
+  const context = (repository: Repository, setup?: RepoSetup, started = true): RepoContext => ({ repository, setup, started, openedAt: clock(), health: new Map(), doneSeen: 0, lanes: new Map() });
+  const healthOf = (c: RepoContext, branch: string): Health => c.health.get(branch) ?? c.health.set(branch, { results: new Map(), covers: 0, failed: false }).get(branch)!;
   const live = (c: RepoContext) => !stopped && contexts.get(c.repository.id) === c; // not stopped, nor removed meanwhile
   const contextOf = (repositoryId: number | null) => (repositoryId === null ? undefined : contexts.get(repositoryId));
 
@@ -138,45 +144,51 @@ export function createEngine(deps: EngineDeps) {
   }
 
   /**
-   * Syncs the repository's main worktree (in its forge queue) and tests it unless its SHA was already tested.
-   * Fetches at most once per `mainPollMs`; a green main is not re-fetched while nothing of the repository is dispatchable.
-   * Throws on infra errors, so the repository's dispatch stays closed. The caller reads `greenBase()` after the await: a `done` event can land between the check's end and the caller's resumption.
+   * Syncs a worktree to the branch's tip (`forge.withBranch`) and tests it unless its SHA was already tested.
+   * Fetches at most once per `mainPollMs`; a green branch is not re-fetched while nothing waiting on it is dispatchable.
+   * Throws on infra errors, so the lane's dispatch stays closed. The caller reads `greenBase()` after the await: a `done` event can land between the check's end and the caller's resumption.
    */
-  async function checkMain(c: RepoContext, dispatchable: boolean): Promise<void> {
+  async function checkBranch(c: RepoContext, branch: string, dispatchable: boolean): Promise<void> {
     const { forge, config: rc } = c.setup!;
+    const h = healthOf(c, branch);
     let fetchedAt = 0; // done transitions seen when this call's fetch started (conservative: events during the fetch are not counted)
     // Decided inside the queue, at the fetch attempt: a failed fetch (no cached result) or a queue delay cannot cause a second fetch within the interval.
     const due = () => {
-      if (c.main?.status === 'green' && !dispatchable) return false;
+      if (h.last?.status === 'green' && !dispatchable) return false;
       const t = clock();
-      if (c.lastFetch !== undefined && t - c.lastFetch < mainPollMs) return false;
-      c.lastFetch = t;
+      if (h.lastFetch !== undefined && t - h.lastFetch < mainPollMs) return false;
+      h.lastFetch = t;
       fetchedAt = c.doneSeen;
       return true;
     };
-    await forge.withMain(async ({ sha, path }) => {
-      if (!c.mainResults.has(sha)) await inCheckSlot(async () => {
+    await forge.withBranch(branch, async ({ sha, path }) => {
+      if (!h.results.has(sha)) await inCheckSlot(async () => {
         if (!live(c)) return; // stopped, or removed while it waited for the slot
         const t = await runTest(rc.defaultTestCmd, path, abort.signal);
         if (stopped) return; // killed by stop(): the result is meaningless
-        c.mainResults.set(sha, { status: t.code === 0 ? 'green' : 'red', checked_at: now(), exit_code: t.code, output: t.tail.split('\n').slice(-50).join('\n') });
+        h.results.set(sha, { status: t.code === 0 ? 'green' : 'red', checked_at: now(), exit_code: t.code, output: t.tail.split('\n').slice(-50).join('\n') });
       });
-      const r = c.mainResults.get(sha);
+      const r = h.results.get(sha);
       if (!r) return;
       // Events fire on status transitions only; a cached result counts (main went back to a red SHA).
       // The first check counts as a transition from unknown, so clients waiting on 'unchecked' learn the result.
-      const was = c.main?.status;
-      const repository = c.repository.name;
-      if (r.status === 'red' && was !== 'red') store.recordEvent('main.red', { repository, sha, exit_code: r.exit_code, output: r.output });
-      else if (r.status === 'green' && was !== 'green') store.recordEvent('main.green', { repository, sha });
-      c.main = { sha, status: r.status, checked_at: r.checked_at };
-      c.mainCovers = fetchedAt;
-      c.checkFailed = false;
+      // A feature branch has events of its own (D-197): it holds only its own children, so it is not the repository's main.
+      const was = h.last?.status;
+      const at = branch === rc.git.baseBranch ? { type: 'main', data: { repository: c.repository.name } } as const
+        : { type: 'branch', data: { repository: c.repository.name, branch } } as const;
+      if (r.status === 'red' && was !== 'red') store.recordEvent(`${at.type}.red`, { ...at.data, sha, exit_code: r.exit_code, output: r.output });
+      else if (r.status === 'green' && was !== 'green') store.recordEvent(`${at.type}.green`, { ...at.data, sha });
+      h.last = { sha, status: r.status, checked_at: r.checked_at };
+      h.covers = fetchedAt;
+      h.failed = false;
     }, due);
   }
 
-  /** The dispatch base: the repository's main SHA when it is green and its fetch started after the repository's last `done` transition, else undefined. Read it synchronously, right before use. */
-  const greenBase = (c: RepoContext) => (!stopped && c.main?.status === 'green' && c.mainCovers === c.doneSeen ? c.main.sha : undefined);
+  /** The dispatch base: the branch's checked SHA when it is green and its fetch started after the repository's last `done` transition, else undefined. Read it synchronously, right before use. */
+  const greenBase = (c: RepoContext, branch: string) => {
+    const h = c.health.get(branch);
+    return !stopped && h?.last?.status === 'green' && h.covers === c.doneSeen ? h.last.sha : undefined;
+  };
 
   /** Fails a run that cannot launch (D-41: it frees its slot; the item goes back to ready unless an open gate of the run still blocks it). */
   function failRun(runId: number, why: string) {
@@ -229,19 +241,28 @@ export function createEngine(deps: EngineDeps) {
   // Global (D-175). A `feature` run takes no slot: it runs no session and holds no worktree (D-196).
   const free = () => config.loop.maxParallel - store.listRuns({}).filter((r) => r.status === 'running' && r.template !== 'feature').length;
 
-  /**
-   * The item's own base branch (D-174b), its or an ancestor's, when it is not the repository's. That branch has no health check:
-   * the person who set it owns its state, and the item's own test run still decides.
-   */
+  /** The item's own base branch (D-174b), its or an ancestor's, when it is not the repository's. */
   const ownBranch = (c: RepoContext, i: WorkItem) => {
     const b = store.baseBranchOf(i.id);
     return b !== null && b !== c.setup!.config.git.baseBranch ? b : undefined;
   };
-  const laneOf = (c: RepoContext, i: WorkItem): Lane => (i.template === 'change' && ownBranch(c, i) === undefined ? 'checked' : 'unchecked');
+  /**
+   * The checked lane of a `change` item: the repository's base branch, or its own base branch when the factory created it as a feature branch
+   * in this repository (D-197: the item that sets it still lands on it). A branch a person set has no health check: they own its state, and the
+   * item's own test run still decides.
+   */
+  const laneOf = (c: RepoContext, i: WorkItem): Lane => {
+    if (i.template !== 'change') return null;
+    const own = ownBranch(c, i);
+    if (own === undefined) return c.setup!.config.git.baseBranch;
+    let setter = i;
+    while (setter.base_branch === null && setter.parent_id !== null) setter = store.getItem(setter.parent_id);
+    return createdFeatureBranch(setter)?.repositories.includes(c.repository.name) ? own : null;
+  };
 
-  /** The repository's dispatchable leaves in `lane`, by priority. */
-  const leaves = (c: RepoContext, lane: Lane) => store.dispatchableItems().filter((i) => i.repository_id === c.repository.id
-    && store.getChildren(i.id).length === 0 && clock() >= (retryAt.get(i.id) ?? -Infinity) && laneOf(c, i) === lane);
+  /** The repository's dispatchable leaves in `lane` (every lane: undefined), by priority. */
+  const leaves = (c: RepoContext, lane: Lane | undefined) => store.dispatchableItems().filter((i) => i.repository_id === c.repository.id
+    && store.getChildren(i.id).length === 0 && clock() >= (retryAt.get(i.id) ?? -Infinity) && (lane === undefined || laneOf(c, i) === lane));
 
   /** Starts a run of a queued item in a new worktree cut from `base`. Synchronous, so what the caller read right before still holds. */
   function dispatch(c: RepoContext, item: WorkItem, lane: Lane, base: string) {
@@ -271,61 +292,61 @@ export function createEngine(deps: EngineDeps) {
     }
   }
 
-  const passes: Record<Lane, (c: RepoContext) => Promise<void>> = {
-    async unchecked(c) {
-      // The fetch starts after the items were read as dispatchable, so each tip holds every merged dependency.
-      const items = leaves(c, 'unchecked').slice(0, Math.max(0, free())).map((item) => ({ item, branch: ownBranch(c, item) ?? c.setup!.config.git.baseBranch }));
-      const tips = new Map<string, string>(); // branch → tip
-      for (const { item, branch } of items) {
-        if (tips.has(branch)) continue;
-        try { tips.set(branch, await c.setup!.forge.remoteSha(branch)); } catch (e) {
-          log(`cannot fetch base branch ${branch} of ${c.repository.name}; item ${item.id} waits`, e);
-          retryAt.set(item.id, clock() + mainPollMs);
-        }
-        if (!live(c)) return;
-      }
-      for (const { item, branch } of items) {
-        if (free() <= 0) return; // taken by another pass meanwhile
-        const base = tips.get(branch);
-        if (base && (ownBranch(c, item) ?? c.setup!.config.git.baseBranch) === branch) dispatch(c, item, 'unchecked', base);
-      }
-    },
 
-    async checked(c) {
-      // The check costs a run of the repository's tests, so there is none without an item that needs it, a red main included: many red mains that
-      // keep moving would otherwise load the machine for nobody. The last result stands, with its commit and time, until an item asks again.
-      if (!leaves(c, 'checked').length) return;
-      // Up to the free slots. On a red main, and after a check that threw, none: they hold no slot.
-      const eligible = () => (c.checkFailed || c.main?.status === 'red' ? [] : leaves(c, 'checked').slice(0, Math.max(0, free())));
-      // Health first, every pass; eligibility and capacity are re-read after the (slow) check.
-      const first = eligible();
-      const sampled = new Set(first.map((i) => i.id));
-      // A failed repository asks as dispatchable, so a cached green main does not skip the fetch it needs to recover; only a completed check clears it.
-      try { await checkMain(c, first.length > 0 || c.checkFailed); } catch (e) { c.checkFailed = true; log(`main check of ${c.repository.name} failed`, e); }
-      if (!live(c)) return;
-      // Only items eligible when the check was asked: with `dispatchable=false` a green main was not fetched, so the base may be stale.
-      const ready = eligible();
-      // Stop at the first unsampled item: later ones wait for the next pass, so priority order holds.
-      const cut = ready.findIndex((i) => !sampled.has(i.id));
-      if (cut >= 0) c.lanes.checked.again = true; // became eligible during the check (even with no base to dispatch on): pass again, now asking with dispatchable=true
-      // One synchronous stretch, so greenBase() and the free slots still hold.
-      for (const item of cut < 0 ? ready : ready.slice(0, cut)) {
-        if (free() <= 0) return; // taken by another pass meanwhile
-        const base = greenBase(c);
-        if (base) dispatch(c, item, 'checked', base);
+  async function uncheckedPass(c: RepoContext): Promise<void> {
+    // The fetch starts after the items were read as dispatchable, so each tip holds every merged dependency.
+    const items = leaves(c, null).slice(0, Math.max(0, free())).map((item) => ({ item, branch: ownBranch(c, item) ?? c.setup!.config.git.baseBranch }));
+    const tips = new Map<string, string>(); // branch → tip
+    for (const { item, branch } of items) {
+      if (tips.has(branch)) continue;
+      try { tips.set(branch, await c.setup!.forge.remoteSha(branch)); } catch (e) {
+        log(`cannot fetch base branch ${branch} of ${c.repository.name}; item ${item.id} waits`, e);
+        retryAt.set(item.id, clock() + mainPollMs);
       }
-    },
-  };
+      if (!live(c)) return;
+    }
+    for (const { item, branch } of items) {
+      if (free() <= 0) return; // taken by another pass meanwhile
+      const base = tips.get(branch);
+      if (base && (ownBranch(c, item) ?? c.setup!.config.git.baseBranch) === branch) dispatch(c, item, null, base);
+    }
+  }
+
+  async function checkedPass(c: RepoContext, branch: string): Promise<void> {
+    // The check costs a run of the repository's tests, so there is none without an item that needs it, a red branch included: many red branches that
+    // keep moving would otherwise load the machine for nobody. The last result stands, with its commit and time, until an item asks again.
+    if (!leaves(c, branch).length) return;
+    const h = healthOf(c, branch);
+    // Up to the free slots. On a red branch, and after a check that threw, none: they hold no slot.
+    const eligible = () => (h.failed || h.last?.status === 'red' ? [] : leaves(c, branch).slice(0, Math.max(0, free())));
+    // Health first, every pass; eligibility and capacity are re-read after the (slow) check.
+    const first = eligible();
+    const sampled = new Set(first.map((i) => i.id));
+    // A failed check asks as dispatchable, so a cached green tip does not skip the fetch it needs to recover; only a completed check clears it.
+    try { await checkBranch(c, branch, first.length > 0 || h.failed); } catch (e) { h.failed = true; log(`check of ${branch} in ${c.repository.name} failed`, e); }
+    if (!live(c)) return;
+    // Only items eligible when the check was asked: with `dispatchable=false` a green tip was not fetched, so the base may be stale.
+    const ready = eligible();
+    // Stop at the first unsampled item: later ones wait for the next pass, so priority order holds.
+    const cut = ready.findIndex((i) => !sampled.has(i.id));
+    if (cut >= 0) c.lanes.get(branch)!.again = true; // became eligible during the check (even with no base to dispatch on): pass again, now asking with dispatchable=true
+    // One synchronous stretch, so greenBase() and the free slots still hold.
+    for (const item of cut < 0 ? ready : ready.slice(0, cut)) {
+      if (free() <= 0) return; // taken by another pass meanwhile
+      const base = greenBase(c, branch);
+      if (base) dispatch(c, item, branch, base);
+    }
+  }
 
   /** A lane's passes never overlap: a request during a pass runs exactly one more pass afterwards. */
   function runLane(c: RepoContext, lane: Lane): Promise<void> {
-    const l = c.lanes[lane];
+    const l = c.lanes.get(lane) ?? c.lanes.set(lane, { again: false }).get(lane)!;
     if (l.ticking) { l.again = true; return l.ticking; }
     const { promise, resolve } = Promise.withResolvers<void>();
     l.ticking = promise; // set before the pass runs: its store writes emit events that re-enter tick() synchronously
     void (async () => {
       try {
-        do { l.again = false; await passes[lane](c); } while (l.again && live(c));
+        do { l.again = false; await (lane === null ? uncheckedPass(c) : checkedPass(c, lane)); } while (l.again && live(c));
       } catch (e) {
         log(`dispatch of ${c.repository.name} failed`, e);
       } finally {
@@ -337,8 +358,9 @@ export function createEngine(deps: EngineDeps) {
   }
 
   /**
-   * One dispatch pass of one repository in each lane. Repositories and lanes run concurrently, so a slow check or busy forge queue holds only
-   * its own repository's changes (D-175, D-46a); they share only the global slots.
+   * One dispatch pass of one repository in each lane: the unchecked one, and the checked one of each branch a queued `change` leaf lands on.
+   * Repositories and lanes run concurrently, so a slow check or busy forge queue holds only its own lane (D-175, D-46a, D-197); they share only
+   * the global slots and check slots.
    */
   async function tickRepo(c: RepoContext): Promise<void> {
     if (!live(c) || !c.started) return;
@@ -347,7 +369,17 @@ export function createEngine(deps: EngineDeps) {
       await open(c);
       if (!c.setup || !live(c)) return;
     }
-    await Promise.all([runLane(c, 'unchecked'), runLane(c, 'checked')]);
+    const base = c.setup.config.git.baseBranch;
+    // D-197: a feature branch's health is kept while an item still lands on it as the factory created it; one merged or set aside leaves health.
+    if (c.health.size > (c.health.has(base) ? 1 : 0)) {
+      const kept = new Set(store.listItems().filter((i) => i.status !== 'done' && i.status !== 'cancelled').flatMap((i) => {
+        const fb = createdFeatureBranch(i);
+        return fb?.repositories.includes(c.repository.name) ? [fb.branch] : [];
+      }));
+      for (const b of c.health.keys()) if (b !== base && !kept.has(b) && !c.lanes.get(b)?.ticking) c.health.delete(b);
+    }
+    const lanes = new Set<Lane>([null, base, ...leaves(c, undefined).map((i) => laneOf(c, i))]);
+    await Promise.all([...lanes].map((l) => runLane(c, l)));
   }
 
   /** Opens new registrations, then runs a pass per repository; resolves once every repository's pass has settled. */
@@ -426,7 +458,12 @@ export function createEngine(deps: EngineDeps) {
         // D-196: a finished feature merged into the base of every repository its branch was created in.
         const it = store.getItem(e.item_id);
         const ids = new Set([it.repository_id, ...(createdFeatureBranch(it)?.repositories ?? []).map((n) => store.listRepositories().find((r) => r.name === n)?.id ?? null)]);
-        for (const id of ids) { const c = contextOf(id); if (c) { c.doneSeen++; c.lastFetch = undefined; } }
+        for (const id of ids) {
+          const c = contextOf(id);
+          if (!c) continue;
+          c.doneSeen++;
+          for (const h of c.health.values()) h.lastFetch = undefined;
+        }
       }
       if (e.type === 'item.updated' && e.item_id !== null && ['done', 'cancelled', 'blocked'].includes(e.data.status as string)) rollUp(e.item_id);
       if (e.type === 'gate.closed' && e.run_id !== null && store.getRun(e.run_id).status === 'paused') launch(e.run_id);
@@ -465,7 +502,7 @@ export function createEngine(deps: EngineDeps) {
       abort.abort();
       unsubscribe?.();
       clearInterval(timer);
-      await Promise.all([...contexts.values()].flatMap((c) => [c.lanes.checked.ticking, c.lanes.unchecked.ticking]));
+      await Promise.all([...contexts.values()].flatMap((c) => [...c.lanes.values()].map((l) => l.ticking)));
     },
     /**
      * Registers a repository (D-175): its context is built first (config, ignore guard, main worktree), and only then is the row committed.
@@ -501,10 +538,15 @@ export function createEngine(deps: EngineDeps) {
         void p.finally(() => { if (removing.get(name) === p) removing.delete(name); });
       }
     },
-    /** Every registered repository with its main health, and its error while it is down. */
-    repositories: (): RepositoryHealth[] => [...contexts.values()].map((c) => ({
-      name: c.repository.name, path: c.repository.path, main: c.main ?? null, ...(c.error !== undefined && { error: c.error }),
-    })),
+    /** Every registered repository with its main health, each feature branch it has checked (D-197), and its error while it is down. */
+    repositories: (): RepositoryHealth[] => [...contexts.values()].map((c) => {
+      const base = c.setup?.config.git.baseBranch;
+      return {
+        name: c.repository.name, path: c.repository.path, main: (base !== undefined && c.health.get(base)?.last) || null,
+        branches: [...c.health].flatMap(([branch, h]) => (branch !== base && h.last ? [{ branch, ...h.last }] : [])),
+        ...(c.error !== undefined && { error: c.error }),
+      };
+    }),
     /** A repository's checkout, main worktree and merged config while it is up; undefined for none, unknown or down. */
     repository(repositoryId: number | null): ServedRepository | undefined {
       const s = contextOf(repositoryId)?.setup;
