@@ -7,8 +7,11 @@ import { cn } from '@/lib/utils';
 const MAX_MIB = 20; // the daemon's limit per file
 
 const filesOf = (t: DataTransfer | null) => [...(t?.files ?? [])];
+const IMAGE = /\.(png|jpe?g|gif|webp|svg)$/i;
+/** The URL of a file in the folder when the daemon serves it (D-194: the item's kept folder); each path segment encoded. */
+const fileUrl = (f: GateFolder, name: string) => f.base && f.base + name.split('/').map(encodeURIComponent).join('/');
 
-/** D-124a: the files of an open human gate. Dropped, pasted or chosen files go into the folder the gate asks for; files put there another way are listed too. */
+/** D-124a: the files of an open human gate. Dropped, pasted or chosen files go into the folder the gate asks for; files put there another way are listed too, images shown (D-194). */
 export function GateFiles({ gateId }: { gateId: number }) {
   const [folder, setFolder] = useState<GateFolder>();
   const [errors, setErrors] = useState<string[]>([]);
@@ -87,11 +90,12 @@ export function GateFiles({ gateId }: { gateId: number }) {
         <ul className="space-y-1">
           {folder.files.map((f) => (
             <li key={f.name} className="flex flex-wrap items-center gap-2">
-              <span className="break-all">{f.name}</span>
+              {fileUrl(folder, f.name) ? <a href={fileUrl(folder, f.name)} target="_blank" rel="noreferrer" className="break-all underline">{f.name}</a> : <span className="break-all">{f.name}</span>}
               <span className="text-muted-foreground text-xs">{formatBytes(f.size)}</span>
               {!f.name.includes('/') && (
                 <Button size="xs" variant="ghost" aria-label={`Remove ${f.name}`} onClick={() => { setErrors([]); gateFolder.remove(gateId, f.name).then(show, (e) => fail(f.name, e)); }}>Remove</Button>
               )}
+              {IMAGE.test(f.name) && fileUrl(folder, f.name) && <img src={fileUrl(folder, f.name)} alt={f.name} loading="lazy" className="basis-full max-h-64 max-w-full object-contain" />}
             </li>
           ))}
         </ul>

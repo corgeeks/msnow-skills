@@ -55,5 +55,6 @@ export const gateFolder = {
 /** An item's text can be edited until work on it starts: a run reads the title and body at every step. */
 export const EDITABLE: readonly ItemStatus[] = ['draft', 'ready'];
 
-export const decideGate = (id: number, action: Direction, note?: string) =>
-  postJson<Gate>(`/api/gates/${id}/decision`, { action, note: note || undefined });
+/** `addToRepo`: D-193, Add to the repository; sent only when true. */
+export const decideGate = (id: number, action: Direction, note?: string, addToRepo = false) =>
+  postJson<Gate>(`/api/gates/${id}/decision`, { action, note: note || undefined, add_to_repo: addToRepo || undefined });

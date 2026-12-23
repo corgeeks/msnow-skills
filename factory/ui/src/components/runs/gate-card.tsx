@@ -97,6 +97,7 @@ function DecisionForm({ gate }: { gate: GateView }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const [confirmStop, setConfirmStop] = useState(false);
+  const [addToRepo, setAddToRepo] = useState(false);
   const isLearn = gate.kind === 'learn';
   const actions = (isLearn ? LEARN_ACTIONS : gate.actions ?? []).filter((a) => a.eligible);
   const required = actions.filter((a) => a.noteRequired).map((a) => a.label);
@@ -104,7 +105,7 @@ function DecisionForm({ gate }: { gate: GateView }) {
     setPending(true);
     setError(undefined);
     try {
-      await decideGate(gate.id, direction, note.trim());
+      await decideGate(gate.id, direction, note.trim(), direction === 'forward' && addToRepo);
       setConfirmStop(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e)); // the card itself closes via the SSE refetch
@@ -119,6 +120,12 @@ function DecisionForm({ gate }: { gate: GateView }) {
         <p className="text-muted-foreground text-xs">
           Route lines, one per proposal: <code className="font-mono">route &lt;n&gt; committed|personal|skip</code>. Apply proposals needs every <code className="font-mono">ask</code> proposal routed; other lines are free text.
         </p>
+      )}
+      {gate.kind === 'human' && (
+        <label className="flex items-center gap-2 text-xs">
+          <input type="checkbox" checked={addToRepo} disabled={pending} onChange={(e) => setAddToRepo(e.target.checked)} />
+          Add to the repository: with Collect files, also queue a change that commits the folder to <code className="font-mono">docs/factory/artifacts/</code> through a PR
+        </label>
       )}
       <ul className="space-y-3">
         {actions.map((a) => {
@@ -150,7 +157,7 @@ function DecisionForm({ gate }: { gate: GateView }) {
       <details className="text-muted-foreground">
         <summary className="cursor-pointer">or from the CLI</summary>
         <div className="mt-1 flex flex-col gap-1">
-          {actions.map((a) => <code key={a.direction} className="select-all bg-muted rounded px-2 py-1 font-mono">factory {a.direction} {gate.id}</code>)}
+          {actions.map((a) => <code key={a.direction} className="select-all bg-muted rounded px-2 py-1 font-mono">factory {a.direction} {gate.id}{a.direction === 'forward' && addToRepo ? ' --add-to-repo' : ''}</code>)}
         </div>
       </details>
     </div>

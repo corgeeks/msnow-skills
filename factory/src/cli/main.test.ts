@@ -211,6 +211,20 @@ test('status and show list each open gate\'s actions with consequences; an ineli
   store.decideGate(review.id, 'reject');
 });
 
+test('forward --add-to-repo collects a human gate with Add to the repository; without it, or on another gate, it is not set (D-193, D-194)', async () => {
+  const add = (await openGate('AR1', 'human_gate', 'human')).gate;
+  assert.equal(await run('forward', String(add.id), '--add-to-repo'), 0, stderr);
+  assert.equal(stdout.trim(), `gate ${add.id}: Collect files (forward)`);
+  assert.deepEqual([store.getGate(add.id).decision, store.getGate(add.id).add_to_repo], ['approve', 1]);
+  const keep = (await openGate('AR2', 'human_gate', 'human')).gate;
+  assert.equal(await run('forward', String(keep.id)), 0, stderr);
+  assert.equal(store.getGate(keep.id).add_to_repo, 0);
+  const merge = (await openGate('AR3', 'merge_gate', 'merge')).gate;
+  assert.equal(await run('forward', String(merge.id), '--add-to-repo'), 1);
+  assert.match(stderr, /^bad_request: add_to_repo applies only to forward \(Collect files\) on a human gate/);
+  store.decideGate(merge.id, 'reject');
+});
+
 test('status and show list Accept, Revise and Discard for a research gate (D-179)', async () => {
   const { item, gate } = await openGate('RG1', 'research_gate', 'research');
   for (const args of [['status'], ['show', String(item)]]) {

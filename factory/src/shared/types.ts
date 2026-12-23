@@ -58,6 +58,8 @@ export interface Gate {
   id: number; run_id: number; node: string; kind: string; question: string;
   recommendation: string | null; opened_at: string; closed_at: string | null;
   decision: GateDecision | null; note: string | null;
+  /** D-193: 1 when an Accept gate was accepted with Add to the repository; 0 otherwise. Absent only on a gate built outside the store. */
+  add_to_repo?: 0 | 1;
 }
 // Cost gates are failure gates told apart by this question prefix; they must not raise the build/review attempt budgets.
 export const costGatePrefix = (itemId: number) => `Item #${itemId} has spent $`;
@@ -66,8 +68,8 @@ export const isCostGate = (g: Gate) => g.kind === 'failure' && /^Item #\d+ has s
 /** A file attached to a gate (D-112); served by GET /api/artifacts/:id. */
 export interface GateArtifact { id: number; gate_id: number; name: string; mime: string; size: number; sha256: string }
 export interface GateWithPr extends Gate { pr_number: number | null; pr_url: string | null; artifacts: GateArtifact[] }
-/** The files a person has put in an open human gate's folder (D-124a); `dir` is absolute, names are relative to it. */
-export interface GateFolder { dir: string; files: { name: string; size: number }[] }
+/** The files a person has put in an open human gate's folder (D-124a); `dir` is absolute, names are relative to it. `base`: the route its files are served under (D-194: the item's kept folder; none for a worktree folder from before D-194). */
+export interface GateFolder { dir: string; files: { name: string; size: number }[]; base?: string }
 /** One entry of an open gate's `actions` (GET /api/gates, GET /api/runs/:id). `eligible` is false only for a forward the daemon would refuse, with its `reason`. */
 export interface GateActionView {
   direction: Direction; label: string; decision: GateDecision; eligible: boolean; reason?: string;

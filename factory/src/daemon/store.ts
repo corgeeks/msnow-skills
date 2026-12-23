@@ -461,10 +461,11 @@ export function createStore(db: DatabaseSync, bus: Bus) {
         return gate;
       });
     },
-    decideGate(id: number, decision: GateDecision, note?: string): Gate {
+    /** `addToRepo`: D-193, an Accept gate's Add to the repository. */
+    decideGate(id: number, decision: GateDecision, note?: string, addToRepo = false): Gate {
       return mutate(() => {
-        const res = db.prepare(`UPDATE gates SET decision = ?, note = ?, closed_at = ${NOW} WHERE id = ? AND closed_at IS NULL`)
-          .run(decision, note ?? null, id);
+        const res = db.prepare(`UPDATE gates SET decision = ?, note = ?, add_to_repo = ?, closed_at = ${NOW} WHERE id = ? AND closed_at IS NULL`)
+          .run(decision, note ?? null, addToRepo ? 1 : 0, id);
         const gate = getGate(id);
         if (res.changes !== 1) throw new ConflictError(`gate ${id} is already closed`);
         emit('gate.closed', { item_id: getRun(gate.run_id).item_id, run_id: gate.run_id, node: gate.node },
