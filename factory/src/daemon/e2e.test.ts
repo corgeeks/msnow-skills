@@ -166,6 +166,54 @@ test('e2e', { concurrency: 1 }, async (t) => {
     assert.match(f.store.getRetro(run.id)!.notes, /Merged PR #3 \(fixture\)/);
   });
 
+  await t.test('main moves on with a conflict: a bring-in child merges it into the feature branch, landed without a squash; then the feature PR is mergeable behind its gate (D-197)', async (t) => {
+    const bringIn: Script = (c) => c.role === 'build' && c.prompt.includes('chore: bring main into ')
+      ? { FAKE_OMP_SCENARIO: 'edit', FAKE_OMP_EDIT: 'git fetch -q origin && git -c user.name=t -c user.email=t@t -c commit.gpgsign=false merge -q -X ours --no-edit origin/main' }
+      : twoKids(c);
+    const f = await setupFactory(t, { script: bringIn });
+    const { parent, kids, feature } = await planned(f);
+    assert.equal(await main(['start', String(parent.id), '--port', String(f.port)]), 0);
+    await f.decide((await waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === 'merge'))).id, 'approve');
+    await waitFor(() => f.store.getItem(kids[0].id).status === 'done');
+    // Someone changes on main the file the first child added to the feature branch.
+    const w = join(f.T, 'elsewhere');
+    f.git(['worktree', 'add', '-q', '--detach', w, 'origin/main']);
+    gitOut(w, ['fetch', '-q', 'origin']);
+    gitOut(w, ['checkout', '-q', '--detach', 'origin/main']);
+    writeFileSync(join(w, 'factory', 'feature-1.txt'), 'main says otherwise\n');
+    gitOut(w, ['add', '-A']);
+    gitOut(w, ['commit', '-qm', 'conflicting']);
+    gitOut(w, ['push', '-q', 'origin', 'HEAD:main']);
+    const moved = gitOut(w, ['rev-parse', 'HEAD']);
+    await f.decide((await waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === 'merge'))).id, 'approve');
+
+    const child = await waitFor(() => f.store.getChildren(parent.id).find((c) => c.title === `chore: bring main into ${feature}`));
+    assert.match(child.body, new RegExp(`Merge \`origin/main\` into the branch in your worktree[\\s\\S]*resolve every conflict`));
+    assert.deepEqual(Object.values(f.gh().prs).filter((p) => p.branch === feature), []); // no feature PR while it conflicts
+    const run = f.store.listRuns({ item_id: parent.id }).find((r) => r.template === 'feature')!;
+    assert.match(f.store.getRetro(run.id)!.notes, new RegExp(`Queued #${child.id} to bring it in`));
+    await f.decide((await waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === 'merge'))).id, 'approve');
+    await waitFor(() => f.store.getItem(child.id).status === 'done');
+
+    // Squash is the only method allowed: the approved head was fast-forwarded onto the branch, so it holds the merge of main.
+    f.git(['fetch', '-q', 'origin']);
+    const tip = f.git(['rev-parse', `origin/${feature}`]);
+    assert.equal(f.git(['log', '-1', '--format=%P', tip]).split(' ').length, 2);
+    f.git(['merge-base', '--is-ancestor', moved, tip]);
+    assert.equal(Object.values(f.gh().prs).find((p) => p.base === feature && p.title.includes('bring main'))!.method, undefined); // pushed, not merged by gh
+
+    const gate = await featureGate(f);
+    const pr = Object.values(f.gh().prs).find((p) => p.branch === feature && p.base === 'main')!;
+    assert.equal(pr.state, 'OPEN');
+    assert.match(gate.recommendation!, /Mergeable: MERGEABLE/);
+    f.git(['fetch', '-q', 'origin']);
+    assert.equal(f.git(['rev-parse', 'origin/main']), moved); // main is unchanged until Merge
+    await f.decide(gate.id, 'approve');
+    await waitFor(() => f.store.getItem(parent.id).status === 'done');
+    f.git(['fetch', '-q', 'origin']);
+    assert.match(f.git(['ls-tree', '-r', '--name-only', 'origin/main']), /^factory\/feature-2\.txt$/m);
+  });
+
   await t.test('a repository that allows merge commits: Merge makes one, and the children\'s commits reach main (D-196)', async (t) => {
     const f = await setupFactory(t, { script: twoKids, merge: { fixture: 'merge,squash,rebase' } });
     const { parent, kids } = await planned(f);

@@ -555,7 +555,7 @@ test('watch <id> --report-status keeps a red main while health reports none, and
   const parent = await add('--title', 'HMP');
   // a second daemon view over the same store; its health reports no main (D-175 moved it per repository), so the persisted transitions decide
   const served = { root: os.tmpdir(), mainDir: os.tmpdir(), config: DEFAULT_CONFIG };
-  const repos = { ...oneRepository(store, served), repositories: () => [{ name: 'hm', path: '/tmp/hm', main: null }] }; // registered, not yet checked
+  const repos = { ...oneRepository(store, served), repositories: () => [{ name: 'hm', path: '/tmp/hm', main: null, branches: [] }] }; // registered, not yet checked
   const px = createApiServer({ store, bus, uiDir: os.tmpdir(), maxParallel: 1, config: DEFAULT_CONFIG, stateDir: os.tmpdir(), repos: () => repos });
   await new Promise<void>((r) => px.listen(0, '127.0.0.1', r));
   const pp = String((px.address() as AddressInfo).port);
@@ -583,12 +583,12 @@ test('watch <id> --report-status keeps a red main while health reports none, and
   }
 });
 
-/** A daemon view over the shared store whose health reports `main` for the repositories `sa` (red) and `sb` (not yet checked). */
+/** A daemon view over the shared store whose health reports `main` for the repositories `sa` (red, with a green feature branch) and `sb` (not yet checked). */
 async function healthDaemon() {
   const served = { root: os.tmpdir(), mainDir: os.tmpdir(), config: DEFAULT_CONFIG };
   const repositories = () => [
-    { name: 'sa', path: '/tmp/sa', main: { sha: 'abc1234def', status: 'red' as const, checked_at: '' } },
-    { name: 'sb', path: '/tmp/sb', main: null, error: 'config\nbroken' },
+    { name: 'sa', path: '/tmp/sa', main: { sha: 'abc1234def', status: 'red' as const, checked_at: '' }, branches: [{ branch: 'feature/1-x', sha: 'f', status: 'green' as const, checked_at: '' }] },
+    { name: 'sb', path: '/tmp/sb', main: null, branches: [], error: 'config\nbroken' },
   ];
   const px = createApiServer({ store, bus, uiDir: os.tmpdir(), maxParallel: 1, config: DEFAULT_CONFIG, stateDir: os.tmpdir(), repos: () => ({ ...oneRepository(store, served), repositories }) });
   await new Promise<void>((r) => px.listen(0, '127.0.0.1', r));
@@ -605,7 +605,7 @@ test('status prints a main line per repository; --repo keeps that repository\'s 
     const ga = store.openGate({ run_id: store.createRun({ item_id: a, template: 'change' }).id, node: 'n', kind: 'plan', question: 'qa?' });
     const gb = store.openGate({ run_id: store.createRun({ item_id: b, template: 'change' }).id, node: 'n', kind: 'plan', question: 'qb?' });
     assert.equal(await cli(['status', '--port', pp]), 0, stderr);
-    assert.match(stdout, /^sa main: red\nsb main: unchecked \(down: config\\nbroken\)\n/);
+    assert.match(stdout, /^sa main: red\nsa feature\/1-x: green\nsb main: unchecked \(down: config\\nbroken\)\n/);
     assert.match(stdout, /qa\?/); assert.match(stdout, /qb\?/);
     assert.equal(await cli(['status', '--repo', 'sb', '--port', pp]), 0, stderr);
     assert.match(stdout, /^sb main: unchecked/); assert.doesNotMatch(stdout, /sa main/);

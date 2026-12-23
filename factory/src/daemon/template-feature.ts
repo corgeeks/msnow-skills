@@ -1,23 +1,28 @@
 import { CONVENTIONAL_HEADER, fence, oneLine, prTitle } from './artifacts.ts';
 import { drive, errorMessage, latest, runKit, STOP, type StepInput } from './run-kit.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
-import type { Forge, MergeMethod } from './forge.ts';
+import type { Forge, MergeMethod, PrState } from './forge.ts';
 import type { Store } from './store.ts';
 import type { Gate, NodeRun, Run, WorkItem } from '../shared/types.ts';
 
 // D-196: the `feature` loop. A plan item whose feature branch the factory created (D-195) ends here once every child is closed: one PR per repository
 // from the branch into its base, a feature gate, then Merge (each PR, with the method the repository allows) or Close. No session, no worktree.
+// D-197: a base that moved on with a conflict ends the run with a bring-in child instead; once that child is done, roll-up starts the run again.
 
 export type Step =
   | { kind: 'feature_pr'; row?: NodeRun }
   | { kind: 'open_feature_gate'; iteration: number; row?: NodeRun }
   | { kind: 'feature_merge'; iteration: number; row?: NodeRun }
+  | { kind: 'bring_in'; repositories: string[] }
   | { kind: 'empty' | 'close' | 'finalize' | 'wait' | 'retro' | 'done' };
 
 /** One PR of the feature: the repository it is in, its number and URL, and the branch it merges into. */
 export interface FeaturePr { repository: string; number: number; url: string; base: string }
-/** A `feature_pr` row's output: the PRs opened so far (in repository-name order); `why` there are none. */
-interface PrOut { prs: FeaturePr[]; why?: string }
+/**
+ * A `feature_pr` row's output: the PRs opened so far (in repository-name order); `why` there are none. A `feature_pr` or `feature_merge` row's
+ * `conflicts` (D-197): the repositories whose base moved on and conflicts with the branch, so no PR was opened or merged.
+ */
+interface PrOut { prs: FeaturePr[]; why?: string; conflicts?: string[] }
 /** A `feature_gate` row's output: per repository, the head the gate showed (what Merge is pinned to) and the method it named. */
 interface GateOut { heads: Record<string, string>; methods: Record<string, MergeMethod> }
 /** What `work_items.feature_branch` holds (D-195). `from`: the branch it was cut from and its PRs target, null for each repository's base; absent before D-196. */
@@ -31,6 +36,28 @@ export function createdFeatureBranch(i: WorkItem): FeatureBranch | undefined {
   const fb = parse<FeatureBranch | null>(i.feature_branch, null);
   return fb && fb.branch === i.base_branch && fb.repositories.length ? fb : undefined;
 }
+
+/** D-197: the title of the change that brings `base` into the feature branch `branch`. */
+export const bringInTitle = (base: string, branch: string) => `chore: bring ${base} into ${branch}`;
+
+/**
+ * D-197: the feature branch a `change` item lands as a bring-in on: the base of its run (`runBase`) when that is the branch the factory created for
+ * its parent, and the item is titled as a bring-in into it; else undefined. Such a change is never squashed: a squash does not record the merge of
+ * the base, so the feature PR would conflict again.
+ */
+export function bringsInto(store: Store, i: WorkItem, runBase: string | null): string | undefined {
+  if (i.parent_id === null || runBase === null || !i.title.startsWith('chore: bring ') || !i.title.endsWith(` into ${runBase}`)) return undefined;
+  return createdFeatureBranch(store.getItem(i.parent_id))?.branch === runBase ? runBase : undefined;
+}
+
+const bringInBody = (base: string, branch: string) => `\`${base}\` moved on since the feature branch \`${branch}\` was cut, and the feature's pull request into it conflicts with it (D-197).
+
+Merge \`origin/${base}\` into the branch in your worktree (\`git merge origin/${base}\`), resolve every conflict so that both sides keep working, and commit the merge. Do not rebase, squash or cherry-pick: the merge commit is what makes the feature pull request mergeable, and it lands on \`${branch}\` as it is.
+
+## Done when
+
+- \`git merge-base --is-ancestor origin/${base} HEAD\` succeeds and no conflict marker is left.
+- The default test command passes.`;
 
 /** The method the factory merges with: a merge commit if the repository allows one, else a squash, else a rebase. */
 export function pickMethod(allowed: MergeMethod[]): MergeMethod {
@@ -75,14 +102,17 @@ export function nextStep({ run, nodeRuns, gates, retro }: StepInput): Step {
   if (open && open.closed_at === null) return { kind: 'wait' };
   const pr = lastRow(nodeRuns, 'feature_pr');
   if (!pr) return { kind: 'feature_pr' };
-  if (!parse<PrOut>(pr.output, { prs: [] }).prs.length) return { kind: 'empty' };
+  const opened = parse<PrOut>(pr.output, { prs: [] });
+  if (opened.conflicts?.length) return { kind: 'bring_in', repositories: opened.conflicts };
+  if (!opened.prs.length) return { kind: 'empty' };
   const fg = lastRow(nodeRuns, 'feature_gate');
   if (!fg) return { kind: 'open_feature_gate', iteration: 1 };
   const g = rowGate(nodeRuns, gates, 'feature_gate');
   if (!g) throw new Error(`no gate for feature_gate ${fg.iteration}`);
   if (g.decision !== 'approve') return { kind: 'close' };
   const merge = nodeRuns.findLast((n) => n.node === 'feature_merge' && n.iteration === fg.iteration);
-  if (merge?.status === 'completed') return { kind: 'finalize' };
+  const conflicts = parse<PrOut>(merge?.output, { prs: [] }).conflicts;
+  if (merge?.status === 'completed') return conflicts?.length ? { kind: 'bring_in', repositories: conflicts } : { kind: 'finalize' };
   if (merge?.status === 'failed') return { kind: 'open_feature_gate', iteration: fg.iteration + 1 }; // the gate opens again with the reason
   return { kind: 'feature_merge', iteration: fg.iteration };
 }
@@ -148,14 +178,26 @@ export async function runFeature(ctx: ChangeContext): Promise<void> {
         let why: string | undefined;
         if (!done.length) why = 'every child was cancelled';
         else {
-          const title = featureTitle(i, done);
-          const body = `The feature branch \`${fb.branch}\` of #${i.id} ${oneLine(i.title)}, opened by the factory once every child was closed (D-196).\n\n${childrenMarkdown(i)}`;
+          // D-197: before any PR, a base that moved on with a conflict: a bring-in child takes it in first. One that moved without one needs nothing.
+          const ahead: string[] = [];
+          const conflicts: string[] = [];
           for (const name of [...fb.repositories].sort()) {
             const forge = forgeOf(name);
             const base = baseOf(fb, forge);
-            const ahead = await forge.commitsAhead(fb.branch, base);
+            if (!await forge.commitsAhead(fb.branch, base)) { k.halt(); continue; }
+            ahead.push(name);
+            if (await forge.conflicts(fb.branch, base)) conflicts.push(name);
             k.halt();
-            if (!ahead) continue;
+          }
+          if (conflicts.length) {
+            k.end('completed', { output: JSON.stringify({ prs, conflicts }) });
+            return;
+          }
+          const title = featureTitle(i, done);
+          const body = `The feature branch \`${fb.branch}\` of #${i.id} ${oneLine(i.title)}, opened by the factory once every child was closed (D-196).\n\n${childrenMarkdown(i)}`;
+          for (const name of ahead) {
+            const forge = forgeOf(name);
+            const base = baseOf(fb, forge);
             // Found by its head branch first: a run interrupted after `gh pr create` must not open a second one.
             const pr = await forge.findPr(fb.branch, base) ?? await forge.openPr({ branch: fb.branch, base, title, body });
             k.halt();
@@ -219,10 +261,21 @@ export async function runFeature(ctx: ChangeContext): Promise<void> {
         let kept: string[] = [];
         const landed: Record<string, string> = {}; // per repository, the head that merged: the branch is deleted only while still there
         try {
-          for (const p of [...prsOf(rows)].sort((a, b) => a.repository.localeCompare(b.repository))) {
-            const forge = forgeOf(p.repository);
-            const st = await forge.prState(p.number);
+          const prs = [...prsOf(rows)].sort((a, b) => a.repository.localeCompare(b.repository));
+          const states = new Map<string, PrState>();
+          for (const p of prs) {
+            states.set(p.repository, await forgeOf(p.repository).prState(p.number));
             k.halt();
+          }
+          // D-197: a PR its base moved on under with a conflict is not merged, nor is any other: a bring-in child takes the base in first.
+          const conflicts = prs.filter((p) => states.get(p.repository)!.state === 'OPEN' && states.get(p.repository)!.mergeable === 'CONFLICTING').map((p) => p.repository);
+          if (conflicts.length) {
+            k.end('completed', { output: JSON.stringify({ conflicts }) });
+            return;
+          }
+          for (const p of prs) {
+            const forge = forgeOf(p.repository);
+            const st = states.get(p.repository)!;
             if (st.state === 'MERGED') { landed[p.repository] = st.headRefOid; continue; } // merged by the owner on GitHub, or before an interruption
             if (st.state !== 'OPEN') throw new Error(`PR #${p.number} in ${p.repository} is ${st.state}`);
             // Pinning the head does not pin the base: a PR retargeted on GitHub is not what the gate showed.
@@ -256,6 +309,20 @@ export async function runFeature(ctx: ChangeContext): Promise<void> {
           k.setItem(k.item().status, 'done');
           k.setRun('running', 'completed');
           k.writeRetro(1, [], `Merged ${prs.map((p) => `PR #${p.number} (${p.repository})`).join(', ')}; the feature branch \`${branchOf(k.item()).branch}\` was deleted.${keptNote(kept)}`);
+        });
+        return;
+      }
+      case 'bring_in': { // D-197: one queued change child per conflicting repository, under the plan item; the run ends, and roll-up starts the next
+        const i = k.item();
+        const fb = branchOf(i);
+        const kids = s.repositories.map((name) => ({ id: store.getRepositoryByName(name).id, name, base: baseOf(fb, forgeOf(name)) }));
+        const merging = rows.some((n) => n.node === 'feature_merge');
+        k.atomic(() => {
+          const made = kids.map((c) => store.createItem({
+            parent_id: i.id, repository_id: c.id, template: 'change', status: 'queued', tier: 'standard', title: bringInTitle(c.base, fb.branch), body: bringInBody(c.base, fb.branch),
+          }));
+          k.setRun(r.status, 'completed');
+          k.writeRetro(1, [], `${merging ? 'Merge did not land: ' : ''}the base moved on and conflicts with \`${fb.branch}\` in ${kids.map((c) => `\`${c.name}\` (\`${c.base}\`)`).join(', ')}. Queued ${made.map((m) => `#${m.id}`).join(', ')} to bring it in; the feature run starts again once every child is closed.`);
         });
         return;
       }

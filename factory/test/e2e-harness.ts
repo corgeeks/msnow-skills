@@ -80,8 +80,9 @@ export async function setupFactory(t: TestContext, opts: { script?: Script; base
     mkdirSync(join(seed, '.factory'));
     writeFileSync(join(seed, '.factory', 'config.json'), JSON.stringify({ defaultTestCmd: 'sh test.sh', git: { baseBranch: baseBranch ?? 'main' } }));
     writeFileSync(join(seed, 'test.sh'),
-      // Marker files make the item's tests fail, not the main-health check (also `defaultTestCmd`, run in the state directory's repos/<name>/main).
-      `case "$PWD" in */main) echo main ok; exit 0;; esac\necho running tests\nif [ -e '${T}/fail' ]; then echo boom; exit 1; fi\n` +
+      // Marker files make the item's tests fail, not the health checks (also `defaultTestCmd`, run in the state directory's repos/<name>/main, and
+      // for a feature branch in repos/<name>/check, D-197).
+      `case "$PWD" in */main|*/check) echo main ok; exit 0;; esac\necho running tests\nif [ -e '${T}/fail' ]; then echo boom; exit 1; fi\n` +
       `if [ -e '${T}/fail-once' ]; then rm '${T}/fail-once'; echo boom-once; exit 1; fi\necho ok\n`);
     gitOut(seed, ['add', '-A']);
     gitOut(seed, ['commit', '-qm', 'seed']);

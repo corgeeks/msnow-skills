@@ -477,6 +477,7 @@ function describe(e: FactoryEvent, node: string | null): string {
   if (e.type === 'session.denied') parts.push(`${node} session refused ${d.tool}: ${d.reason}`);
   if (typeof d.pr_url === 'string') parts.push(d.pr_url);
   if (e.type === 'main.red' || e.type === 'main.green') parts.push(`${d.repository ?? '-'} ${d.sha ?? ''}`);
+  if (e.type === 'branch.red' || e.type === 'branch.green') parts.push(`${d.repository} ${d.branch} ${d.sha}`);
   return parts.join(' ');
 }
 
@@ -760,7 +761,10 @@ async function status(api: Client, json: boolean, repo: string | undefined, pos:
   const waiting = items.filter((i) => i.status === 'queued' && i.open_deps > 0)
     .map((i) => ({ id: i.id, project_key: i.project_key, project_seq: i.project_seq, title: i.title, open_deps: i.open_deps }));
   if (json) { out(JSON.stringify({ repositories, counts, active, gates, waiting })); return 0; }
-  for (const r of repositories) out(`${r.name} main: ${r.main?.status ?? 'unchecked'}${r.error !== undefined ? ` (down: ${oneLine(r.error)})` : ''}`);
+  for (const r of repositories) {
+    out(`${r.name} main: ${r.main?.status ?? 'unchecked'}${r.error !== undefined ? ` (down: ${oneLine(r.error)})` : ''}`);
+    for (const b of r.branches) out(`${r.name} ${b.branch}: ${b.status}`);
+  }
   out(Object.entries(counts).map(([k, n]) => `${k}: ${n}`).join('  ') || 'no items');
   if (active.length) out('active:');
   for (const a of active) out(`  ${ref(a)} ${a.title} run ${a.run_id ?? '-'}${a.node ? ` node ${nodeLabel(templateOf.get(a.run_id!), a.node)}` : ''}${a.pr_url ? ` ${a.pr_url}` : ''}`);

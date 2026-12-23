@@ -10,8 +10,8 @@ const item = (id: number, repository: string | null, over: Partial<ItemSummary> 
 });
 const main = (status: 'green' | 'red') => ({ sha: 'abc1234', status, checked_at: '' });
 const repos: RepositoryHealth[] = [
-  { name: 'a', path: '/a', main: main('green') }, { name: 'b', path: '/b', main: main('red') },
-  { name: 'c', path: '/c', main: null }, { name: 'd', path: '/d', main: null, error: 'config broken' },
+  { name: 'a', path: '/a', main: main('green'), branches: [{ branch: 'feature/1-red', ...main('red') }] }, { name: 'b', path: '/b', main: main('red'), branches: [] },
+  { name: 'c', path: '/c', main: null, branches: [] }, { name: 'd', path: '/d', main: null, branches: [], error: 'config broken' },
 ];
 const running = (n: number) => Array.from({ length: n }, (_, i) => ({ run: { status: 'running', id: i } }) as ActiveRun);
 const why = (items: ItemSummary[], r = repos, runs = running(0), slots: number | undefined = 2) => queueReasons(items, runs, r, slots).map((q) => [q.item.id, q.why]);
@@ -34,6 +34,13 @@ test('queueReasons: each item is judged by its own repository; a held leaf takes
 
 test('queueReasons: only a change on the repository\'s base branch waits for main', () => {
   assert.deepEqual(why([item(1, 'b', { template: 'plan' }), item(2, 'b', { base_branch: 'feat/x' }), item(3, 'c', { template: 'research' })]), [[1, []], [2, []], [3, []]]);
+});
+
+test('queueReasons: a change under a feature branch the factory created waits for that branch\'s check, not main\'s; a person\'s branch has none (D-197)', () => {
+  const plan = (id: number, branch: string, created: boolean) => item(id, 'a', { template: 'plan', status: 'active', base_branch: branch, feature_branch: created ? JSON.stringify({ branch, repositories: ['a'], from: null }) : null });
+  const items = [plan(1, 'feature/1-red', true), plan(2, 'feature/2-new', true), plan(3, 'mine', false),
+    item(4, 'a', { parent_id: 1 }), item(5, 'a', { parent_id: 1, template: 'research' }), item(6, 'a', { parent_id: 2 }), item(7, 'a', { parent_id: 3 })];
+  assert.deepEqual(why(items), [[4, ['feature/1-red red']], [5, []], [6, ['waiting for the feature/2-new check']], [7, []]]);
 });
 
 test('queueReasons: another repository\'s queued items are never ahead, whatever their priority', () => {

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { git, gitAsync, createQueue, GitError, REMOTE_TIMEOUT_MS, type Queue } from './git.ts';
 
@@ -45,6 +45,34 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
     await gitAsync(o.mainWorktree, ['clean', '-fd'], 0);
   };
   const syncNow = async () => { await fetchNow(); await resetNow(); };
+  const remoteRef = (b: string) => `refs/remotes/origin/${b}`;
+  /** Makes `path` a detached worktree of this checkout at `ref`. A directory there that is not one (left by a removed repository of the same name) is replaced, never reset. */
+  const ensureWorktree = async (path: string, ref: string) => {
+    if (existsSync(path)) {
+      const at = (cwd: string) => git(cwd, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']).split('\n').map((p) => realpathSync(p));
+      let mine = false;
+      try {
+        const [top, common] = at(path);
+        mine = top === realpathSync(path) && common === at(o.root)[1];
+      } catch { /* not a git worktree */ }
+      if (!mine) await rm(path, { recursive: true, force: true });
+    }
+    // Missing dir = not registered; `worktree prune` clears stale admin entries first.
+    if (!existsSync(path)) {
+      git(o.root, ['worktree', 'prune']);
+      await gitAsync(o.root, ['worktree', 'add', '--detach', path, ref], 0);
+    } else {
+      await gitAsync(path, ['reset', '--hard', ref], 0);
+      await gitAsync(path, ['clean', '-fd'], 0);
+    }
+  };
+  const removeWorktree = async (path: string) => {
+    try { await gitAsync(o.root, ['worktree', 'remove', '--force', path], 0); } catch { await rm(path, { recursive: true, force: true }); }
+  };
+  // D-197: feature branches are tested in a worktree of their own (`repos/<name>/check`), never the main one (gate views and item outputs read it),
+  // one branch at a time in a queue of their own: a branch check holds neither the forge queue nor merges.
+  const checkWorktree = join(dirname(o.mainWorktree), 'check');
+  const checks = createQueue();
 
   const viewOnce = async (n: number): Promise<PrState> => {
     const v = JSON.parse(await gh(['pr', 'view', String(n), '--json', 'number,state,mergeable,mergeStateStatus,headRefOid,baseRefName,statusCheckRollup']));
@@ -68,40 +96,49 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
     baseBranch: base,
     ensureMainWorktree: () => run(async () => {
       await fetchNow();
-      // A directory there that is not a worktree of this checkout (left by a removed repository of the same name) is replaced, never reset.
-      if (existsSync(o.mainWorktree)) {
-        const at = (cwd: string) => git(cwd, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir']).split('\n').map((p) => realpathSync(p));
-        let mine = false;
-        try {
-          const [top, common] = at(o.mainWorktree);
-          mine = top === realpathSync(o.mainWorktree) && common === at(o.root)[1];
-        } catch { /* not a git worktree */ }
-        if (!mine) await rm(o.mainWorktree, { recursive: true, force: true });
-      }
-      // Missing dir = not registered; `worktree prune` clears stale admin entries first.
-      if (!existsSync(o.mainWorktree)) {
-        git(o.root, ['worktree', 'prune']);
-        await gitAsync(o.root, ['worktree', 'add', '--detach', o.mainWorktree, `origin/${base}`], 0);
-      } else await resetNow();
+      await ensureWorktree(o.mainWorktree, `origin/${base}`);
     }),
-    /** Unregisters and deletes the main worktree (the repository leaves the registry); a repository already gone from disk leaves only the directory to delete. */
-    removeMainWorktree: () => run(async () => {
-      try { await gitAsync(o.root, ['worktree', 'remove', '--force', o.mainWorktree], 0); } catch { await rm(o.mainWorktree, { recursive: true, force: true }); }
-    }),
+    /** Unregisters and deletes the main worktree and the branch-check one (the repository leaves the registry); a repository already gone from disk leaves only the directories to delete. */
+    removeMainWorktree: async () => {
+      await run(() => removeWorktree(o.mainWorktree));
+      await checks.run(() => removeWorktree(checkWorktree));
+    },
     fetch: () => run(fetchNow),
     syncMain: () => run(syncNow),
-    /** Syncs `.factory/main`, then runs `fn` with its HEAD sha and path inside the queue, so no state commit or merge can move it meanwhile. `due` is asked inside the queue, right before the fetch; false skips the sync and `fn` (resolves undefined). */
-    withMain: <T>(fn: (m: { sha: string; path: string }) => Promise<T>, due?: () => boolean) => run(async () => {
-      if (due && !due()) return undefined;
-      await syncNow();
-      return fn({ sha: git(o.mainWorktree, ['rev-parse', 'HEAD']), path: o.mainWorktree });
-    }),
+    /**
+     * Brings a worktree to the tip of `origin/<branch>` after a fetch and runs `fn` with its HEAD sha and path. The base branch: the main worktree,
+     * inside the forge queue, so no state commit or merge can move it meanwhile. Any other branch (D-197): the branch-check worktree, in its own queue.
+     * `due` is asked inside the queue, right before the fetch; false skips the sync and `fn` (resolves undefined).
+     */
+    withBranch: <T>(branch: string, fn: (m: { sha: string; path: string }) => Promise<T>, due?: () => boolean) => branch === base
+      ? run(async () => {
+        if (due && !due()) return undefined;
+        await syncNow();
+        return fn({ sha: git(o.mainWorktree, ['rev-parse', 'HEAD']), path: o.mainWorktree });
+      })
+      : checks.run(async () => {
+        if (due && !due()) return undefined;
+        await fetchNow();
+        await ensureWorktree(checkWorktree, remoteRef(branch));
+        return fn({ sha: git(checkWorktree, ['rev-parse', 'HEAD']), path: checkWorktree });
+      }),
     /** `sha` pushes exactly that commit to the branch (the override path); default pushes the branch tip. */
     pushBranch: (worktreePath: string, branch: string, sha?: string) => run(async () => {
       await gitAsync(worktreePath, ['push', '--force-with-lease', 'origin', sha ? `${sha}:refs/heads/${branch}` : branch]);
     }),
     /** Fetches origin and returns the tip of `origin/<branch>`, outside the queue: it touches no worktree, so it need not wait for a main check. Throws when origin has no such branch. */
-    remoteSha: async (branch: string) => { await fetchNow(); return git(o.root, ['rev-parse', '--verify', `refs/remotes/origin/${branch}^{commit}`]); },
+    remoteSha: async (branch: string) => { await fetchNow(); return git(o.root, ['rev-parse', '--verify', `${remoteRef(branch)}^{commit}`]); },
+    /** D-197: whether merging `origin/<onto>` into `origin/<branch>` conflicts, after a fetch. `git merge-tree` touches no worktree. */
+    conflicts: async (branch: string, onto: string): Promise<boolean> => {
+      await fetchNow();
+      try { await gitAsync(o.root, ['merge-tree', '--write-tree', '--quiet', remoteRef(onto), remoteRef(branch)], 0); } catch (e) {
+        if (e instanceof GitError && e.status === 1) return true;
+        throw e;
+      }
+      return false;
+    },
+    /** D-197: moves `branch` on origin to `sha` by a plain push, which origin refuses unless it is a fast-forward (never a force push). */
+    fastForward: (sha: string, branch: string) => run(async () => { await gitAsync(o.root, ['push', 'origin', `${sha}:refs/heads/${branch}`]); }),
     /** `base`: the branch the PR merges into; the forge's own base branch when absent. */
     openPr: async (p: { branch: string; title: string; body: string; base?: string }) => {
       const out = await withBody(p.body, (f) => gh(['pr', 'create', '--base', p.base ?? base, '--head', p.branch, '--title', p.title, '--body-file', f]));
@@ -120,9 +157,8 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
     /** D-196: commits on `origin/<branch>` that `origin/<onto>` lacks, after a fetch; 0 when origin has no such branch. */
     commitsAhead: async (branch: string, onto: string): Promise<number> => {
       await fetchNow();
-      const ref = (b: string) => `refs/remotes/origin/${b}`;
-      try { git(o.root, ['rev-parse', '--verify', '-q', `${ref(branch)}^{commit}`]); } catch { return 0; }
-      return Number(git(o.root, ['rev-list', '--count', `${ref(onto)}..${ref(branch)}`]));
+      try { git(o.root, ['rev-parse', '--verify', '-q', `${remoteRef(branch)}^{commit}`]); } catch { return 0; }
+      return Number(git(o.root, ['rev-list', '--count', `${remoteRef(onto)}..${remoteRef(branch)}`]));
     },
     /** D-196: the merge methods the repository allows, read from GitHub (`allow_merge_commit`, `allow_squash_merge`, `allow_rebase_merge`), in the order the factory prefers them. */
     mergeMethods: async (): Promise<MergeMethod[]> => {

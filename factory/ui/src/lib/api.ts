@@ -1,5 +1,5 @@
-import type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateView, GateActionView, GateFolder, Direction, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, RepositoryHealth, ActiveRun, ProjectSummary } from '../../../src/shared/types.ts';
-export type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateView, GateActionView, GateFolder, Direction, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, RepositoryHealth, ActiveRun, ProjectSummary };
+import type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateView, GateActionView, GateFolder, Direction, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, BranchHealth, RepositoryHealth, ActiveRun, ProjectSummary } from '../../../src/shared/types.ts';
+export type { WorkItem, ItemSummary, ItemDetail, Run, RunDetail, NodeRun, Gate, GateView, GateActionView, GateFolder, Direction, Activity, EventType, ItemStatus, RunStatus, NodeStatus, MainHealth, BranchHealth, RepositoryHealth, ActiveRun, ProjectSummary };
 
 export type Path<T> = string & { readonly __response: T }; // phantom: ties a URL to its response type
 const path = <T>(p: string) => p as Path<T>;

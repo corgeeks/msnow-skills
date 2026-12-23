@@ -51,23 +51,35 @@ export function queueReasons(items: ItemSummary[], runs: ActiveRun[], repositori
   // The engine slices `maxParallel - running` to whole slots (Array.slice truncates), so 0.5 free is none.
   const free = maxParallel === undefined ? undefined : Math.max(0, Math.floor(maxParallel - runs.filter((r) => r.run.status === 'running').length));
   const ahead = new Map<string, number>(); // per repository: eligible leaves earlier in dispatch order (D-185: no global priority order across repositories)
+  const byId = new Map(items.map((i) => [i.id, i]));
+  // The branch whose check a change item waits on, as the engine reads it (D-46a, D-197): null for main; the item's own base branch (its or the
+  // nearest ancestor's) when that ancestor's feature branch was created by the factory in the item's repository; undefined for none.
+  const checkedBranch = (i: ItemSummary): string | null | undefined => {
+    if (i.template !== 'change') return undefined;
+    let s: ItemSummary | undefined = i;
+    while (s && s.base_branch === null) s = s.parent_id === null ? undefined : byId.get(s.parent_id);
+    if (!s) return null;
+    const fb = JSON.parse(s.feature_branch ?? 'null') as { branch?: string; repositories?: string[] } | null;
+    return fb?.branch === s.base_branch && i.repository !== null && fb.repositories?.includes(i.repository) ? s.base_branch : undefined;
+  };
   return queued.map((item) => {
     const why: string[] = [];
     const container = parents.has(item.id);
     const repo = repositories?.find((r) => r.name === item.repository);
     if (item.open_deps > 0) why.push(`${item.open_deps} open dep${item.open_deps > 1 ? 's' : ''}`);
     if (container) why.push('container: never dispatched, rolls up from its children');
-    // Only a change on the repository's own base branch waits for main (engine.ts, D-46a); an ancestor's base branch is not visible here.
-    const needsMain = item.template === 'change' && item.base_branch === null;
-    const red = needsMain && repo?.main?.status === 'red';
-    if (red) why.push('main red');
+    // Only a change waits for a check: of main, or of the feature branch the factory created that it lands on (engine.ts, D-46a, D-197).
+    const branch = checkedBranch(item);
+    const health = branch === undefined ? undefined : branch === null ? repo?.main : repo?.branches.find((b) => b.branch === branch);
+    const red = health?.status === 'red';
+    if (red) why.push(`${branch ?? 'main'} red`);
     if (item.open_deps > 0 || container) return { item, why };
     if (item.repository === null) { why.push('no repository'); return { item, why }; }
     if (repositories === undefined || free === undefined) { why.push('capacity unknown'); return { item, why }; } // health not loaded yet
     if (!repo) { why.push('repository not registered'); return { item, why }; }
     if (repo.error !== undefined) { why.push(`repository down: ${repo.error}`); return { item, why }; }
     if (red) return { item, why }; // held: takes no slot
-    if (needsMain && repo.main === null) { why.push('waiting for the main check'); return { item, why }; } // no green SHA to branch from yet: takes no slot either
+    if (branch !== undefined && !health) { why.push(`waiting for the ${branch ?? 'main'} check`); return { item, why }; } // no green SHA to branch from yet: takes no slot either
     const before = ahead.get(item.repository) ?? 0;
     ahead.set(item.repository, before + 1);
     if (free === 0) why.push(`all ${Math.floor(maxParallel!)} slot${Math.floor(maxParallel!) === 1 ? "" : "s"} in use`);

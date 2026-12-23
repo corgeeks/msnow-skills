@@ -10,6 +10,7 @@ import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInp
 import type { Store } from './store.ts';
 import type { Bus } from './bus.ts';
 import type { Forge } from './forge.ts';
+import { bringsInto } from './template-feature.ts';
 import type { runSession } from './omp.ts';
 import type * as Worktrees from './worktrees.ts';
 import { GATE_ACTIONS, gateClass } from '../shared/gate-actions.ts';
@@ -804,10 +805,23 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
             await forge.commentPr(n, `Merge approved by the human: ${note}`);
             halt();
           }
+          // D-197: a bring-in lands as a merge commit, or, where the repository allows none, by a fast-forward push of the approved head to the
+          // feature branch the factory created (GitHub then marks the PR merged). Never a squash: it would not record that the base was merged.
+          const into = bringsInto(store, item(), r.base_branch);
+          const land = async () => {
+            if (into === undefined) await forge.mergePr(n, r.head_sha!);
+            else if ((await forge.mergeMethods()).includes('merge')) await forge.mergePr(n, r.head_sha!, { method: 'merge' });
+            else {
+              // The push bypasses GitHub: only the open PR the gate approved, still at that head and into that branch, lands.
+              const st = await forge.prState(n);
+              if (st.state !== 'OPEN' || st.headRefOid !== r.head_sha || st.baseRefName !== into) throw new Error(`PR #${n} is ${st.state} at ${st.headRefOid} into ${st.baseRefName}, not the approved head into ${into}`);
+              await forge.fastForward(r.head_sha!, into);
+            }
+          };
           // A forge error is retried (it may be transient, and the merge may have happened anyway). A conflict with a moved main is not
           // retried and does not fail the run: the row records that main, and the next step is a new round on the same branch and PR.
           for (let attempt = 0; ; attempt++) {
-            try { await forge.mergePr(n, r.head_sha!); break; } catch (e) {
+            try { await land(); break; } catch (e) {
               halt();
               const now = await forge.prState(n).catch(() => undefined);
               halt();
