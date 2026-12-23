@@ -304,7 +304,6 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null; a
     mergePr: rec('mergePr', (_n, sha) => { prState = 'MERGED'; mergedAt = sha; }),
     closePr: rec('closePr', () => { prState = 'CLOSED'; }),
     syncMain: rec('syncMain'),
-
     deleteRemoteBranch: rec('deleteRemoteBranch'),
   } as unknown as Forge;
   const prompts: { role: string; n: number; prompt: string }[] = [];
