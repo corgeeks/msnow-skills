@@ -99,8 +99,11 @@ export interface BatchItem {          // POST /api/items/batch input (import + C
 }
 export interface BatchResult { ids: Record<string, number>; created: string[]; skipped: string[] }
 export interface ItemSummary extends WorkItem { open_deps: number }   // GET /api/items
-/** `outputs`: a folder of committed artifacts on main (D-120) with its files and README.md text (capped at 256 KiB), or null when the item has none. */
-export interface ItemOutputs { dir: string; files: string[]; readme: string | null }
+/**
+ * `outputs`: the item's folder with its files (sorted, at most 50; `more` counts the rest) and README.md text (capped at 256 KiB), or null when it has none.
+ * `stored`: the folder the factory keeps (D-191), `dir` absolute, its files served by GET /api/items/:id/outputs/<path>; else a committed folder on main (D-126), `dir` repo-relative.
+ */
+export interface ItemOutputs { dir: string; files: string[]; more: number; readme: string | null; stored: boolean }
 /** `base`: the branch of `origin` a run of this item would be cut from and merged into, and whether it is the item's `own`, `inherited` from an ancestor, or the `repository` default. */
 export interface ItemDetail { item: WorkItem; deps: WorkItem[]; dependents: WorkItem[]; children: WorkItem[]; runs: Run[]; outputs: ItemOutputs | null; base?: { branch: string; from: 'own' | 'inherited' | 'repository' } }
 export interface RunDetail { run: Run; node_runs: NodeRun[]; gates: GateView[] }

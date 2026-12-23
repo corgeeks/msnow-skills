@@ -37,7 +37,7 @@ export const GATE_ACTIONS: Record<GateClass, Partial<Record<Direction, GateActio
     stop: act(CANCEL, 'reject', 'Closes the PR and ends the item: run and item cancelled, retro. Remote branch, staged artifacts, worktree and local branch are removed.', 'The PR close comment; kept on the gate record and in the brief.'),
   },
   research: { // D-179
-    forward: act('Accept', 'approve', 'Commits the run\'s artifact folder, unchanged and with all its files, to the base branch in one commit titled `<item title> (#<id>)`; no PR is opened and the branch is never pushed. Then retro. Item done; worktree and local branch are removed.', 'Kept on the gate record and in the brief.'),
+    forward: act('Accept', 'approve', 'Keeps the run\'s artifact folder, unchanged and with all its files, in the factory\'s state directory (`outputs/<id>/`); nothing is committed or pushed and no PR is opened. Then retro. Item done; worktree and local branch are removed.', 'Kept on the gate record and in the brief.'),
     back: act('Revise', 'changes', 'A new round on the same branch and worktree: build, the document check, a new second opinion (the builder answers a concern, then the check again), then a new research gate. Branch and worktree are kept; item stays active, run resumes.', 'Builder and reviewer prompts.', true),
     stop: act('Discard', 'reject', 'Ends the item: run and item cancelled, retro. Staged artifacts, worktree and local branch are removed; nothing was pushed.', 'Kept on the gate record and in the brief.'),
   },

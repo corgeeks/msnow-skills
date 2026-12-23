@@ -95,14 +95,14 @@ test('executor: a note from a closed learn gate is tagged with its action label'
   assert.match(buildExecutorPrompt({ ...exec, human_notes: humanNotes([g]) }), /## From the human\n\n- \(learn gate, Cancel item\) too vague/);
 });
 
-test('## Finished sibling outputs renders in the executor, reviewer and planner prompts only when non-empty', () => {
-  const sib = '- #3 Survey (template change) — PR none';
+test('## Finished outputs renders in the executor, reviewer and planner prompts only when non-empty, and says the files are read-only', () => {
+  const sib = '- #3 Survey (template research)\n  outputs: /s/outputs/3/ — README.md';
   const plan = { item_id: 1, title: 't', body: 'b', ancestors: '', human_notes: '', architecture_doc: null, previous_proposal: '', previous_attempt: 0, previous_decision: '', artifacts_dir: '/a', repositories: '', repository: '' };
   for (const build of [(v: string) => buildExecutorPrompt({ ...exec, sibling_outputs: v }), (v: string) => buildReviewerPrompt({ ...rev, sibling_outputs: v }), (v: string) => buildPlannerPrompt({ ...plan, sibling_outputs: v })]) {
-    assert.match(build(sib), /\n## Finished sibling outputs\n\nThese siblings are merged[^\n]*\n\n- #3 Survey \(template change\) — PR none\n/);
-    assert.doesNotMatch(build(''), /\n## Finished sibling outputs\n/);
+    assert.match(build(sib), /\n## Finished outputs\n\nThese finished items come before this one: its done siblings and the items it depends on\.[^\n]*you may read these files but not write them\.[^\n]*\n\n- #3 Survey \(template research\)\n  outputs: \/s\/outputs\/3\/ — README\.md\n/);
+    assert.doesNotMatch(build(''), /\n## Finished outputs\n/);
   }
-  assert.match(buildPlannerPrompt({ ...plan, sibling_outputs: sib }), /existing siblings' outputs gets its path/);
+  assert.match(buildPlannerPrompt({ ...plan, sibling_outputs: sib }), /existing outputs gets its path/);
   assert.match(buildPlannerPrompt({ ...plan, sibling_outputs: '' }), /must list it/); // the depends_on rule is not conditional
   assert.match(buildExecutorPrompt(exec), /committed instead, in `docs\/factory\/artifacts\/7-do-thing\/`/);
 });

@@ -22,7 +22,7 @@ async function setup(t: { after: (fn: () => unknown) => void }, withIndex = true
   const db = openDb(join(dir, 'f.db'));
   const store = createStore(db, bus);
   const served = repos ?? oneRepository(store, { root: dir, mainDir: join(dir, 'main'), config: DEFAULT_CONFIG });
-  const server = createApiServer({ store, bus, uiDir, maxParallel: 3, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts'), repos: () => served });
+  const server = createApiServer({ store, bus, uiDir, maxParallel: 3, config: DEFAULT_CONFIG, stateDir: dir, repos: () => served });
   assert.equal(server.listening, false);
   server.listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
@@ -653,7 +653,7 @@ test('decision by action maps through the table; a missing direction or note is 
 });
 
 test('GET /api/items/:id: outputs is the item\'s committed folder on main, null without one', async (t) => {
-  const { call, dir, store } = await setup(t);
+  const { call, base, dir, store } = await setup(t);
   const a = store.createItem({ title: 'Icon options' });
   const b = store.createItem({ title: 'Other' });
   const folder = join(dir, 'main', 'docs/factory/artifacts', `${a.id}-icon-options`);
@@ -661,8 +661,9 @@ test('GET /api/items/:id: outputs is the item\'s committed folder on main, null 
   writeFileSync(join(folder, 'README.md'), '# Hi\n\n- one\n');
   writeFileSync(join(folder, 'sub', 'option-1.svg'), '<svg/>');
   assert.deepEqual((await call('GET', `/api/items/${a.id}`)).json.outputs, {
-    dir: `docs/factory/artifacts/${a.id}-icon-options`, files: ['README.md', 'sub/option-1.svg'], readme: '# Hi\n\n- one\n',
+    dir: `docs/factory/artifacts/${a.id}-icon-options`, files: ['README.md', 'sub/option-1.svg'], more: 0, readme: '# Hi\n\n- one\n', stored: false,
   });
+  assert.equal((await fetch(`${base}/api/items/${a.id}/outputs/README.md`)).status, 404); // a legacy folder is not served
   assert.equal((await call('GET', `/api/items/${b.id}`)).json.outputs, null);
   writeFileSync(join(folder, 'README.md'), 'x'.repeat(300 << 10));
   assert.equal((await call('GET', `/api/items/${a.id}`)).json.outputs.readme.length, 256 << 10);
@@ -684,6 +685,53 @@ test('GET /api/items/:id: outputs are not read through a symlinked artifacts roo
   mkdirSync(join(root, `${b.id}-fifo`), { recursive: true });
   execFileSync('mkfifo', [join(root, `${b.id}-fifo`, 'README.md')]);
   assert.equal((await call('GET', `/api/items/${b.id}`)).json.outputs.readme, null);
+});
+
+test('GET /api/items/:id (D-191): outputs are the kept folder in the state directory before a legacy committed one; GET /api/items/:id/outputs/<path> serves its listed files', async (t) => {
+  const { call, base, dir, store } = await setup(t);
+  const a = store.createItem({ title: 'Kept' });
+  const kept = join(dir, 'outputs', String(a.id));
+  mkdirSync(join(kept, 'shots'), { recursive: true });
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 1, 2]);
+  writeFileSync(join(kept, 'README.md'), '# Kept\n');
+  writeFileSync(join(kept, 'shots', 'A · 2 repositories.png'), png);
+  writeFileSync(join(kept, 'page.html'), '<script>parent.x()</script>');
+  writeFileSync(join(kept, 'w.svg'), '<svg/>');
+  writeFileSync(join(kept, 'data.bin'), 'bin');
+  writeFileSync(join(dir, 'secret.txt'), 'secret');
+  symlinkSync(join(dir, 'secret.txt'), join(kept, 'leak.txt'));
+  mkdirSync(join(dir, 'main/docs/factory/artifacts', `${a.id}-kept`), { recursive: true }); // the legacy folder of the same item is not used
+  writeFileSync(join(dir, 'main/docs/factory/artifacts', `${a.id}-kept`, 'old.md'), '');
+  assert.deepEqual((await call('GET', `/api/items/${a.id}`)).json.outputs, {
+    dir: kept, files: ['README.md', 'data.bin', 'page.html', 'shots/A · 2 repositories.png', 'w.svg'], more: 0, readme: '# Kept\n', stored: true,
+  });
+
+  const get = (id: number, p: string) => fetch(`${base}/api/items/${id}/outputs/${p}`);
+  const image = await get(a.id, `shots/${encodeURIComponent('A · 2 repositories.png')}`);
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get('content-type'), 'image/png');
+  assert.equal(image.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(image.headers.get('content-security-policy'), null);
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), png);
+  for (const [p, type] of [['page.html', 'text/html'], ['w.svg', 'image/svg+xml']]) {
+    const r = await get(a.id, p);
+    assert.equal(r.headers.get('content-type'), type);
+    assert.match(r.headers.get('content-security-policy')!, /^sandbox(;|$)/);
+  }
+  const bin = await get(a.id, 'data.bin');
+  assert.equal(bin.headers.get('content-type'), 'application/octet-stream');
+  assert.match(bin.headers.get('content-disposition')!, /^attachment;/);
+  for (const p of ['leak.txt', '..%2F..%2Fsecret.txt', '%2E%2E/secret.txt', encodeURIComponent(join(kept, 'README.md')), 'shots%2F..%2FREADME.md', 'nope.md']) {
+    const r = await get(a.id, p);
+    assert.equal(r.status, 404, p);
+    assert.equal((await r.json() as any).error.code, 'not_found', p);
+  }
+
+  // A symlinked item folder is neither listed nor served: the item falls back to its legacy folder, here none.
+  const b = store.createItem({ title: 'Linked' });
+  symlinkSync(kept, join(dir, 'outputs', String(b.id)));
+  assert.equal((await call('GET', `/api/items/${b.id}`)).json.outputs, null);
+  assert.equal((await get(b.id, 'README.md')).status, 404);
 });
 
 const gitRepo = () => {

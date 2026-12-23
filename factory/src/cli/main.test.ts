@@ -33,7 +33,7 @@ before(async () => {
   db = openDb(path.join(dir, 'f.db'));
   store = createStore(db, bus);
   const served = oneRepository(store, { root: dir, mainDir: path.join(dir, 'main'), config: DEFAULT_CONFIG });
-  server = createApiServer({ store, bus, uiDir: path.join(dir, 'ui'), maxParallel: 2, config: DEFAULT_CONFIG, artifactsDir: path.join(dir, 'artifacts'), repos: () => served });
+  server = createApiServer({ store, bus, uiDir: path.join(dir, 'ui'), maxParallel: 2, config: DEFAULT_CONFIG, stateDir: dir, repos: () => served });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   port = String((server.address() as AddressInfo).port);
 });
@@ -217,7 +217,7 @@ test('status and show list Accept, Revise and Discard for a research gate (D-179
     assert.equal(await run(...args), 0, stderr);
     const lines = stdout.split('\n');
     const a = lines.slice(lines.findIndex((l) => l.includes(`gate #${gate.id} `)) + 1).filter((l) => l.startsWith('    ')).slice(0, 3);
-    assert.match(a[0], /^    forward  Accept: Commits the run's artifact folder/);
+    assert.match(a[0], /^    forward  Accept: Keeps the run's artifact folder/);
     assert.match(a[1], /^    back  Revise: .*\d+ build\/test attempts? allowed after this\. \(note → Builder and reviewer prompts\.\)$/);
     assert.match(a[2], /^    stop  Discard: /);
   }
@@ -522,7 +522,7 @@ test('watch <id> --report-status keeps a red main while health reports none, and
   // a second daemon view over the same store; its health reports no main (D-175 moved it per repository), so the persisted transitions decide
   const served = { root: os.tmpdir(), mainDir: os.tmpdir(), config: DEFAULT_CONFIG };
   const repos = { ...oneRepository(store, served), repositories: () => [{ name: 'hm', path: '/tmp/hm', main: null }] }; // registered, not yet checked
-  const px = createApiServer({ store, bus, uiDir: os.tmpdir(), maxParallel: 1, config: DEFAULT_CONFIG, artifactsDir: os.tmpdir(), repos: () => repos });
+  const px = createApiServer({ store, bus, uiDir: os.tmpdir(), maxParallel: 1, config: DEFAULT_CONFIG, stateDir: os.tmpdir(), repos: () => repos });
   await new Promise<void>((r) => px.listen(0, '127.0.0.1', r));
   const pp = String((px.address() as AddressInfo).port);
   const tty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
@@ -556,7 +556,7 @@ async function healthDaemon() {
     { name: 'sa', path: '/tmp/sa', main: { sha: 'abc1234def', status: 'red' as const, checked_at: '' } },
     { name: 'sb', path: '/tmp/sb', main: null, error: 'config\nbroken' },
   ];
-  const px = createApiServer({ store, bus, uiDir: os.tmpdir(), maxParallel: 1, config: DEFAULT_CONFIG, artifactsDir: os.tmpdir(), repos: () => ({ ...oneRepository(store, served), repositories }) });
+  const px = createApiServer({ store, bus, uiDir: os.tmpdir(), maxParallel: 1, config: DEFAULT_CONFIG, stateDir: os.tmpdir(), repos: () => ({ ...oneRepository(store, served), repositories }) });
   await new Promise<void>((r) => px.listen(0, '127.0.0.1', r));
   return { px, pp: String((px.address() as AddressInfo).port) };
 }

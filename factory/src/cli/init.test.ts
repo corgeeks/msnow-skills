@@ -253,7 +253,7 @@ async function daemonFor(root: string) {
   const dir = tmp('factory-daemon-');
   const bus = createBus();
   const store = createStore(openDb(path.join(dir, 'f.db')), bus);
-  const server = createApiServer({ store, bus, uiDir: path.join(dir, 'ui'), maxParallel: 1, config: DEFAULT_CONFIG, artifactsDir: path.join(dir, 'a'), repos: () => oneRepository(store, { root, mainDir: path.join(dir, 'm'), config: DEFAULT_CONFIG }) });
+  const server = createApiServer({ store, bus, uiDir: path.join(dir, 'ui'), maxParallel: 1, config: DEFAULT_CONFIG, stateDir: dir, repos: () => oneRepository(store, { root, mainDir: path.join(dir, 'm'), config: DEFAULT_CONFIG }) });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   return { server, port: String((server.address() as AddressInfo).port) };
 }

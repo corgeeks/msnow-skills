@@ -4,7 +4,9 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { prTitle, ingest, MAX_FILE, MAX_FILES, slug, artifactDir, findArtifactDir, listArtifactFiles, siblingOutputs, RESEARCH, DECISION, DESIGN } from './artifacts.ts';
+import { execFileSync } from 'node:child_process';
+import { prTitle, ingest, MAX_FILE, MAX_FILES, slug, artifactDir, findArtifactDir, listArtifactFiles, priorOutputs, outputDir, storeFromCommit, storedOutputs, storedFile, RESEARCH, DECISION, DESIGN } from './artifacts.ts';
+import { git } from './git.ts';
 import { openDb } from './db.ts';
 import { createBus } from './bus.ts';
 import { createStore } from './store.ts';
@@ -352,19 +354,25 @@ test('listArtifactFiles: recursive, sorted, capped at 50', (t) => {
   assert.equal(listArtifactFiles(root, 'a').length, 50);
 });
 
-test('siblingOutputs: done siblings only, with PR and files; not self, other parents\' children or a root', (t) => {
+test('priorOutputs (D-191): done siblings and done dependencies, deduplicated in id order, with PR and files; a stored folder by its absolute path, else the legacy committed one', (t) => {
   const { root } = dirs(t);
+  const state = join(root, 'state');
   const db = openDb(join(root, 'f.db'));
   t.after(() => db.close());
   const store = createStore(db, createBus());
   const p = store.createItem({ title: 'p', body: '' });
   const q = store.createItem({ title: 'q', body: '' });
-  const mk = (title: string, parent_id: number, status: 'done' | 'ready' = 'done') => store.createItem({ title, body: '', parent_id, status });
+  const mk = (title: string, parent_id: number | null, status: 'done' | 'ready' = 'done', template?: 'research') => store.createItem({ title, body: '', parent_id, status, template });
   const a = mk('Survey API\n## Injected *x*', p.id);
   const b = mk('No output', p.id);
+  const research = mk('Research', p.id, 'done', 'research');
   const self = mk('Me', p.id, 'ready');
   const pending = mk('Pending', p.id, 'ready');
   const other = mk('Other', q.id);
+  const cousin = mk('Depended on', q.id); // another parent: listed only as a dependency
+  store.addDep(self.id, cousin.id);
+  store.addDep(self.id, a.id); // a sibling and a dependency: listed once
+  store.addDep(self.id, pending.id); // not done: not listed
   let attempt = 0;
   const mkRun = (item_id: number, status: 'completed' | 'failed', pr_url: string) => {
     const r = store.createRun({ item_id, template: 'change', attempt: ++attempt });
@@ -376,14 +384,85 @@ test('siblingOutputs: done siblings only, with PR and files; not self, other par
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'decision.md'), ''); writeFileSync(join(dir, 'notes.md'), ''); writeFileSync(join(dir, 'a\nb.md'), '');
   mkdirSync(join(root, 'docs/factory/artifacts', `${other.id}-other`), { recursive: true });
-  assert.equal(siblingOutputs(store, root, self), [
+  for (const [id, files] of [[research.id, ['README.md', 'raw/A · 2.png']], [cousin.id, ['README.md']]] as const) {
+    for (const f of files) { mkdirSync(join(outputDir(state, id), f, '..'), { recursive: true }); writeFileSync(join(outputDir(state, id), f), ''); }
+  }
+  // a stored folder wins over a legacy one of the same item
+  mkdirSync(join(root, 'docs/factory/artifacts', `${research.id}-legacy`), { recursive: true });
+  const lines = [
     `- #${a.id} Survey API \\#\\# Injected \\*x\\* (template change) — PR https://x/pr/2`,
     `  outputs: docs/factory/artifacts/${a.id}-renamed/ — "a\\nb.md", decision.md, notes.md`,
-    `- #${b.id} No output (template change) — PR none`,
-  ].join('\n'));
-  assert.equal(siblingOutputs(store, root, p), '');
-  assert.equal(siblingOutputs(store, root, mk('Lone', mk('Parent', q.id, 'ready').id, 'ready')), '');
-  void pending;
+    `- #${b.id} No output (template change)`,
+    `- #${research.id} Research (template research)`,
+    `  outputs: ${state}/outputs/${research.id}/ — README.md, "raw/A · 2.png"`,
+    `- #${cousin.id} Depended on (template change)`,
+    `  outputs: ${state}/outputs/${cousin.id}/ — README.md`,
+  ];
+  assert.equal(priorOutputs(store, state, root, self), lines.join('\n'));
+  // an unrelated root item that only depends on the research item lists it too
+  const unrelated = mk('Unrelated', null, 'ready');
+  store.addDep(unrelated.id, research.id);
+  assert.equal(priorOutputs(store, state, root, unrelated), lines.slice(3, 5).join('\n'));
+  assert.equal(priorOutputs(store, state, root, p), '');
+  assert.equal(priorOutputs(store, state, root, mk('Lone', mk('Parent', q.id, 'ready').id, 'ready')), '');
+});
+
+/** A clone with one commit holding folder `dir`: names with spaces and non-ASCII, a nested file, a symlink and a file outside it. */
+function commitFolder(t: TestContext) {
+  const { root } = dirs(t);
+  const repo = join(root, 'repo');
+  mkdirSync(join(repo, 'docs/x/raw'), { recursive: true });
+  git(root, ['init', '-q', '-b', 'main', repo]);
+  writeFileSync(join(repo, 'docs/x/README.md'), '# R\n');
+  writeFileSync(join(repo, 'docs/x/A · 2 repositories.png'), 'png');
+  writeFileSync(join(repo, 'docs/x/raw/r.csv'), '1\n');
+  writeFileSync(join(repo, 'outside.md'), 'no');
+  symlinkSync('README.md', join(repo, 'docs/x/link.md'));
+  git(repo, ['add', '-A']);
+  git(repo, ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'x']);
+  return { root, repo, state: join(root, 'state'), sha: git(repo, ['rev-parse', 'HEAD']) };
+}
+
+test('storeFromCommit (D-191): the folder as it is at the commit, regular files only, replacing an earlier attempt; a re-run after a crash ends the same', (t) => {
+  const { repo, state, sha } = commitFolder(t);
+  writeFileSync(join(repo, 'docs/x/README.md'), 'uncommitted\n'); // the commit, not the worktree
+  const files = ['A · 2 repositories.png', 'README.md', 'raw/r.csv'];
+  mkdirSync(join(outputDir(state, 7), 'old'), { recursive: true }); // an earlier attempt's folder
+  writeFileSync(join(outputDir(state, 7), 'old', 'gone.md'), '');
+  mkdirSync(join(state, 'outputs', '.tmp-7-dead'), { recursive: true }); // left by a crash
+  mkdirSync(join(state, 'outputs', '.tmp-70-other'), { recursive: true }); // another item's
+  assert.equal(storeFromCommit(state, repo, sha, 'docs/x', 7), outputDir(state, 7));
+  assert.deepEqual(storedOutputs(state, 7), { dir: outputDir(state, 7), files, more: 0 });
+  assert.equal(readFileSync(join(outputDir(state, 7), 'README.md'), 'utf8'), '# R\n');
+  assert.deepEqual(readdirSync(join(state, 'outputs')).sort(), ['.tmp-70-other', '7']);
+  storeFromCommit(state, repo, sha, 'docs/x', 7); // a re-run
+  assert.deepEqual(storedOutputs(state, 7)!.files, files);
+  assert.equal(storedFile(state, 7, 'A · 2 repositories.png')!.toString(), 'png');
+});
+
+test('storedOutputs (D-191): a symlink or FIFO in the folder is neither listed nor served, a symlinked outputs or item folder is not followed, and the listing is capped', (t) => {
+  const { root, repo, state, sha } = commitFolder(t);
+  storeFromCommit(state, repo, sha, 'docs/x', 1);
+  const d = outputDir(state, 1);
+  symlinkSync(join(repo, 'outside.md'), join(d, 'leak.md'));
+  symlinkSync(join(repo, 'docs'), join(d, 'leakdir'));
+  execFileSync('mkfifo', [join(d, 'fifo')]);
+  assert.deepEqual(storedOutputs(state, 1)!.files, ['A · 2 repositories.png', 'README.md', 'raw/r.csv']);
+  for (const p of ['leak.md', 'leakdir/x/README.md', 'fifo', '../1/README.md', `${d}/README.md`]) assert.equal(storedFile(state, 1, p), undefined, p);
+  symlinkSync(d, outputDir(state, 2)); // a symlinked item folder
+  assert.equal(storedOutputs(state, 2), null);
+  const other = join(root, 'other');
+  mkdirSync(join(other, '3'), { recursive: true });
+  writeFileSync(join(other, '3', 'secret.md'), '');
+  const state2 = join(root, 'state2');
+  mkdirSync(state2);
+  symlinkSync(other, join(state2, 'outputs')); // a symlinked outputs root
+  assert.equal(storedOutputs(state2, 3), null);
+  assert.throws(() => storeFromCommit(state2, repo, sha, 'docs/x', 3), /is a symlink/);
+  for (let n = 0; n < MAX_FILES + 5; n++) writeFileSync(join(d, `f${String(n).padStart(2, '0')}`), '');
+  const s = storedOutputs(state, 1)!;
+  assert.equal(s.files.length, MAX_FILES);
+  assert.equal(s.more, 8);
 });
 
 test('prTitle: a Conventional Commit item title keeps its prefix, with the item id after it; any other title is `#id title`', () => {

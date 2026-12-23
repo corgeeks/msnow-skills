@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { createForge } from './forge.ts';
 import { createQueue, DAEMON_COMMIT_FLAGS, git } from './git.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
@@ -184,69 +184,4 @@ test('a base branch other than main: the main worktree tracks it, the PR targets
   assert.equal(readFileSync(join(s.mainWorktree, 'feature.txt'), 'utf8'), 'hello\n');
   assert.equal(git(s.mainWorktree, ['log', '-1', '--format=%s']), 'feat: x (#1)');
   assert.equal(git(s.root, ['rev-parse', 'origin/main']), main); // main is untouched
-});
-
-/** A pre-push hook that pushes a foreign commit to origin/main first, once or on every push: the factory's push is then non-fast-forward. */
-function racingHook(s: ReturnType<typeof setup>, everyTime: boolean) {
-  const marker = join(s.dir, 'hook-ran');
-  writeFileSync(join(s.root, '.git', 'hooks', 'pre-push'), `#!/bin/sh
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
-${everyTime ? '' : `[ -e '${marker}' ] && exit 0\n`}touch '${marker}'
-d=$(mktemp -d)
-git clone -q '${s.origin}' "$d/c" && cd "$d/c" &&
-  git -c user.name=x -c user.email=x@localhost -c commit.gpgsign=false commit -q --allow-empty -m "foreign $$" &&
-  git push -q origin HEAD:main
-rm -rf "$d"
-exit 0
-`, { mode: 0o755 });
-}
-
-test('commitDir (D-179) commits the folder as it is at the sha, all files and nothing else, retrying a non-fast-forward push once', async () => {
-  using s = setup();
-  await s.forge.ensureMainWorktree();
-  const { wt } = makeBranch(s, 'outside.txt');
-  const dir = 'docs/a';
-  for (const [p, c] of [['README.md', '# r\n'], ['raw/x.csv', '1\n']]) {
-    mkdirSync(dirname(join(wt, dir, p)), { recursive: true });
-    writeFileSync(join(wt, dir, p), c);
-  }
-  git(wt, ['add', '.']);
-  git(wt, [...DAEMON_COMMIT_FLAGS, 'commit', '-m', 'doc']);
-  const sha = git(wt, ['rev-parse', 'HEAD']);
-  racingHook(s, false);
-  await s.forge.commitDir(sha, dir, 'Survey (#7)');
-  git(s.root, ['fetch', '-q', 'origin']);
-  assert.deepEqual(git(s.root, ['log', '-2', '--format=%s', 'origin/main']).split('\n').map((x) => x.replace(/\d+$/, '')), ['Survey (#7)', 'foreign ']);
-  assert.equal(git(s.root, ['diff', '--name-only', 'origin/main~1', 'origin/main']), `${dir}/README.md\n${dir}/raw/x.csv`);
-  assert.equal(git(s.root, ['rev-parse', `origin/main:${dir}`]), git(s.root, [`rev-parse`, `${sha}:${dir}`]));
-  assert.equal(git(s.mainWorktree, ['rev-parse', 'HEAD']), git(s.root, ['rev-parse', 'origin/main']));
-  const tip = git(s.root, ['rev-parse', 'origin/main']);
-  await s.forge.commitDir(sha, dir, 'Survey (#7)'); // a re-run after the push commits nothing
-  git(s.root, ['fetch', '-q', 'origin']);
-  assert.equal(git(s.root, ['rev-parse', 'origin/main']), tip);
-});
-
-test('commitDir (D-179) gives up after the second non-fast-forward', async () => {
-  using s = setup();
-  await s.forge.ensureMainWorktree();
-  const { sha } = makeBranch(s, 'b.md');
-  racingHook(s, true);
-  await assert.rejects(s.forge.commitDir(sha, 'b.md', 'B (#8)'), /rejected|fetch first|non-fast-forward/);
-  git(s.root, ['fetch', '-q', 'origin']);
-  assert.ok(!git(s.root, ['log', '--format=%s', 'origin/main']).includes('B (#8)'));
-});
-
-test('commitDir (D-179) refuses to replace a folder someone else changed on the base since the run forked', async () => {
-  using s = setup();
-  await s.forge.ensureMainWorktree();
-  const { sha } = makeBranch(s, 'c.md');
-  const other = join(s.dir, 'other');
-  git(s.dir, ['clone', s.origin, other]);
-  writeFileSync(join(other, 'c.md'), 'theirs\n');
-  git(other, ['add', '.']);
-  git(other, [...DAEMON_COMMIT_FLAGS, 'commit', '-m', 'theirs']);
-  git(other, ['push', 'origin', 'main']);
-  await assert.rejects(s.forge.commitDir(sha, 'c.md', 'C (#9)'), /changed on main since the run forked/);
-  git(s.root, ['fetch', '-q', 'origin']);
-  assert.equal(git(s.root, ['show', 'origin/main:c.md']), 'theirs');
 });

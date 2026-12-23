@@ -121,7 +121,7 @@ export async function setupFactory(t: TestContext, opts: { script?: Script; base
   const ghState = (dir: string) => join(dir, 'gh.json');
   const forges = new Map<string, Forge>(); // the forge each repository was last opened with
   // The current engine: a test may replace f.engine (a restart).
-  const server = createApiServer({ store, bus, uiDir: join(T, 'ui'), maxParallel: config.loop.maxParallel, config, artifactsDir: join(state, 'artifacts'), repos: () => f.engine });
+  const server = createApiServer({ store, bus, uiDir: join(T, 'ui'), maxParallel: config.loop.maxParallel, config, stateDir: state, repos: () => f.engine });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const port = (server.address() as AddressInfo).port;

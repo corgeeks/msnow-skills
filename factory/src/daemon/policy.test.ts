@@ -399,6 +399,13 @@ const STATE_TABLE: Row[] = [
   ['build', ['write', { path: `${STATE}/repos/other/main/README.md`, content: '' }], USER_DIR],
   ['build', `cp a.ts ${STATE}/repos/other/main/a.ts`, USER_DIR],
   ['build', `rm -rf ${STATE}/repos/*/main`, USER_DIR],
+  // D-191: the items' kept outputs, which prompts list for reading: read, never written
+  ['all', ['read', { path: `${STATE}/outputs/12/README.md` }], 'allow'],
+  ['all', `cat "${STATE}/outputs/12/A · 2 repositories.md" && ls ${STATE}/outputs/12/`, 'allow'],
+  ['build', ['write', { path: `${STATE}/outputs/12/README.md`, content: '' }], USER_DIR],
+  ['build', ['edit', { input: `[${STATE}/outputs/12/README.md#1A2B]\nPUT 1.=1:\n+x\n` }], USER_DIR],
+  ['build', `echo x >> ${STATE}/outputs/12/README.md`, USER_DIR],
+  ['build', `rm -rf ${STATE}/outputs/12`, USER_DIR],
   // another run's staging dir, and the artifact store's blobs
   ['build', `cp a.png ${STATE}/artifacts/runs/8/`, USER_DIR],
   ['build', `rm -rf ${STATE}/artifacts/blobs`, USER_DIR],

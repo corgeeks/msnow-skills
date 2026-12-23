@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
+import { git, gitBlob } from './git.ts';
 import type { Store } from './store.ts';
 import type { ItemOutputs, WorkItem } from '../shared/types.ts';
 
@@ -26,7 +27,7 @@ export interface Generated { name: string; data: Buffer | null }
 export interface Ingested { files: IngestedFile[]; skipped: { name: string; reason: string }[] }
 
 /** Reads at most `limit` bytes of a regular file without following a final symlink; undefined if it is not one (or changed since lstat). */
-function readRegular(path: string, limit: number): Buffer | undefined {
+export function readRegular(path: string, limit: number): Buffer | undefined {
   let fd: number;
   try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch (e) {
     if (['ELOOP', 'ENOENT', 'ENXIO'].includes((e as NodeJS.ErrnoException).code ?? '')) return undefined;
@@ -128,7 +129,7 @@ export function ingest(stagingDir: string, blobsDir: string, generated: Generate
   return out;
 }
 
-// D-120: what a finished item commits under `docs/factory/artifacts/<id>-<slug>/` reaches its later siblings by path.
+// D-120: what a finished item commits under `docs/factory/artifacts/<id>-<slug>/` reaches its later siblings by path (a research item's is kept in the state directory instead, D-191).
 const ARTIFACTS = 'docs/factory/artifacts';
 
 /**
@@ -166,43 +167,125 @@ export function findArtifactDir(cwd: string, id: number): string | undefined {
   } catch { return undefined; }
 }
 
-/** Files under `dir` (relative to `cwd`), relative to `dir`, sorted, at most MAX_FILES. */
-export function listArtifactFiles(cwd: string, dir: string): string[] {
-  try {
-    return readdirSync(join(cwd, dir), { recursive: true, withFileTypes: true })
-      .filter((e) => e.isFile()).map((e) => join(e.parentPath, e.name).slice(join(cwd, dir).length + 1)).sort().slice(0, MAX_FILES);
-  } catch { return []; }
+/** The regular files under absolute `abs`, relative to it, sorted: at most MAX_FILES, and the count of the rest. A symlink, FIFO or other non-regular entry is neither listed nor followed. */
+function listing(abs: string): { files: string[]; more: number } {
+  const all: string[] = [];
+  // Not `readdirSync(..., { recursive: true })`: it descends into symlinked directories.
+  const walk = (rel: string) => {
+    for (const e of readdirSync(join(abs, rel), { withFileTypes: true })) {
+      const p = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile()) all.push(p);
+    }
+  };
+  try { walk(''); } catch { return { files: [], more: 0 }; }
+  all.sort();
+  return { files: all.slice(0, MAX_FILES), more: Math.max(0, all.length - MAX_FILES) };
 }
 
-/** Markdown lines for the done siblings of `item` (same parent), in id order; '' for a root item or when none is done. */
-export function siblingOutputs(store: Store, cwd: string, item: WorkItem): string {
-  if (item.parent_id === null) return '';
-  return store.getChildren(item.parent_id).filter((s) => s.id !== item.id && s.status === 'done').map((s) => {
-    const pr = store.listRuns({ item_id: s.id }).findLast((r) => r.status === 'completed')?.pr_url ?? 'none';
-    const dir = findArtifactDir(cwd, s.id);
-    return `- #${s.id} ${oneLine(s.title)} (template ${s.template}) — PR ${pr}` + (dir ? `\n  outputs: ${literal(`${dir}/`)} — ${listArtifactFiles(cwd, dir).map(literal).join(', ')}` : '');
+/** Files under `dir` (relative to `cwd`), relative to `dir`, sorted, at most MAX_FILES. */
+export const listArtifactFiles = (cwd: string, dir: string): string[] => listing(join(cwd, dir)).files;
+
+// D-191: what an item keeps lives in the state directory, `outputs/<id>/`, shared by every repository (item ids are global).
+// Nothing the factory does deletes it; a later Accept of the same item replaces it.
+const OUTPUTS = 'outputs';
+/** The absolute folder item `id` keeps its outputs in. */
+export const outputDir = (stateDir: string, id: number): string => resolve(stateDir, OUTPUTS, String(id));
+
+/**
+ * Copies folder `dir` exactly as it is in commit `sha` of the clone at `root` into `outputDir(stateDir, id)`, replacing an earlier attempt's folder.
+ * Regular-file blobs only: a symlink or submodule entry is left out. The copy is written into `outputs/.tmp-<id>-<random>` and renamed into place,
+ * so the folder is never half-written; leftovers of an earlier crashed attempt are removed first, so a re-run ends with the same folder.
+ */
+export function storeFromCommit(stateDir: string, root: string, sha: string, dir: string, id: number): string {
+  const outputs = resolve(stateDir, OUTPUTS);
+  mkdirSync(outputs, { recursive: true });
+  if (symlinked(outputs)) throw new Error(`${outputs} is a symlink; outputs are not written through it`);
+  for (const e of readdirSync(outputs)) if (e.startsWith(`.tmp-${id}-`) || e.startsWith(`.old-${id}-`)) rmSync(join(outputs, e), { recursive: true, force: true });
+  const rand = randomBytes(6).toString('hex');
+  const tmp = join(outputs, `.tmp-${id}-${rand}`);
+  mkdirSync(tmp);
+  try {
+    for (const e of git(root, ['ls-tree', '-r', '-z', sha, '--', `:(literal)${dir}/`], { raw: true, maxBuffer: 64 << 20 }).split('\0')) {
+      const m = /^100(?:644|755) blob ([0-9a-f]+)\t([\s\S]*)$/.exec(e);
+      if (!m) continue;
+      const rel = m[2].slice(dir.length + 1);
+      if (rel.split('/').some((p) => p === '' || p === '.' || p === '..')) continue; // git never stores these; a crafted tree must not leave the folder
+      const data = gitBlob(root, m[1], MAX_TOTAL);
+      if (!data) throw new Error(`${m[2]} is over ${MAX_TOTAL >> 20} MiB`);
+      mkdirSync(dirname(join(tmp, rel)), { recursive: true });
+      writeFileSync(join(tmp, rel), data, { flag: 'wx' });
+    }
+    const final = outputDir(stateDir, id);
+    const old = lstatSync(final, { throwIfNoEntry: false }) ? join(outputs, `.old-${id}-${rand}`) : undefined;
+    if (old) renameSync(final, old); // a symlink of that name is moved aside, never followed
+    renameSync(tmp, final);
+    if (old) rmSync(old, { recursive: true, force: true });
+    return final;
+  } catch (e) { rmSync(tmp, { recursive: true, force: true }); throw e; }
+}
+
+/** Item `id`'s stored folder (absolute) and its files; null when it has none, or `outputs` or the folder is a symlink or not a directory. */
+export function storedOutputs(stateDir: string, id: number): { dir: string; files: string[]; more: number } | null {
+  const dir = outputDir(stateDir, id);
+  try {
+    if (symlinked(resolve(stateDir, OUTPUTS), dir) || !lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return null;
+  } catch { return null; }
+  return { dir, ...listing(dir) };
+}
+
+/** A listed file of item `id`'s stored folder, by its path in the folder; undefined for any path not listed (`..`, absolute, a symlink) or a file over MAX_FILE. */
+export const storedFile = (stateDir: string, id: number, path: string): Buffer | undefined => {
+  const s = storedOutputs(stateDir, id);
+  return s?.files.includes(path) ? readRegular(join(s.dir, path), MAX_FILE) : undefined;
+};
+
+/**
+ * D-191: Markdown lines for the finished items `item` builds on: every `done` sibling (same non-null parent) and every `done` item it depends on
+ * (any parent, any repository), deduplicated, in id order. Each has its title, template, PR URL if any, and its stored folder (absolute) with its
+ * files, else its legacy committed folder `docs/factory/artifacts/<id>-*` in `cwd`. Paths only, never contents. '' when there are none.
+ */
+export function priorOutputs(store: Store, stateDir: string, cwd: string, item: WorkItem): string {
+  const prior = new Map<number, WorkItem>();
+  for (const s of [...(item.parent_id === null ? [] : store.getChildren(item.parent_id)), ...store.getDeps(item.id)]) {
+    if (s.id !== item.id && s.status === 'done') prior.set(s.id, s);
+  }
+  return [...prior.values()].sort((a, b) => a.id - b.id).map((s) => {
+    const pr = store.listRuns({ item_id: s.id }).findLast((r) => r.status === 'completed')?.pr_url;
+    const stored = storedOutputs(stateDir, s.id);
+    const legacy = stored ? undefined : findArtifactDir(cwd, s.id);
+    const out = stored ?? (legacy ? { dir: legacy, ...listing(join(cwd, legacy)) } : undefined);
+    return `- #${s.id} ${oneLine(s.title)} (template ${s.template})${pr ? ` — PR ${pr}` : ''}`
+      + (out ? `\n  outputs: ${literal(`${out.dir}/`)} — ${out.files.map(literal).join(', ')}${out.more ? `, and ${out.more} more` : ''}` : '');
   }).join('\n');
 }
 
 export const MAX_README = 256 << 10;
 
-/** Item `id`'s committed folder under `mainDir` with its files and README.md (regular file only, first 256 KiB), or null when it has no folder or a path component of it is a symlink (D-126). */
-export function itemOutputs(mainDir: string, id: number): ItemOutputs | null {
-  const dir = findArtifactDir(mainDir, id);
-  if (!dir) return null;
+/** README.md at `path` as a regular file only, first 256 KiB; null for none, a symlink or a FIFO (opened non-blocking, so a FIFO cannot stall the daemon). */
+function readReadme(path: string): string | null {
+  try {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      if (!fstatSync(fd).isFile()) return null;
+      const buf = Buffer.alloc(MAX_README);
+      return buf.toString('utf8', 0, readSync(fd, buf, 0, MAX_README, 0));
+    } finally { closeSync(fd); }
+  } catch { return null; }
+}
+
+/**
+ * Item `id`'s outputs with their files and README.md: its stored folder (D-191), else its legacy committed folder under `mainDir` (D-126),
+ * else null. The legacy folder is neither listed nor read when a path component of it is a symlink.
+ */
+export function itemOutputs(stateDir: string, mainDir: string | undefined, id: number): ItemOutputs | null {
+  const s = storedOutputs(stateDir, id);
+  if (s) return { ...s, readme: readReadme(join(s.dir, 'README.md')), stored: true };
+  const dir = mainDir === undefined ? undefined : findArtifactDir(mainDir, id);
+  if (mainDir === undefined || !dir) return null;
   const parts = dir.split('/');
   if (symlinked(...parts.map((_, i) => join(mainDir, ...parts.slice(0, i + 1))))) return null; // never list or read outside the worktree
-  let readme: string | null = null;
-  try {
-    const fd = openSync(join(mainDir, dir, 'README.md'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); // O_NONBLOCK: a FIFO must not block the daemon
-    try {
-      if (fstatSync(fd).isFile()) {
-        const buf = Buffer.alloc(MAX_README);
-        readme = buf.toString('utf8', 0, readSync(fd, buf, 0, MAX_README, 0));
-      }
-    } finally { closeSync(fd); }
-  } catch { /* no README, a symlink or a FIFO: none */ }
-  return { dir, files: listArtifactFiles(mainDir, dir), readme };
+  return { dir, ...listing(join(mainDir, dir)), readme: readReadme(join(mainDir, dir, 'README.md')), stored: false };
 }
 
 // D-121: an artifact template is the `change` loop whose deliverable is the committed folder `artifactDir(item)`, not code.
@@ -213,8 +296,8 @@ export interface ArtifactProfile {
   reviewFocus: string;
   /** Pure: why the branch fails the check, [] if it passes. `changedFiles` are repo-relative; `readFile` returns undefined for a file that is missing or not a regular file. */
   checkArtifact(changedFiles: string[], readFile: (path: string) => string | undefined, dir: string): string[];
-  /** D-179: the loop ends at a `research` gate, whose Accept commits the folder to the base branch: no PR, no merge gate, the branch is never pushed. */
-  commitOnAccept?: true;
+  /** D-179, D-191: the loop ends at a `research` gate, whose Accept keeps the folder in the state directory (`storeFromCommit`): nothing is committed or pushed, no PR, no merge gate. */
+  keepOnAccept?: true;
   /**
    * D-122: an options phase ahead of the loop (options draft → decision gate): the session's brief, the check its committed draft must pass,
    * and the gate: its `kind`, its question, and its recommendation from the draft README and the names of the files beside it.
@@ -258,7 +341,7 @@ export const RESEARCH: ArtifactProfile = {
   brief: 'research',
   reviewFocus: 'This is a research item. Its deliverable is the document `{{artifact_dir}}/README.md`, with any supporting files beside it, not code: do not review code. Read it against its sources: open the `path:line`s and URLs; read a cited command before running it, rerun it only if it is a safe read-only check, and otherwise say you could not verify it. Tell the human about claims that cite no source or a source that does not say what is claimed, citations you could not verify, findings the question needs but the document lacks, confidence stated higher than the evidence supports, a recommendation that does not follow from the findings, and changes outside `{{artifact_dir}}/` or beyond the question.',
   checkArtifact: folderCheck(['## Question', '## Findings', '## Options and implications', '## Confidence and unknowns', '## Recommendation']),
-  commitOnAccept: true,
+  keepOnAccept: true,
 };
 
 /** D-122: the decision log a decision ADR may add its entry to. */

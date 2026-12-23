@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { main } from '../cli/main.ts';
@@ -365,7 +365,44 @@ test('e2e', { concurrency: 1 }, async (t) => {
     await waitFor(() => f.store.getItem(item.id).status === 'done');
   });
 
-  await t.test('composition: a plan item splits into research, decision and change; each reaches the next through Finished sibling outputs', async (t) => {
+  await t.test('research (D-191): Accept keeps the folder in the state directory; origin, its branches and the forge\'s PRs are untouched; the folder survives the worktree and a restart', async (t) => {
+    const readme = '# Survey\n\n## Question\n\n## Findings\n\n## Options and implications\n\n## Confidence and unknowns\n\n## Recommendation\n';
+    const script: Script = (c) => c.role === 'build'
+      ? writes({ [`${outputDir(c.prompt)}/README.md`]: readme, [`${outputDir(c.prompt)}/A · 2 repositories.png`]: 'png' })
+      : defaultScript(c);
+    const f = await setupFactory(t, { script });
+    const remote = () => {
+      f.git(['fetch', '-q', '--prune', 'origin']);
+      return { log: f.git(['log', '--format=%H %s', 'origin/main']), heads: f.git(['ls-remote', '--heads', 'origin']), prs: JSON.stringify(f.gh().prs) };
+    };
+    const before = remote();
+    const item = f.store.createItem({ title: 'Survey the options', body: 'b', template: 'research', repository_id: f.repository.id });
+    f.store.transitionItem(item.id, 'draft', 'ready');
+    f.store.transitionItem(item.id, 'ready', 'queued');
+    const gate = await openGate(f);
+    assert.equal(gate.kind, 'research');
+    const kept = join(f.state, 'outputs', String(item.id));
+    assert.ok(gate.question.endsWith(`in the factory (${kept}); nothing is committed.`), gate.question);
+    const worktree = f.store.getRun(gate.run_id).worktree!;
+    await f.decide(gate.id, 'approve'); // no Conventional Commit title needed: nothing is committed
+    await waitFor(() => f.store.getRun(gate.run_id).status === 'completed' && !existsSync(worktree));
+    assert.equal(f.store.getItem(item.id).status, 'done');
+    assert.deepEqual(remote(), before);
+    const files = ['A · 2 repositories.png', 'README.md'];
+    assert.deepEqual(readdirSync(kept).sort(), files);
+    assert.equal(readFileSync(join(kept, 'README.md'), 'utf8'), readme);
+
+    await f.engine.stop();
+    f.engine = f.newEngine();
+    await f.engine.start();
+    assert.deepEqual(readdirSync(kept).sort(), files);
+    const detail = await (await fetch(`${f.base}/api/items/${item.id}`)).json() as { outputs: { dir: string; files: string[]; stored: boolean } };
+    assert.deepEqual([detail.outputs.dir, detail.outputs.files, detail.outputs.stored], [kept, files, true]);
+    assert.equal(await (await fetch(`${f.base}/api/items/${item.id}/outputs/${encodeURIComponent(files[0])}`)).text(), 'png');
+    assert.deepEqual(remote(), before);
+  });
+
+  await t.test('composition: a plan item splits into research, decision and change; each reaches the next through Finished outputs', async (t) => {
     const child = (title: string, template: string, depends_on: number[]) => ({ title, body: `**Do:** ${title}`, tier: 'light', template, depends_on });
     const plan = { summary: 'research, decide, build', children: [child('Survey the options', 'research', []), child('Pick an approach', 'decision', [0]), child('Build the approach', 'change', [1])] };
     const README = (...parts: string[]) => parts.join('\n\n') + '\n';
@@ -397,7 +434,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     const rg = await nextGate('research'); // D-179: a research gate, no PR
     assert.equal(rg.pr_number ?? null, null);
     const research = outputDir(await build(1));
-    // The API shows the folder from the checked commit, so a later change in the worktree does not alter what Accept commits.
+    // The API shows the folder from the checked commit, so a later change in the worktree does not alter what Accept keeps.
     const api = async (path: string, init?: RequestInit) => fetch(`${f.base}${path}`, init);
     const view = (await (await api('/api/gates?open=1')).json() as { id: number; document?: { dir: string; readme: string | null; files: { path: string }[] } }[]).find((g) => g.id === rg.id)!;
     assert.equal(view.document!.dir, research);
@@ -405,16 +442,11 @@ test('e2e', { concurrency: 1 }, async (t) => {
     const readme = await (await api(`/api/gates/${rg.id}/files/README.md`)).text();
     writeFileSync(join(f.store.getRun(rg.run_id).worktree!, research, 'README.md'), 'changed after the gate\n');
     assert.equal(await (await api(`/api/gates/${rg.id}/files/README.md`)).text(), readme);
-    // Accept refuses a title that is no Conventional Commit; the gate stays open for a retitle.
-    const refused = await f.rawDecide(rg.id, 'approve');
-    assert.equal(refused.status, 400);
-    assert.match(refused.json.error!.message, /not a Conventional Commit subject/);
-    const retitled = await api(`/api/items/${kids[0].id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'docs: survey the options' }) });
-    assert.equal(retitled.status, 200);
     await f.decide(rg.id, 'approve');
-    await waitFor(() => inMain().includes(`${research}/README.md`));
-    assert.equal(f.git(['log', '-1', '--format=%s', 'origin/main', '--', research]), `docs: survey the options (#${kids[0].id})`);
-    assert.equal(f.git(['show', `origin/main:${research}/README.md`]) + '\n', readme);
+    const kept = join(f.state, 'outputs', String(kids[0].id));
+    await waitFor(() => f.store.getItem(kids[0].id).status === 'done');
+    assert.equal(readFileSync(join(kept, 'README.md'), 'utf8'), readme);
+    assert.ok(!inMain().includes(`${research}/README.md`)); // D-191: nothing committed
     assert.equal(f.git(['ls-remote', 'origin', f.store.listRuns({ item_id: kids[0].id })[0].branch!]), ''); // never pushed
 
     const dg = await nextGate('decision');
@@ -423,13 +455,13 @@ test('e2e', { concurrency: 1 }, async (t) => {
     await f.decide((await nextGate('merge')).id, 'approve'); // decision
     const decisionPrompt = await build(3);
     const decision = outputDir(decisionPrompt);
-    assert.ok(decisionPrompt.includes(`outputs: ${research}/`), 'the research output is listed');
+    assert.ok(decisionPrompt.includes(`outputs: ${kept}/ — README.md`), 'the kept research output is listed by its absolute path');
     assert.ok(decisionPrompt.includes('Option 2'), 'the note reaches the build');
     await waitFor(() => inMain().includes(`${decision}/README.md`));
 
     await f.decide((await nextGate('merge')).id, 'approve'); // change
     const changePrompt = await build(4);
-    for (const dir of [research, decision]) assert.ok(changePrompt.includes(`outputs: ${dir}/`), dir);
+    for (const dir of [kept, decision]) assert.ok(changePrompt.includes(`outputs: ${dir}/ — README.md`), dir); // kept, and committed (legacy lookup)
     await waitFor(() => f.store.getItem(parent.id).status === 'done');
     assert.deepEqual(f.store.getChildren(parent.id).map((k) => k.status), ['done', 'done', 'done']);
   });
