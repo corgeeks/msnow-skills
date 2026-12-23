@@ -1,10 +1,11 @@
-// Offline `gh` stand-in. Env: FAKE_GH_REMOTE (bare repo), FAKE_GH_STATE (JSON file, created if missing).
+// Offline `gh` stand-in. Env: FAKE_GH_REMOTE (bare repo), FAKE_GH_STATE (JSON file, created if missing), FAKE_GH_MERGE (the merge methods the
+// repository allows, comma-separated from merge|squash|rebase; default squash, as this repository allows, D-171).
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DAEMON_COMMIT_FLAGS, git } from '../../src/daemon/git.ts';
 
-interface Pr { number: number; base?: string; branch: string; title: string; body: string; state: 'OPEN' | 'CLOSED' | 'MERGED'; comments: string[]; unknownViews?: number; headSha?: string }
+interface Pr { number: number; base?: string; branch: string; title: string; body: string; state: 'OPEN' | 'CLOSED' | 'MERGED'; comments: string[]; unknownViews?: number; headSha?: string; method?: string }
 interface State { next: number; prs: Record<string, Pr> }
 
 const remote = process.env.FAKE_GH_REMOTE!;
@@ -14,6 +15,11 @@ const save = () => writeFileSync(statePath, JSON.stringify(state, null, 2));
 const die = (code: number, msg: string): never => { process.stderr.write(msg + '\n'); process.exit(code); };
 
 const [group, sub, ...rest] = process.argv.slice(2);
+const allowed = (process.env.FAKE_GH_MERGE ?? 'squash').split(',');
+if (group === 'api' && sub === 'repos/{owner}/{repo}') {
+  process.stdout.write(JSON.stringify({ allow_merge_commit: allowed.includes('merge'), allow_squash_merge: allowed.includes('squash'), allow_rebase_merge: allowed.includes('rebase') }) + '\n');
+  process.exit(0);
+}
 if (group !== 'pr') die(2, `fake-gh: unknown command ${group}`);
 
 // Parse `[positional] --flag value...` with only the allowed flags (bool flags take no value).
@@ -44,6 +50,12 @@ switch (sub) {
     process.stdout.write(`https://github.com/fake/repo/pull/${n}\n`);
     break;
   }
+  case 'list': {
+    const { flags } = parse(['head', 'base', 'state', 'json']);
+    const hits = Object.values(state.prs).filter((p) => p.branch === flags.head && (p.base ?? 'main') === flags.base && (flags.state === 'all' || p.state === flags.state?.toUpperCase()));
+    process.stdout.write(JSON.stringify(hits.map((p) => ({ number: p.number, url: `https://github.com/fake/repo/pull/${p.number}` }))) + '\n');
+    break;
+  }
   case 'comment': {
     const { flags, pos } = parse(['body-file']);
     pr(pos[0]).comments.push(readFileSync(flags['body-file'], 'utf8'));
@@ -61,8 +73,9 @@ switch (sub) {
     break;
   }
   case 'merge': {
-    const { flags, pos } = parse(['match-head-commit', 'subject'], ['squash']);
-    if (!flags.squash) die(2, 'fake-gh: only --squash is supported');
+    const { flags, pos } = parse(['match-head-commit', 'subject', 'body'], ['squash', 'merge']);
+    const method = flags.squash ? 'squash' : flags.merge ? 'merge' : die(2, 'fake-gh: only --squash and --merge are supported');
+    if (!allowed.includes(method)) die(1, `fake-gh: ${method} merges are not allowed on this repository`);
     const p = pr(pos[0]);
     if (p.state !== 'OPEN') die(1, `fake-gh: pull request ${p.number} is ${p.state}`);
     const sha = remoteSha(p.branch);
@@ -72,8 +85,11 @@ switch (sub) {
       git(dir, ['clone', '-q', remote, 'w']);
       const w = join(dir, 'w');
       git(w, ['checkout', p.base ?? 'main']);
-      git(w, ['merge', '--squash', `origin/${p.branch}`]);
-      git(w, [...DAEMON_COMMIT_FLAGS, 'commit', '-m', flags.subject ?? 'branch commit subject']); // without --subject GitHub may use the branch's own subject
+      const message = ['-m', flags.subject ?? 'branch commit subject', ...(flags.body ? ['-m', flags.body] : [])]; // without --subject GitHub may use the branch's own subject
+      if (method === 'squash') {
+        git(w, ['merge', '--squash', `origin/${p.branch}`]);
+        git(w, [...DAEMON_COMMIT_FLAGS, 'commit', ...message]);
+      } else git(w, [...DAEMON_COMMIT_FLAGS, 'merge', '--no-ff', ...message, `origin/${p.branch}`]);
       git(w, ['push', 'origin', p.base ?? 'main']);
     } catch (e) {
       die(1, `fake-gh: merge failed: ${(e as Error).message}`);
@@ -82,6 +98,7 @@ switch (sub) {
     }
     p.state = 'MERGED';
     p.headSha = sha;
+    p.method = method;
     save();
     break;
   }

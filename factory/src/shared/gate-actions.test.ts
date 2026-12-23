@@ -10,7 +10,7 @@ const COST_Q = 'Item #1 has spent $3.5 (cap $3). Continue?';
 const gates: Record<GateClass, Gate> = {
   merge: gate('merge', 'merge_gate'), review_budget: gate('failure', 'review'), build_budget: gate('failure', 'build'),
   cost: gate('failure', 'build', COST_Q), plan: gate('plan', 'plan_gate'), learn: gate('learn', 'learn_gate'), decision: gate('decision', 'decision_gate'), design: gate('design', 'decision_gate'), human: gate('human', 'human_gate'), merge_external: gate('merge', 'merge_gate'),
-  accept: gate('accept', 'accept_gate'),
+  accept: gate('accept', 'accept_gate'), feature: gate('feature', 'feature_gate'),
 };
 
 test('each class has exactly its directions, labels and stored decisions', () => {
@@ -26,6 +26,7 @@ test('each class has exactly its directions, labels and stored decisions', () =>
   assert.deepEqual(rows('human'), [['forward', 'Collect files', 'approve', false], ['stop', 'Cancel item', 'reject', false]]);
   assert.deepEqual(rows('merge_external'), [['forward', 'Merge', 'approve', false], ['back', 'Request changes', 'changes', true], ['stop', 'Cancel item', 'reject', false]]);
   assert.deepEqual(rows('accept'), [['forward', 'Accept', 'approve', false], ['back', 'Revise', 'changes', true], ['stop', 'Discard', 'reject', false]]);
+  assert.deepEqual(rows('feature'), [['forward', 'Merge', 'approve', false], ['stop', 'Close', 'reject', false]]); // D-196: no back
   for (const row of Object.values(GATE_ACTIONS)) for (const a of Object.values(row)) assert.ok(a.consequence && a.note);
 });
 

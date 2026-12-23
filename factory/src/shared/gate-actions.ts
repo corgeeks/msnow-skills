@@ -2,14 +2,14 @@
 import { isCostGate, type Direction, type Gate, type GateDecision } from './types.ts';
 
 export type { Direction };
-export type GateClass = 'merge' | 'merge_external' | 'accept' | 'review_budget' | 'build_budget' | 'cost' | 'plan' | 'learn' | 'decision' | 'design' | 'human';
+export type GateClass = 'merge' | 'merge_external' | 'accept' | 'review_budget' | 'build_budget' | 'cost' | 'plan' | 'learn' | 'decision' | 'design' | 'human' | 'feature';
 /** `consequence` and `note` are the table cell's effect on the normal path and where the note goes; live values come from `consequenceOf`. */
 export interface GateAction { decision: GateDecision; noteRequired: boolean; label: string; consequence: string; note: string }
 
 /** The row of the Gate actions table a gate takes; undefined for a gate outside it (an unknown kind, or a failure gate on another node). */
 export function gateClass(g: Gate, template?: string): GateClass | undefined {
   if (g.kind === 'merge') return template === 'external' ? 'merge_external' : 'merge'; // D-124: Request changes there asks for another human step, not a build
-  if (g.kind === 'plan' || g.kind === 'learn' || g.kind === 'decision' || g.kind === 'design' || g.kind === 'human') return g.kind;
+  if (g.kind === 'plan' || g.kind === 'learn' || g.kind === 'decision' || g.kind === 'design' || g.kind === 'human' || g.kind === 'feature') return g.kind;
   if (g.kind === 'accept' || g.kind === 'research') return 'accept'; // D-193: `research` is the kind of an Accept gate opened before D-193
   if (g.kind !== 'failure') return undefined;
   if (isCostGate(g)) return 'cost';
@@ -75,6 +75,10 @@ export const GATE_ACTIONS: Record<GateClass, Partial<Record<Direction, GateActio
   human: {
     forward: act('Collect files', 'approve', 'Checks the item\'s folder in the factory\'s state directory (`outputs/<id>/`) where it is: at least one file, and no symlink, special file, nested repository or file over 20 MiB. The folder is kept there; nothing is committed or pushed and no PR is opened. Then retro. Item done; worktree and local branch are removed. If the check fails, a new human gate names the reasons and the files stay.', 'Kept on the gate record and in the brief.'),
     stop: act(CANCEL, 'reject', 'Run cancelled, item back to ready, retro. The files are kept in the item\'s folder (`outputs/<id>/`) for a later attempt; staged artifacts, worktree and local branch are removed. A PR from an earlier round (before D-194) is closed.', 'Kept on the gate record and in the brief.'),
+  },
+  feature: { // D-196: a finished feature branch's pull requests
+    forward: act('Merge', 'approve', 'Merges each open pull request into its base, in repository-name order, pinned to the head the gate shows, with the method the repository allows (a merge commit, else a squash whose body lists the children\'s subjects, else a rebase); one already merged is skipped. Then the feature branch is deleted in every repository the factory created it in, and retro. Item done, run completed. If a merge fails, the gate opens again with the reason.', 'A comment on each pull request, posted before its merge.'),
+    stop: act('Close', 'reject', 'Closes every open pull request and ends the item: run and item cancelled, retro. The feature branches are kept.', 'The close comment on each pull request; kept on the gate record and in the brief.'),
   },
 };
 

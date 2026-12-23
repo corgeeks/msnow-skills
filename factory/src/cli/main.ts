@@ -8,7 +8,7 @@ import { parseArgs, type ParseArgsConfig } from 'node:util';
 import { isBranchName, loadUserConfig } from '../shared/config.ts';
 import { installDirs, link, LinkRefused, unlink } from './link.ts';
 import { mainWorktreeRoot, userConfigFile } from '../daemon/paths.ts';
-import { TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type Gate, type GateView, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type Repository, type RepositoryHealth, type RunDetail, type WorkItem } from '../shared/types.ts';
+import { ITEM_TEMPLATES, TIERS, type BatchItem, type BatchResult, type FactoryEvent, type Gate, type GateView, type GateWithPr, type ItemDetail, type ItemSummary, type MainHealth, type ProjectSummary, type Repository, type RepositoryHealth, type RunDetail, type WorkItem } from '../shared/types.ts';
 import { takenAction } from '../shared/gate-actions.ts';
 import { nodeLabel } from '../shared/node-labels.ts';
 import { ApiError, createClient, DaemonUnreachableError, eventPages, latestSeq, retryTransient, type Client, type Frame } from './client.ts';
@@ -200,7 +200,7 @@ export async function main(argv: string[]): Promise<number> {
         if (pos.length) throw new UsageError('add takes no positional arguments');
         if (typeof v.title !== 'string' || !v.title) throw new UsageError('add requires --title');
         if (v.tier !== undefined && !(TIERS as readonly unknown[]).includes(v.tier)) throw new UsageError(`--tier must be ${TIERS.join('|')}`);
-        if (v.template !== undefined && !(TEMPLATES as readonly unknown[]).includes(v.template)) throw new UsageError(`--template must be ${TEMPLATES.join('|')}`);
+        if (v.template !== undefined && !(ITEM_TEMPLATES as readonly unknown[]).includes(v.template)) throw new UsageError(`--template must be ${ITEM_TEMPLATES.join('|')}`);
         const deps = typeof v['depends-on'] === 'string' ? v['depends-on'].split(',').map((s) => int(s.trim(), '--depends-on')) : undefined;
         // A child with no --repo inherits its parent's; only a top-level item takes the repository of this directory.
         const repository = v.parent === undefined ? await repoName(api, v.repo) : (v.repo as string | undefined);
