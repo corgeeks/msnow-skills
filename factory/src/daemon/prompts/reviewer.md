@@ -25,9 +25,9 @@ Specification: `{{spec_path}}`
 {{/human_notes}}
 {{#sibling_outputs}}
 
-## Finished sibling outputs
+## Finished outputs
 
-These siblings are merged and their outputs are in this worktree. Read the relevant ones before starting. Decisions recorded there bind this item unless the human's notes say otherwise.
+These finished items come before this one: its done siblings and the items it depends on. Their outputs are at the paths listed (a relative path is in this worktree). Read the relevant ones before starting; you may read these files but not write them. Decisions recorded there bind this item unless the human's notes say otherwise.
 
 {{sibling_outputs}}
 {{/sibling_outputs}}

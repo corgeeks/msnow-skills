@@ -13,7 +13,7 @@ import { cutDiff, INTERRUPTED, MERGE_RETRY, nextStep, RESTART_HINT, REVERTED, ru
 import { actionLabel, costGateSpend, PROFILE_CLOSE, PROFILE_OPEN, type StepInput } from './run-kit.ts';
 import { git } from './git.ts';
 import { testText } from './retro.ts';
-import { artifactDir, DECISION, DESIGN, RESEARCH } from './artifacts.ts';
+import { artifactDir, DECISION, DESIGN, outputDir, RESEARCH, storedOutputs } from './artifacts.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
 import type { Forge } from './forge.ts';
 import { isCostGate, type Activity, type Gate, type NodeRun, type Run } from '../shared/types.ts';
@@ -165,7 +165,7 @@ test('nextStep (D-121): a research run is the change loop; its test row is the a
   assert.deepEqual(step([nr('build', 1, 'completed'), nr('test', 1, 'completed', check(0, 'artifact check of d/ passed'))]), { kind: 'review', iteration: 1 });
 });
 
-test('nextStep (D-179): a research round ends at a research gate; Accept commits, Revise starts the next round, Discard stops', () => {
+test('nextStep (D-179): a research round ends at a research gate; Accept keeps the folder, Revise starts the next round, Discard stops', () => {
   const r = (nodeRuns: NodeRun[], gates: Gate[] = []) =>
     nextStep({ run: baseRun, nodeRuns, gates, retro: false, config, itemCost: 0, tier: null, approvedSpend: 0 }, RESEARCH);
   const reviewed = [...ok(1), nr('review', 1, 'completed', verdict('approve'))];
@@ -304,7 +304,6 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null; a
     mergePr: rec('mergePr', (_n, sha) => { prState = 'MERGED'; mergedAt = sha; }),
     closePr: rec('closePr', () => { prState = 'CLOSED'; }),
     syncMain: rec('syncMain'),
-    commitDir: rec('commitDir'),
     deleteRemoteBranch: rec('deleteRemoteBranch'),
   } as unknown as Forge;
   const prompts: { role: string; n: number; prompt: string }[] = [];
@@ -598,13 +597,14 @@ const researching = (dir: () => string): Script => ({ role, n }) => role === 're
   : ['FAKE_OMP_SCENARIO=edit', `FAKE_OMP_EDIT=mkdir -p ${dir()}/raw && ${HEADINGS} > ${dir()}/README.md && echo ${n} > ${dir()}/raw/r${n}.csv`];
 const researchGate = (f: ReturnType<typeof setup>) => f.store.listGates({ run_id: f.runId, open: true }).find((g) => g.kind === 'research');
 
-test('research (D-179): the round ends at a research gate with no PR or push; Accept commits the checked folder to the base branch, then done and cleaned up', async (t) => {
+test('research (D-179, D-191): the round ends at a research gate with no PR or push; Accept keeps the checked folder in the state directory, commits nothing, then done and cleaned up', async (t) => {
   const f = setup(t, { script: researching(() => dir) });
   const dir = artifactDir(f.item);
+  const kept = outputDir(f.ctx.paths.stateDir, f.item.id);
   await runChange(f.ctx, RESEARCH);
   const g = researchGate(f)!;
   assert.equal(g.node, 'research_gate');
-  assert.equal(g.question, `Accept the research for #${f.item.id} thing? Accept commits \`${dir}/\` to main; there is no PR.`);
+  assert.equal(g.question, `Accept the research for #${f.item.id} thing? Accept keeps \`${dir}/\` in the factory (${kept}); nothing is committed.`);
   assert.equal(g.recommendation, `Accept — the document passes its check, the second opinion has no veto; it and the builder's reply follow.\n\n## Second opinion\n\nFrom: ${config.roles.reviewer.anthropic}\nWould merge.`);
   const t1 = JSON.parse(f.row('test', 1)!.output!);
   assert.equal(t1.dir, dir);
@@ -615,9 +615,15 @@ test('research (D-179): the round ends at a research gate with no PR or push; Ac
 
   await runChange(f.ctx, RESEARCH); // still open: no-op
   assert.deepEqual(f.calls, []);
+  writeFileSync(join(f.wt.path, dir, 'README.md'), 'changed after the check\n'); // Accept keeps the checked commit, not the worktree
+  const main = git(f.root, ['rev-parse', 'main']);
   f.decide('approve');
   await runChange(f.ctx, RESEARCH);
-  assert.deepEqual(f.calls, [['commitDir', t1.head_sha, dir, `thing (#${f.item.id})`, 'main']]); // no remote branch to delete
+  assert.deepEqual(f.calls, []); // nothing committed, pushed or opened; no remote branch to delete
+  assert.equal(git(f.root, ['rev-parse', 'main']), main);
+  assert.deepEqual(storedOutputs(f.ctx.paths.stateDir, f.item.id), { dir: kept, files: ['README.md', 'raw/r1.csv'], more: 0 });
+  assert.match(readFileSync(join(kept, 'README.md'), 'utf8'), /^## Question\n/);
+  assert.deepEqual(JSON.parse(f.row('accept', 1)!.output!), { head_sha: t1.head_sha, dir, kept });
   assert.equal(f.store.getItem(f.item.id).status, 'done');
   assert.equal(f.store.getRun(f.runId).status, 'completed');
   assert.equal(existsSync(f.wt.path), false);

@@ -37,8 +37,7 @@ const db = openDb(join(state, 'factory.db'));
 const bus = createBus();
 const store = createStore(db, bus);
 let engine: ReturnType<typeof createEngine> | undefined; // the server is up (instance lock) before the engine exists
-const artifactsDir = join(state, 'artifacts');
-const server = createApiServer({ store, bus, uiDir: UI_DIR, artifactsDir, maxParallel: machine.loop.maxParallel, config: machine, repos: () => engine });
+const server = createApiServer({ store, bus, uiDir: UI_DIR, stateDir: state, maxParallel: machine.loop.maxParallel, config: machine, repos: () => engine });
 
 // Take the instance lock before touching shared state: a losing second daemon must not reset any repository's main worktree.
 try {

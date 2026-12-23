@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { git, gitBlob, gitBytes, GitError, gitSigningOffEnv } from './git.ts';
-import { artifactDir, fence, MAX_FILE, oneLine, prTitle, siblingOutputs, type ArtifactProfile } from './artifacts.ts';
+import { artifactDir, fence, MAX_FILE, oneLine, outputDir, priorOutputs, prTitle, storeFromCommit, type ArtifactProfile } from './artifacts.ts';
 import { asFinding, buildExecutorPrompt, buildReviewerPrompt, parseVerdict, render, templateBrief, type Finding, type Verdict } from './prompts.ts';
 import { testText } from './retro.ts';
 import { costGate, drive, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
@@ -61,7 +61,7 @@ export function testedSha(rows: NodeRun[]): string | undefined {
 }
 const lastRow = (rows: NodeRun[], node: string, iteration?: number) =>
   rows.findLast((n) => n.node === node && (iteration === undefined || n.iteration === iteration));
-/** D-179: the commit and folder a research gate at `iteration` shows and its Accept commits: those the round's passing test checked (a test row from before D-179 names no folder: the item's). */
+/** D-179: the commit and folder a research gate at `iteration` shows and its Accept keeps (D-191): those the round's passing test checked (a test row from before D-179 names no folder: the item's). */
 export function checkedFolder(rows: NodeRun[], iteration: number, item: WorkItem): { head_sha?: string; dir: string } {
   const t = parse(lastRow(rows, 'test', iteration)?.output);
   return { head_sha: t.head_sha, dir: t.dir ?? artifactDir(item) };
@@ -150,7 +150,7 @@ function derive(i: StepInput, profile?: ArtifactProfile): Step {
   const review = lastRow(nodeRuns, 'review', it);
   const verdict = review?.status === 'completed' ? parse(review.output).verdict : undefined;
   // D-179: where the change loop opens its PR, a research run opens its research gate; a run that opened a PR before D-179 keeps the PR flow.
-  const end: Step = profile?.commitOnAccept && !nodeRuns.some((n) => n.node === 'pr') ? { kind: 'open_research_gate', iteration: it } : { kind: 'pr', iteration: it };
+  const end: Step = profile?.keepOnAccept && !nodeRuns.some((n) => n.node === 'pr') ? { kind: 'open_research_gate', iteration: it } : { kind: 'pr', iteration: it };
   if (verdict === 'approve') return end;
   if (gate?.kind === 'failure' && gate.decision === 'reject') return { kind: 'stop' };
 
@@ -351,7 +351,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
     return check(changed, readAt(w, head), art(i).artifact_dir);
   };
   // The test node of an artifact template: the check, then the item's own test_cmd if set; same result shape as runTest.
-  // D-179: Accept commits the whole folder, so every entry must be one the research gate can show: a regular file within MAX_FILE.
+  // D-179: Accept keeps the whole folder, so every entry must be one the research gate can show: a regular file within MAX_FILE.
   const unshowable = (w: string, head: string, dir: string): string[] =>
     git(w, ['ls-tree', '-r', '-l', '-z', head, '--', `:(literal)${dir}/`], raw).split('\0').filter(Boolean).flatMap((e) => {
       const m = /^(\d+) \w+ [0-9a-f]+ +(-|\d+)\t([\s\S]*)$/.exec(e)!;
@@ -359,7 +359,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
       return Number(m[2]) > MAX_FILE ? [`${JSON.stringify(m[3])} is over ${MAX_FILE >> 20} MiB; the research gate cannot show it`] : [];
     }).slice(0, MAX_LISTED);
   const checkArtifact = async (p: ArtifactProfile, i: WorkItem, w: string, head: string): Promise<{ code: number | string; tail: string }> => {
-    const reasons = [...reasonsAt(p.checkArtifact, i, w, head), ...(p.commitOnAccept ? unshowable(w, head, art(i).artifact_dir) : [])];
+    const reasons = [...reasonsAt(p.checkArtifact, i, w, head), ...(p.keepOnAccept ? unshowable(w, head, art(i).artifact_dir) : [])];
     if (reasons.length) return { code: 1, tail: reasons.join('\n') };
     return i.test_cmd ? runTest(i.test_cmd, w) : { code: 0, tail: `artifact check of ${art(i).artifact_dir}/ passed` };
   };
@@ -382,7 +382,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         begin('options', 1, s.row, model);
         const dir = artifactDir(i); // pinned for the rest of the run by this node's output
         const prompt = buildExecutorPrompt({
-          ...common(i, w), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId), failure_output: '', main_moved: '', sibling_outputs: siblingOutputs(store, w, i),
+          ...common(i, w), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId), failure_output: '', main_moved: '', sibling_outputs: priorOutputs(store, paths.stateDir, w, i),
           artifacts_dir: k.stage(), output_dir: dir, interrupted: s.row !== undefined, output: templateBrief(profile!.options!.brief, { artifact_dir: dir }), opinion: '', review_findings: '',
           spent: r.cost_usd.toFixed(2), cap: String(config.caps.itemCostUsd[i.tier ?? 'standard']),
         });
@@ -461,7 +461,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         const continued = opinion.length > 0 && !s.row && before?.status === 'completed' && before.model === model && before.session_file && existsSync(before.session_file)
           ? { file: before.session_file, costUsd: parse(before.output).session_cost_usd ?? before.cost_usd } : undefined;
         const prompt = buildExecutorPrompt({
-          ...common(i, w), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId), failure_output: failureOutput, main_moved: moved ?? '', sibling_outputs: siblingOutputs(store, w, i), artifacts_dir: k.stage(), output_dir: art(i).artifact_dir, interrupted: s.resume === true,
+          ...common(i, w), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId), failure_output: failureOutput, main_moved: moved ?? '', sibling_outputs: priorOutputs(store, paths.stateDir, w, i), artifacts_dir: k.stage(), output_dir: art(i).artifact_dir, interrupted: s.resume === true,
           output: profile ? templateBrief(profile.brief, art(i)) : '',
           opinion: opinion.map((f) => `- ${f.severity === 'blocking' ? 'Would not merge until this is dealt with: ' : ''}${f.text}`).join('\n'),
           review_findings: latestReview ? reviewFindings([latestReview]).map((f) => `- ${f}`).join('\n') : '',
@@ -502,7 +502,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         const prompt = buildReviewerPrompt({
           ...common(i, w), diff: git(w, ['diff', `${baseRef}...HEAD`], { maxBuffer: 256 << 20 }) /* node's 1 MiB default fails a large diff */,
           test_output: testText(lastRow(rows, 'test', s.iteration)?.output ?? null), human_notes: humanNotes(store.listItemGates(i.id), store.listRuns({ item_id: i.id }), runId),
-          sibling_outputs: siblingOutputs(store, w, i), focus: profile ? render(profile.reviewFocus, art(i)) : '',
+          sibling_outputs: priorOutputs(store, paths.stateDir, w, i), focus: profile ? render(profile.reviewFocus, art(i)) : '',
         });
         const o = await session(i, 'review', prompt, model, w);
         // No opinion is not a reason to hold the work: the human is told there was none.
@@ -596,7 +596,7 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
           store.updateRun(runId, { head_sha });
           store.openGate({
             run_id: runId, node: 'research_gate', kind: 'research',
-            question: `Accept the research for #${i.id} ${i.title}? Accept commits \`${dir}/\` to ${baseBranch}; there is no PR.`,
+            question: `Accept the research for #${i.id} ${i.title}? Accept keeps \`${dir}/\` in the factory (${outputDir(paths.stateDir, i.id)}); nothing is committed.`,
             ...gate,
           });
           setRun('running', 'paused');
@@ -604,14 +604,14 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         k.cur = undefined; // stays running until the gate is decided
         return;
       }
-      case 'accept': { // D-179: the folder the research gate showed, as it is at that head, onto the base branch through `.factory/main`
+      case 'accept': { // D-191: the folder the research gate showed, as it is at that head, into the state directory's outputs; nothing is committed
         resume();
         const i = item();
         begin('accept', s.iteration, s.row);
         const { head_sha, dir } = checkedFolder(rows, s.iteration, i);
-        await forge.commitDir(head_sha!, dir, `${i.title} (#${i.id})`, baseBranch);
+        const kept = storeFromCommit(paths.stateDir, paths.root, head_sha!, dir, i.id);
         halt();
-        end('completed', { output: JSON.stringify({ head_sha, dir }) });
+        end('completed', { output: JSON.stringify({ head_sha, dir, kept }) });
         return; // finalize is derived next, as after a merge
       }
       case 'open_cost_gate': {

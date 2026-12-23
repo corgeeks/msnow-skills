@@ -35,7 +35,7 @@ sh('commit', '-q', '--allow-empty', '-m', 'seed');
 const tipSha = sh('rev-parse', 'HEAD');
 const served = oneRepository(store, { root: repo, mainDir: join(dir, 'main'), config: DEFAULT_CONFIG });
 const repos = { ...served, repositories: () => served.repositories().map((r) => ({ ...r, main: mains[r.name] ?? null })) };
-const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), maxParallel: 2, config: DEFAULT_CONFIG, artifactsDir: join(dir, 'artifacts'), repos: () => repos });
+const server = createApiServer({ store, bus, uiDir: join(import.meta.dirname, '../ui/dist'), maxParallel: 2, config: DEFAULT_CONFIG, stateDir: dir, repos: () => repos });
 await new Promise<void>((r) => server.listen(port, '127.0.0.1', r));
 const base = `http://127.0.0.1:${port}`;
 

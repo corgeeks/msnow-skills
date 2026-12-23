@@ -1,4 +1,4 @@
-import { siblingOutputs } from './artifacts.ts';
+import { priorOutputs } from './artifacts.ts';
 import { loadRepoConfig } from '../shared/config.ts';
 import { resolvePaths } from './paths.ts';
 import { buildPlannerPrompt } from './prompts.ts';
@@ -175,7 +175,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
         }
         const prev = lastProposal(store, i.id, r.id);
         const prompt = buildPlannerPrompt({
-          item_id: i.id, title: i.title, body: i.body, ancestors: ancestors.join('\n\n'), human_notes: humanNotes(store.listItemGates(i.id)), sibling_outputs: siblingOutputs(store, w, i), architecture_doc: config.architectureDoc,
+          item_id: i.id, title: i.title, body: i.body, ancestors: ancestors.join('\n\n'), human_notes: humanNotes(store.listItemGates(i.id)), sibling_outputs: priorOutputs(store, paths.stateDir, w, i), architecture_doc: config.architectureDoc,
           previous_proposal: prev?.markdown ?? '', previous_attempt: prev?.run.attempt ?? 0,
           previous_decision: prev?.gate?.decision ? `${actionLabel(prev.gate)}${prev.gate.note ? `: ${prev.gate.note}` : ''}` : 'no decision recorded',
           artifacts_dir: k.stage(),

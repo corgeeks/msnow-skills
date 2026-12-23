@@ -132,13 +132,16 @@ function Page() {
             {outputs.readme !== null && <Markdown text={outputs.readme} inert />}
             <ul className="text-sm">
               {outputs.files.map((f) => {
-                const path = `${outputs.dir}/${f}`;
+                const enc = (p: string) => p.split('/').map(encodeURIComponent).join('/');
+                // D-191: a kept folder's files come from the daemon; a committed one's from GitHub's blob/main view (D-126).
+                const href = outputs.stored ? `/api/items/${item.id}/outputs/${enc(f)}` : repo && `${repo}/blob/main/${enc(`${outputs.dir}/${f}`)}`;
                 return (
                   <li key={f}>
-                    {repo ? <a href={`${repo}/blob/main/${path.split('/').map(encodeURIComponent).join('/')}`} target="_blank" rel="noreferrer" className={linkCls}>{f}</a> : f}
+                    {href ? <a href={href} target="_blank" rel="noreferrer" className={linkCls}>{f}</a> : f}
                   </li>
                 );
               })}
+              {outputs.more > 0 && <li className="text-muted-foreground">and {outputs.more} more</li>}
             </ul>
           </Stack>
         </Surface>

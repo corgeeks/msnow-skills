@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, extname, isAbsolute, join, resolve, sep } from 'node:path';
-import { artifactMime, CONVENTIONAL_HEADER, itemOutputs, MAX_FILE, MAX_README, symlinked } from './artifacts.ts';
+import { artifactMime, itemOutputs, MAX_FILE, MAX_README, storedFile, symlinked } from './artifacts.ts';
 import { renderBrief } from './brief.ts';
 import { MIGRATIONS } from './db.ts';
 import { isFileName, readGateFolder, removeGateFile, writeGateFile } from './gate-folder.ts';
@@ -147,10 +147,6 @@ function checkAction(store: Store, gateId: number, decision: GateDecision, note:
   const a = actions.find((x) => x.decision === decision);
   if (!a) bad(`${decision} does not apply to ${cls ? `a ${cls} gate` : 'this gate'}; allowed: ${actions.map((x) => x.decision).join(', ')}`);
   if (a!.noteRequired && !note?.trim()) bad(`${decision} on a ${cls} gate needs a note`);
-  // D-179: Accept commits straight to the base branch with the item's title as the subject, past the hook and the PR title check (D-171a).
-  const item = gate.kind === 'research' && decision === 'approve' ? store.getItem(store.getRun(gate.run_id).item_id) : undefined;
-  if (item && !CONVENTIONAL_HEADER.test(item.title))
-    bad(`Accept commits "${item.title} (#${item.id})" to the base branch, which is not a Conventional Commit subject (D-171a); retitle item #${item.id} as "type(scope): description" and Accept again`);
 }
 
 /** Why override is refused, or undefined if allowed: only on review-budget gates, and only if the run's latest test passed on exactly the commit the run branch points at. */
@@ -228,8 +224,10 @@ function checkLearn(store: Store, gateId: number, note: string | undefined): voi
 }
 
 /** `repos`: undefined until the engine exists (the server binds the port first, as the instance lock). */
-export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; artifactsDir: string; maxParallel: number; config: MachineConfig; repos: () => Repositories | undefined }): http.Server {
-  const { store, bus, artifactsDir, config } = opts;
+/** `stateDir`: the state directory, which holds the gate-artifact store (`artifacts/`, D-112) and the items' kept outputs (`outputs/`, D-191). */
+export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; stateDir: string; maxParallel: number; config: MachineConfig; repos: () => Repositories | undefined }): http.Server {
+  const { store, bus, stateDir, config } = opts;
+  const artifactsDir = join(stateDir, 'artifacts');
   const uiDir = resolve(opts.uiDir);
   const repos = () => opts.repos() ?? bad('the daemon is still starting; try again');
   /** The checkout of a run's repository (gate documents and files, override checks), undefined when it is not served. */
@@ -316,7 +314,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; a
         const r = opts.repos()?.repository(d.item.repository_id);
         const branch = set ?? r?.config.git.baseBranch; // unknown for an item whose repository is not served
         const base = branch === undefined ? {} : { base: { branch, from: d.item.base_branch ? 'own' : set ? 'inherited' : 'repository' } };
-        return { ...d, outputs: r ? itemOutputs(r.mainDir, d.item.id) : null, ...base };
+        return { ...d, outputs: itemOutputs(stateDir, r?.mainDir, d.item.id), ...base };
       } },
     { method: 'GET', pattern: /^\/api\/items\/(\d+)\/brief$/, handler: ({ m }) => renderBrief(store, Number(m[1])) },
     {
@@ -454,6 +452,20 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; a
     res.end(data);
   }
 
+  /** D-191: a listed regular file of an item's kept folder. Its type by extension (`application/octet-stream`, as a download, for any other); HTML and SVG are sandboxed. */
+  function serveOutputFile(res: http.ServerResponse, id: number, path: string): void {
+    const data = storedFile(stateDir, id, path);
+    if (!data) return sendErr(res, 404, 'not_found', `no file ${path} in item ${id}'s kept outputs`);
+    const mime = artifactMime(path);
+    res.writeHead(200, {
+      'Content-Type': mime ?? 'application/octet-stream',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Disposition': `${mime ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(basename(path))}`,
+      ...(mime === 'text/html' || mime === 'image/svg+xml' ? { 'Content-Security-Policy': "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'" } : {}),
+    });
+    res.end(data);
+  }
+
   /** D-112: bytes come only from blobs/<sha256> (hash from the row, validated); the CSP sandbox keeps staged HTML/SVG from reaching the daemon's origin. */
   function serveArtifact(res: http.ServerResponse, id: number): void {
     const a = store.getArtifact(id);
@@ -534,6 +546,12 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; a
           let path: string;
           try { path = decodeURIComponent(file[2]); } catch { return sendErr(res, 400, 'bad_request', 'malformed file path'); }
           return serveGateFile(res, Number(file[1]), path);
+        }
+        const output = method === 'GET' ? url.pathname.match(/^\/api\/items\/(\d+)\/outputs\/(.+)$/) : null;
+        if (output) {
+          let path: string;
+          try { path = decodeURIComponent(output[2]); } catch { return sendErr(res, 400, 'bad_request', 'malformed file path'); }
+          return serveOutputFile(res, Number(output[1]), path);
         }
         for (const r of routes) {
           const m = r.method === method ? url.pathname.match(r.pattern) : null;

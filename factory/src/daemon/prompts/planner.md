@@ -18,13 +18,13 @@ This item is part of a larger plan. Each ancestor's body is context; plan only t
 {{human_notes}}
 {{/human_notes}}
 {{#sibling_outputs}}
-## Finished sibling outputs
+## Finished outputs
 
-These siblings are merged and their outputs are in this worktree. Read the relevant ones before starting. Decisions recorded there bind this item unless the human's notes say otherwise.
+These finished items come before this one: its done siblings and the items it depends on. Their outputs are at the paths listed (a relative path is in this worktree). Read the relevant ones before starting; you may read these files but not write them. Decisions recorded there bind this item unless the human's notes say otherwise.
 
 {{sibling_outputs}}
 
-`depends_on` only points at the children you propose. A child that needs one of these existing siblings' outputs gets its path in the child's body: its own lookup will not find it.
+`depends_on` only points at the children you propose. A child that needs one of these existing outputs gets its path in the child's body: its own lookup will not find it.
 
 {{/sibling_outputs}}
 {{#previous_proposal}}
@@ -68,7 +68,7 @@ Put material that helps the human review the plan in `{{artifacts_dir}}` (outsid
 
 - `change`: the child changes code, docs or config in one pull request. The default.
 - `plan`: the child is itself too broad for one pull request and must be split again.
-- `research`: the child answers a question with a committed, sourced research document (`README.md` in its artifact folder), not code; later siblings read it.
+- `research`: the child answers a question with a sourced research document (`README.md` in its artifact folder, which the factory keeps), not code; later siblings and items that depend on it read it.
 - `decision`: the child is a choice with lasting consequences (system structure, data model, a dependency, a public interface). An agent drafts the options as an ADR, the human picks one at a decision gate, and the ADR is committed in its artifact folder; later siblings read it.
 - `design`: the child is UI/UX work that needs a look before it is built. An agent draws wireframe options, the human picks one at a design gate, and the final design (README and wireframe) is committed in its artifact folder; later siblings read it. Use it before a `change` child that builds the UI.
 - `external`: the child is a step only a human with an outside tool can do, such as Claude Design mockups. There is no model session: the gate shows the human the child's body, so write it as the steps to follow, with each prompt to paste into the tool complete, self-contained and in its own fenced block. The human adds the files at the gate and approves, they are committed and merged without a model review, and later siblings read them like any other artifact. List it in `depends_on` of the children that need its files.
@@ -85,7 +85,7 @@ A broad item is a few small templates in order, not one big `change`. Split by k
 - `change` for refactors and builds that fit one pull request.
 - `plan` for any part still too broad for one pull request.
 
-Order the children research → decision → design → refactor → build with `depends_on`: each child lists the earlier children whose output it needs. Their outputs reach it automatically through **Finished sibling outputs**; do not copy their content into the child body, and name in the body only what to do with them.
+Order the children research → decision → design → refactor → build with `depends_on`: each child lists the earlier children whose output it needs. Their outputs reach it automatically through **Finished outputs**; do not copy their content into the child body, and name in the body only what to do with them.
 
 Example. Item: "show gantt-style timelines of the factory".
 
