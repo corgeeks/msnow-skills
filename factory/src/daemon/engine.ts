@@ -416,8 +416,10 @@ export function createEngine(deps: EngineDeps) {
       // An item created as done (import) is a merge too. A same-status done → done write is not a merge.
       // Per repository (D-175): a dependency in another repository is met on `done` and needs no refetch here.
       if ((e.type === 'item.updated' || e.type === 'item.created') && e.item_id !== null && e.data.status === 'done' && e.data.from !== 'done') {
-        const c = contextOf(store.getItem(e.item_id).repository_id);
-        if (c) { c.doneSeen++; c.lastFetch = undefined; }
+        // D-196: a finished feature merged into the base of every repository its branch was created in.
+        const it = store.getItem(e.item_id);
+        const ids = new Set([it.repository_id, ...(createdFeatureBranch(it)?.repositories ?? []).map((n) => store.listRepositories().find((r) => r.name === n)?.id ?? null)]);
+        for (const id of ids) { const c = contextOf(id); if (c) { c.doneSeen++; c.lastFetch = undefined; } }
       }
       if (e.type === 'item.updated' && e.item_id !== null && ['done', 'cancelled', 'blocked'].includes(e.data.status as string)) rollUp(e.item_id);
       if (e.type === 'gate.closed' && e.run_id !== null && store.getRun(e.run_id).status === 'paused') launch(e.run_id);

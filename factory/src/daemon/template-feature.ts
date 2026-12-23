@@ -117,12 +117,19 @@ export async function runFeature(ctx: ChangeContext): Promise<void> {
     return `### Done children\n\n${list(done)}\n\n### Cancelled children\n\n${cancelled.length ? `${list(cancelled)}\n\nThese were not built; the feature lands without them.` : '- none'}`;
   };
   const prsOf = (rows: NodeRun[]) => parse<PrOut>(lastRow(rows, 'feature_pr')?.output, { prs: [] }).prs;
-  const deleteBranches = async (fb: FeatureBranch) => {
+  /** Deletes the remote branch, except in a repository without a PR whose branch has commits ahead now (pushed while the gate waited): those are returned. */
+  const deleteBranches = async (fb: FeatureBranch, prs: FeaturePr[]): Promise<string[]> => {
+    const kept: string[] = [];
     for (const name of fb.repositories) {
-      await forgeOf(name).deleteRemoteBranch(fb.branch);
+      const forge = forgeOf(name);
+      if (!prs.some((p) => p.repository === name) && await forge.commitsAhead(fb.branch, inheritedBase(k.item()) ?? forge.baseBranch)) { k.halt(); kept.push(name); continue; }
+      await forge.deleteRemoteBranch(fb.branch);
       k.halt();
     }
+    return kept;
   };
+  const keptNote = (fb: FeatureBranch, kept: string[]) => kept.length
+    ? ` It was kept in ${kept.map((n) => `\`${n}\``).join(', ')}, where it has commits ahead of the base that no pull request holds.` : '';
 
   async function exec(s: Step, r: Run, rows: NodeRun[], gates: Gate[]): Promise<void> {
     switch (s.kind) {
@@ -202,6 +209,7 @@ export async function runFeature(ctx: ChangeContext): Promise<void> {
         const shown = parse<GateOut>(rows.findLast((n) => n.node === 'feature_gate' && n.iteration === s.iteration)?.output, { heads: {}, methods: {} });
         k.begin('feature_merge', s.iteration, s.row);
         const { done } = children(i);
+        let kept: string[] = [];
         try {
           for (const p of [...prsOf(rows)].sort((a, b) => a.repository.localeCompare(b.repository))) {
             const forge = forgeOf(p.repository);
@@ -213,38 +221,41 @@ export async function runFeature(ctx: ChangeContext): Promise<void> {
             if (!head) throw new Error(`the gate recorded no head for PR #${p.number} in ${p.repository}`);
             const method = pickMethod(await forge.mergeMethods()); // read again: the setting may have changed since the gate opened
             k.halt();
+            // Never a method the owner did not see: a change fails this Merge and the gate opens again naming the new one.
+            if (method !== shown.methods[p.repository]) throw new Error(`the merge methods ${p.repository} allows changed since the gate opened: it named ${shown.methods[p.repository] ?? 'none'}, now ${method}`);
             if (gate.note) { await forge.commentPr(p.number, `Merge approved by the human: ${gate.note}`); k.halt(); }
             const mine = done.filter((c) => c.repository === p.repository).map((c) => ({ item: c, pr: childPr(c)?.pr_number ?? null }));
             const body = method === 'squash' ? squashBody(fb.branch, mine) : method === 'merge' ? `Merges the feature branch ${fb.branch}.` : undefined;
             await forge.mergePr(p.number, head, { method, body });
             k.halt();
           }
-          await deleteBranches(fb);
+          kept = await deleteBranches(fb, prsOf(rows));
         } catch (e) {
           if (e === STOP || ctx.stopped()) throw e;
           k.end('failed', { output: JSON.stringify({ error: errorMessage(e) }) });
           return;
         }
-        k.end('completed');
+        k.end('completed', { output: JSON.stringify({ kept }) });
         return;
       }
       case 'finalize': {
         const prs = prsOf(rows);
+        const kept = parse<{ kept?: string[] }>(lastRow(rows, 'feature_merge')?.output, {}).kept ?? [];
         k.atomic(() => {
           k.setItem(k.item().status, 'done');
           k.setRun('running', 'completed');
-          k.writeRetro(1, [], `Merged ${prs.map((p) => `PR #${p.number} (${p.repository})`).join(', ')}; the feature branch \`${branchOf(k.item()).branch}\` was deleted.`);
+          k.writeRetro(1, [], `Merged ${prs.map((p) => `PR #${p.number} (${p.repository})`).join(', ')}; the feature branch \`${branchOf(k.item()).branch}\` was deleted.${keptNote(branchOf(k.item()), kept)}`);
         });
         return;
       }
       case 'empty': { // no PR: the branch is deleted and the item is done
         const i = k.item();
         const fb = branchOf(i);
-        await deleteBranches(fb);
+        const kept = await deleteBranches(fb, []);
         k.atomic(() => {
           k.setItem(i.status, 'done');
           k.setRun('running', 'completed');
-          k.writeRetro(1, [], `No pull request: ${parse<PrOut>(lastRow(rows, 'feature_pr')?.output, { prs: [] }).why ?? 'nothing to merge'}. The feature branch \`${fb.branch}\` was deleted.`);
+          k.writeRetro(1, [], `No pull request: ${parse<PrOut>(lastRow(rows, 'feature_pr')?.output, { prs: [] }).why ?? 'nothing to merge'}. The feature branch \`${fb.branch}\` was deleted.${keptNote(fb, kept)}`);
         });
         return;
       }
