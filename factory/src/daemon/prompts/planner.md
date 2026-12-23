@@ -103,7 +103,7 @@ Example. Item: "show gantt-style timelines of the factory".
 }
 ```
 
-The build is a `plan` because it is still too broad for one pull request; it is split again once its research, decision, design and refactor are merged.
+The build is a `plan` because it is still too broad for one pull request; it is split again once its research, decision, design and refactor are done.
 
 ## Output
 
