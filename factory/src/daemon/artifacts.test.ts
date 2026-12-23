@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -416,6 +416,7 @@ function commitFolder(t: TestContext) {
   writeFileSync(join(repo, 'docs/x/README.md'), '# R\n');
   writeFileSync(join(repo, 'docs/x/A · 2 repositories.png'), 'png');
   writeFileSync(join(repo, 'docs/x/raw/r.csv'), '1\n');
+  chmodSync(join(repo, 'docs/x/raw/r.csv'), 0o755);
   writeFileSync(join(repo, 'outside.md'), 'no');
   symlinkSync('README.md', join(repo, 'docs/x/link.md'));
   git(repo, ['add', '-A']);
@@ -437,6 +438,13 @@ test('storeFromCommit (D-191): the folder as it is at the commit, regular files 
   assert.deepEqual(readdirSync(join(state, 'outputs')).sort(), ['.tmp-70-other', '7']);
   storeFromCommit(state, repo, sha, 'docs/x', 7); // a re-run
   assert.deepEqual(storedOutputs(state, 7)!.files, files);
+  assert.equal(lstatSync(join(outputDir(state, 7), 'raw/r.csv')).mode & 0o111, 0o111); // the executable bit is kept
+  assert.equal(lstatSync(join(outputDir(state, 7), 'README.md')).mode & 0o111, 0);
+  // a crash between moving the old folder aside and renaming the new one into place: the old folder is restored, even when the retry fails
+  renameSync(outputDir(state, 7), join(state, 'outputs', '.old-7-crash'));
+  assert.throws(() => storeFromCommit(state, repo, '0'.repeat(40), 'docs/x', 7));
+  assert.deepEqual(storedOutputs(state, 7)!.files, files);
+  assert.deepEqual(readdirSync(join(state, 'outputs')).sort(), ['.tmp-70-other', '7']);
   assert.equal(storedFile(state, 7, 'A · 2 repositories.png')!.toString(), 'png');
 });
 

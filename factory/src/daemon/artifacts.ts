@@ -201,25 +201,30 @@ export function storeFromCommit(stateDir: string, root: string, sha: string, dir
   const outputs = resolve(stateDir, OUTPUTS);
   mkdirSync(outputs, { recursive: true });
   if (symlinked(outputs)) throw new Error(`${outputs} is a symlink; outputs are not written through it`);
+  const final = outputDir(stateDir, id);
+  // A crash between the two renames below leaves only `.old-<id>-*`: it is the last good folder, so it goes back into place before anything is removed.
+  const olds = readdirSync(outputs).filter((e) => e.startsWith(`.old-${id}-`));
+  if (olds.length && !lstatSync(final, { throwIfNoEntry: false })) renameSync(join(outputs, olds.pop()!), final);
   for (const e of readdirSync(outputs)) if (e.startsWith(`.tmp-${id}-`) || e.startsWith(`.old-${id}-`)) rmSync(join(outputs, e), { recursive: true, force: true });
   const rand = randomBytes(6).toString('hex');
   const tmp = join(outputs, `.tmp-${id}-${rand}`);
   mkdirSync(tmp);
   try {
     for (const e of git(root, ['ls-tree', '-r', '-z', sha, '--', `:(literal)${dir}/`], { raw: true, maxBuffer: 64 << 20 }).split('\0')) {
-      const m = /^100(?:644|755) blob ([0-9a-f]+)\t([\s\S]*)$/.exec(e);
+      const m = /^100(644|755) blob ([0-9a-f]+)\t([\s\S]*)$/.exec(e);
       if (!m) continue;
-      const rel = m[2].slice(dir.length + 1);
+      // git's output is decoded as UTF-8: a name that is not would be stored under another name, so it is refused rather than copied inexactly.
+      if (m[3].includes('\uFFFD')) throw new Error(`${JSON.stringify(m[3])} is not a UTF-8 file name; it cannot be kept exactly`);
+      const rel = m[3].slice(dir.length + 1);
       if (rel.split('/').some((p) => p === '' || p === '.' || p === '..')) continue; // git never stores these; a crafted tree must not leave the folder
-      const data = gitBlob(root, m[1], MAX_TOTAL);
-      if (!data) throw new Error(`${m[2]} is over ${MAX_TOTAL >> 20} MiB`);
+      const data = gitBlob(root, m[2], MAX_TOTAL);
+      if (!data) throw new Error(`${m[3]} is over ${MAX_TOTAL >> 20} MiB`);
       mkdirSync(dirname(join(tmp, rel)), { recursive: true });
-      writeFileSync(join(tmp, rel), data, { flag: 'wx' });
+      writeFileSync(join(tmp, rel), data, { flag: 'wx', mode: m[1] === '755' ? 0o755 : 0o644 });
     }
-    const final = outputDir(stateDir, id);
     const old = lstatSync(final, { throwIfNoEntry: false }) ? join(outputs, `.old-${id}-${rand}`) : undefined;
     if (old) renameSync(final, old); // a symlink of that name is moved aside, never followed
-    renameSync(tmp, final);
+    try { renameSync(tmp, final); } catch (e) { if (old) renameSync(old, final); throw e; }
     if (old) rmSync(old, { recursive: true, force: true });
     return final;
   } catch (e) { rmSync(tmp, { recursive: true, force: true }); throw e; }
