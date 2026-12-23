@@ -203,10 +203,17 @@ export function createEngine(deps: EngineDeps) {
     if (!c.setup) return `repository ${c.repository.name} is down: ${c.error}`;
   }
 
+  /** The repositories a run works in: its own, and for a `feature` run every one its branch was created in (D-196). */
+  function needs(run: Run): (number | null)[] {
+    if (run.template !== 'feature') return [run.repository_id];
+    const names = createdFeatureBranch(store.getItem(run.item_id))?.repositories ?? [];
+    return [run.repository_id, ...store.listRepositories().filter((r) => names.includes(r.name)).map((r) => r.id)];
+  }
+
   function launch(runId: number) {
     if (stopped || inFlight.has(runId)) return;
     const run = store.getRun(runId);
-    if (contextOf(run.repository_id)?.started === false) return; // its repository is still opening at start, whose recovery launches it
+    if (needs(run).some((id) => contextOf(id)?.started === false)) return; // a repository it needs is still opening at start: the last one to open recovers it
     // Unsupported (e.g. persisted by a newer build), or nowhere to run: the run's repository is unknown or down.
     const runner = Object.hasOwn(runners, run.template) ? runners[run.template] : undefined;
     if (!runner) return failRun(runId, `unsupported template '${run.template}'`);
@@ -445,7 +452,11 @@ export function createEngine(deps: EngineDeps) {
       await Promise.all([...contexts.values()].map(async (c) => {
         await open(c);
         c.started = true;
-        for (const run of unfinished) if (run.repository_id === c.repository.id) recover(store.getRun(run.id));
+        // Once, by the last of its repositories to open (no await between marking this one started and the check).
+        for (const run of unfinished) {
+          const ids = needs(run);
+          if (contextOf(run.repository_id) && ids.includes(c.repository.id) && ids.every((id) => contextOf(id)?.started !== false)) recover(store.getRun(run.id));
+        }
         await tickRepo(c);
       }));
     },

@@ -55,7 +55,7 @@ export async function waitFor<T>(pred: () => T, timeoutMs = 15000): Promise<NonN
   }
 }
 
-type GhState = { prs: Record<string, { state: string; base?: string; branch: string; title: string; body: string; comments: string[]; method?: string }> };
+type GhState = { prs: Record<string, { state: string; base?: string; branch: string; title: string; body: string; comments: string[]; method?: string; refuseClose?: boolean }> };
 
 /**
  * One daemon (store, engine, API) over the state directory `<T>/state`, serving one git repository per name in `repos` (default: one, `fixture`), each with
@@ -171,6 +171,8 @@ export async function setupFactory(t: TestContext, opts: { script?: Script; base
       return { status: res.status, json: await res.json() as { error?: { code: string; message: string } } };
     },
     gh: () => gh(made[0].dir),
+    /** Changes the first repository's fake GitHub state, as someone on GitHub would. */
+    editGh(change: (s: GhState) => void) { const s = gh(made[0].dir); change(s); writeFileSync(ghState(made[0].dir), JSON.stringify(s, null, 2)); },
     nodes(runId: number) { return store.listNodeRuns(runId); },
     git: (args: string[]) => gitOut(made[0].root, args),
     /** A queued leaf in the first repository, or in `repository_id`. */
