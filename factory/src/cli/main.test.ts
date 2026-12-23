@@ -230,6 +230,21 @@ test('forward --add-to-repo goes forward on an Accept or human gate with Add to 
   store.decideGate(merge.id, 'reject');
 });
 
+test('forward --branch B or --base on a plan gate names where the children land (D-195); both together is a usage error', async () => {
+  const named = (await openGate('PB1', 'plan_gate', 'plan')).gate;
+  assert.equal(await run('forward', String(named.id), '--branch', 'feat/x'), 0, stderr);
+  assert.equal(stdout.trim(), `gate ${named.id}: Create children (forward)`);
+  assert.deepEqual([store.getGate(named.id).decision, store.getGate(named.id).branch], ['approve', 'feat/x']);
+  const base = (await openGate('PB2', 'plan_gate', 'plan')).gate;
+  assert.equal(await run('forward', String(base.id), '--base'), 0, stderr);
+  assert.equal(store.getGate(base.id).branch, '');
+  const both = (await openGate('PB3', 'plan_gate', 'plan')).gate;
+  assert.equal(await run('forward', String(both.id), '--base', '--branch', 'feat/x'), 64);
+  assert.equal(await run('forward', String(both.id), '--branch', 'a..b'), 64);
+  assert.equal(store.getGate(both.id).closed_at, null);
+  store.decideGate(both.id, 'reject');
+});
+
 test('status and show list Accept, Revise and Discard for a research gate (D-179)', async () => {
   const { item, gate } = await openGate('RG1', 'research_gate', 'research');
   for (const args of [['status'], ['show', String(item)]]) {

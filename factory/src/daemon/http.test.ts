@@ -675,6 +675,29 @@ test('add_to_repo (D-193): stored with forward on an Accept gate, an old researc
   assert.equal((await post(plain.id, { action: 'forward', add_to_repo: false })).json.add_to_repo, 0);
 });
 
+test('branch (D-195): stored with forward on a plan gate, null as the base branch; refused on any other action or gate, or when not a branch name', async (t) => {
+  const { call, store, dir } = await setup(t);
+  const { run } = testedRun(store, dir);
+  const open = (node: string, kind: string) => store.openGate({ run_id: run.id, node, kind, question: 'q' });
+  const post = (id: number, body: object) => call('POST', `/api/gates/${id}/decision`, body);
+  const msg = 'branch applies only to forward (Create children) on a plan gate';
+  const name = 'branch must be a branch name such as feat/big-thing, or null for the base branch';
+  for (const [body, gate, error] of [
+    [{ action: 'back', note: 'x', branch: 'feat/x' }, open('plan_gate', 'plan'), msg],
+    [{ action: 'forward', branch: null }, open('merge_gate', 'merge'), msg],
+    [{ action: 'forward', branch: 'a..b' }, open('plan_gate', 'plan'), name],
+    [{ action: 'forward', branch: 7 }, open('plan_gate', 'plan'), name],
+  ] as const) {
+    const r = await post(gate.id, body);
+    assert.deepEqual([r.status, r.json.error.message], [400, error]);
+    assert.equal(store.getGate(gate.id).closed_at, null);
+  }
+  for (const [branch, stored] of [['feat/x', 'feat/x'], [null, ''], [undefined, null]] as const) {
+    const g = open('plan_gate', 'plan');
+    assert.deepEqual([(await post(g.id, { action: 'forward', branch })).json.branch, store.getGate(g.id).decision], [stored, 'approve']);
+  }
+});
+
 test('GET /api/items/:id: outputs is the item\'s committed folder on main, null without one', async (t) => {
   const { call, base, dir, store } = await setup(t);
   const a = store.createItem({ title: 'Icon options' });

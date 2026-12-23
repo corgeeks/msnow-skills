@@ -56,7 +56,7 @@ export const GATE_ACTIONS: Record<GateClass, Partial<Record<Direction, GateActio
     stop: STOP_ALL,
   },
   plan: {
-    forward: act('Create children', 'approve', 'Children are created ready (not queued), then retro. Item becomes a ready container, run completed; worktree and local branch are removed.', 'Prepended to every child\'s body under a "Note from the plan gate" heading.'),
+    forward: act('Create children', 'approve', 'The children land on the branch the gate names (by default a new feature branch for two or more children, else the base branch); a branch missing on origin is first created and pushed in each repository a child lands in, and if that fails the gate opens again. Children are created ready (not queued), then retro. Item becomes a ready container, run completed; worktree and local branch are removed.', 'Prepended to every child\'s body under a "Note from the plan gate" heading.'),
     back: act('Re-plan', 'changes', 'The next dispatch starts a new plan attempt. Run cancelled, item queued, retro; worktree and local branch are removed.', 'The new attempt\'s planner prompt, with the previous proposal.', true),
     stop: act(CANCEL, 'reject', 'Ends the item: run and item cancelled, retro. Staged artifacts, worktree and local branch are removed; no PR was opened.', 'Kept on the gate record and in the brief.'),
   },

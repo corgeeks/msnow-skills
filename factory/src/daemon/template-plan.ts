@@ -1,10 +1,10 @@
-import { priorOutputs } from './artifacts.ts';
+import { CONVENTIONAL_HEADER, fence, priorOutputs } from './artifacts.ts';
 import { loadRepoConfig } from '../shared/config.ts';
 import { resolvePaths } from './paths.ts';
 import { buildPlannerPrompt } from './prompts.ts';
 import { costGate, drive, actionLabel, errorMessage, humanNotes, latest, runKit, type StepInput } from './run-kit.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
-import type { Store } from './store.ts';
+import type { ItemPatch, Store } from './store.ts';
 import { TIERS, isCostGate, type Gate, type NodeRun, type Run, type Tier, type WorkItem } from '../shared/types.ts';
 
 /** The templates a planner may give its children; `learn` items are added by hand. */
@@ -113,6 +113,32 @@ export function lastProposal(store: Store, itemId: number, beforeRunId = Infinit
   }
 }
 
+/** D-195: the feature branch proposed for plan item `id`: `feature/<id>-<slug>`, the slug being the title's description (after a `type(scope)!:` prefix) in lowercase `[a-z0-9-]`, cut at a word boundary within 40 characters. */
+export function featureBranch(id: number, title: string): string {
+  const s = (CONVENTIONAL_HEADER.exec(title)?.[2] ?? title).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const dash = s.lastIndexOf('-', 40);
+  const cut = s.length <= 40 ? s : s.slice(0, dash > 0 ? dash : 40);
+  return cut ? `feature/${id}-${cut}` : `feature/${id}`;
+}
+
+/** What a `plan_gate` row records (D-195): the branch proposed when the gate opened (null: none), and per branch the repositories the factory created it in. */
+interface GateOut { proposed?: string | null; created?: Record<string, string[]> }
+const gateOut = (row: NodeRun | undefined): GateOut => { try { return JSON.parse(row?.output ?? '') ?? {}; } catch { return {}; } };
+
+/**
+ * D-195: where Create children lands when the gate names no branch: the item's own or inherited branch when it is not `repoBase`, else the branch
+ * proposed when the gate opened (null: each repository's base branch). Undefined for a gate opened before D-195, which proposed none.
+ */
+export function defaultLanding(store: Store, itemId: number, rows: NodeRun[], repoBase: string): string | null | undefined {
+  const out = gateOut(rows.findLast((n) => n.node === 'plan_gate'));
+  if (!('proposed' in out)) return undefined;
+  const set = store.baseBranchOf(itemId);
+  return set !== null && set !== repoBase ? set : out.proposed ?? null;
+}
+
+/** The repositories a plan's children land in: a child's own, else the item's. */
+const landsIn = (i: WorkItem, plan: Plan) => [...new Set(plan.children.map((c) => c.repo ?? i.repository).filter((r) => r !== null))];
+
 const planOf = (rows: NodeRun[]): Plan & { reverted?: boolean } => JSON.parse(rows.findLast((n) => n.node === 'plan' && n.status === 'completed')!.output!);
 /** A gate note as a blockquote, so a heading in it (e.g. `## Done when`) is never a root-level marker of the child body (D-85). */
 const quote = (note: string) => note.split('\n').map((l) => (l ? `> ${l}` : '>')).join('\n');
@@ -120,11 +146,11 @@ const quote = (note: string) => note.split('\n').map((l) => (l ? `> ${l}` : '>')
 /** Drives one `plan` run: planner session → plan gate → children on approve. Re-entrant: state lives in the store. */
 export async function runPlan(ctx: ChangeContext): Promise<void> {
   const { store, config, paths, worktrees: wt, runId } = ctx;
-  /** The plan gate's last paragraph: where the children merge (branch and repositories), and how to change the branch before approving. */
-  const landing = (i: WorkItem, plan: Plan): string => {
-    const itemId = i.id, children = plan.children.length;
-    const names = [...new Set(plan.children.map((c) => c.repo ?? i.repository).filter((r) => r !== null))];
+  /** The plan gate's last paragraph (D-195): the branch the children merge into, the repositories it is in or will be created in, and how to choose otherwise. */
+  const landing = (i: WorkItem, plan: Plan, proposed: string | null): string => {
+    const names = landsIn(i, plan);
     const repos = names.map((r) => `\`${r}\``).join(', ');
+    const inRepos = repos ? ` in ${repos}` : '';
     // A child lands on its own repository's base branch (D-185), which need not be the planner repository's.
     const baseOf = (name: string): string | undefined => {
       if (name === i.repository) return config.git.baseBranch;
@@ -132,16 +158,53 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
     };
     const bases = names.map((r) => ({ r, b: baseOf(r) }));
     const distinct = [...new Set(bases.map((x) => x.b))];
-    const set = store.baseBranchOf(itemId);
-    if (distinct.length > 1) {
-      const per = bases.map(({ r, b }) => `${b ? `\`${b}\`` : 'its base branch'} in \`${r}\``).join(', ');
-      if (set) return `**Where this lands:** the children are built from \`origin/${set}\` and merged into \`${set}\` in ${repos}. Merging \`${set}\` into each repository's base branch (${per}) is yours to do when the feature is ready. \`factory base ${itemId} --none\` before you approve sends each child to its repository's base branch instead.`;
-      return `**Where this lands:** each child merges into its repository's base branch (${per}) on its own${children > 1 ? `, so those branches hold a part-built feature until the last of the ${children} is in` : ''}. To keep them together on a feature branch, create and push the branch in each repository, then run \`factory base ${itemId} --branch <name>\` before you approve; you merge that branch yourself when the feature is ready.`;
+    const per = bases.map(({ r, b }) => `${b ? `\`${b}\`` : 'its base branch'} in \`${r}\``).join(', ');
+    const base = distinct.length > 1 ? `each repository's base branch (${per})` : `\`${distinct[0] ?? config.git.baseBranch}\`${inRepos}`;
+    const set = store.baseBranchOf(i.id);
+    const inherited = set !== null && set !== config.git.baseBranch ? set : null;
+    const choose = `To choose otherwise, give Create children another branch (\`factory forward <gate-id> --branch <name>\`; one missing is created${inherited ? ` from \`${inherited}\`` : ''} and pushed in each of these repositories) or the base branch (\`--base\`); the gate card has both.`;
+    const n = plan.children.length;
+    if (inherited) return `**Where this lands:** the children are built from \`origin/${inherited}\`, the branch this item already has, and merged into it${inRepos}; no branch is created. Merging it into ${base} is yours to do when the feature is ready. ${choose}`;
+    if (proposed) return `**Where this lands:** Create children first creates the feature branch \`${proposed}\`${inRepos} from ${distinct.length > 1 ? base : `\`origin/${distinct[0] ?? config.git.baseBranch}\``} and pushes it (one already there is used as it is). The ${n} children are built from it and merged into it; merging it into ${distinct.length > 1 ? 'each base branch' : `\`${distinct[0] ?? config.git.baseBranch}\``} is yours to do when the feature is ready. ${choose}`;
+    return `**Where this lands:** ${n > 1 ? 'each child merges' : 'the child merges'} into ${base}${n > 1 ? ' on its own' : ''}. ${choose}`;
+  };
+  /**
+   * D-195: Create children's landing as the item fields to set. A new branch is first created on origin, through each repository's git queue, in
+   * every repository a child lands in where it is missing: from the item's own or inherited branch, else from that repository's base. Undefined
+   * when that fails: the gate is then opened again with the reason, and nothing else changes.
+   */
+  const land = async (i: WorkItem, plan: Plan, gate: Gate, rows: NodeRun[], gates: Gate[]): Promise<ItemPatch | undefined> => {
+    const set = store.baseBranchOf(i.id);
+    const inherited = set !== null && set !== config.git.baseBranch ? set : null;
+    const dflt = defaultLanding(store, i.id, rows, config.git.baseBranch);
+    if (dflt === undefined) return {}; // a gate opened before D-195: today's landing, whatever branch the decision names
+    const target = gate.branch === null || gate.branch === undefined ? dflt : gate.branch || null;
+    if (target === inherited) return {};
+    if (target === null) return inherited ? { base_branch: config.git.baseBranch } : {};
+    const pg = rows.findLast((n) => n.node === 'plan_gate')!;
+    const out = gateOut(pg);
+    const created = new Set(out.created?.[target]);
+    try {
+      for (const name of landsIn(i, plan)) {
+        const forge = ctx.forgeOf(store.getRepositoryByName(name).id);
+        if (!forge) throw new Error(`repository ${name} is not served`);
+        if (!(await forge.createBranch(target, inherited ?? undefined))) continue;
+        created.add(name);
+        // Kept before the outcome commits: after a restart the branch is on origin, and still the factory's.
+        store.updateNodeRun(pg.id, { output: JSON.stringify({ ...out, created: { ...out.created, [target]: [...created] } }) });
+      }
+    } catch (e) {
+      const why = errorMessage(e);
+      console.error(`factory: run ${runId}: creating ${target} failed: ${why}`);
+      const first = gates.find((g) => g.node === 'plan_gate')!; // the plan as first shown, with its files
+      const artifacts = store.listGates({ run_id: runId }).find((g) => g.id === first.id)?.artifacts.map(({ name, mime, size, sha256 }) => ({ name, mime, size, sha256 }));
+      k.atomic(() => store.openGate({
+        run_id: runId, node: 'plan_gate', kind: 'plan', question: first.question, artifacts,
+        recommendation: `**Creating \`${target}\` failed**, so no child was created; decide again.${created.size ? ` It was already created in ${[...created].map((r) => `\`${r}\``).join(', ')} and stays there.` : ''}\n\n${fence(why)}\n\n${first.recommendation ?? ''}`,
+      }));
+      return undefined;
     }
-    const baseBranch = distinct[0] ?? config.git.baseBranch;
-    const inRepos = repos ? ` in ${repos}` : '';
-    if (set && set !== baseBranch) return `**Where this lands:** the children are built from \`origin/${set}\` and merged into \`${set}\`${inRepos}. Merging \`${set}\` into \`${baseBranch}\` is yours to do when the feature is ready. \`factory base ${itemId} --none\` before you approve sends them to \`${baseBranch}\` instead.`;
-    return `**Where this lands:** each child merges into \`${baseBranch}\`${inRepos} on its own${children > 1 ? `, so \`${baseBranch}\` holds a part-built feature until the last of the ${children} is in` : ''}. To keep them together on a feature branch, create and push the branch, then run \`factory base ${itemId} --branch <name>\` before you approve; you merge that branch yourself when the feature is ready.`;
+    return { base_branch: target, feature_branch: created.size ? JSON.stringify({ branch: target, repositories: [...created] }) : null };
   };
   const k = runKit(ctx);
   // Runs AFTER the terminal transaction, best-effort: the human's decision is already recorded, so a failing
@@ -188,17 +251,20 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
         k.end('completed', { output: JSON.stringify(reverted ? { ...plan, reverted } : plan) });
         return;
       }
-      // Where the children will land, for the human to decide (D-174b): a suggestion and the command, never a step the factory takes.
+      // D-195: two or more children on the repository's base branch get a feature branch of their own unless the human chooses otherwise.
       case 'open_plan_gate': {
         const i = k.item();
         const plan = planOf(rows);
+        const set = store.baseBranchOf(i.id);
+        const proposed = plan.children.length >= 2 && (set === null || set === config.git.baseBranch) ? featureBranch(i.id, i.title) : null;
         k.cur = s.row ?? k.begin('plan_gate', 1);
         k.atomic(() => {
+          store.updateNodeRun(k.cur!.id, { output: JSON.stringify({ proposed }) });
           k.setItem('active', 'blocked');
           store.openGate({
             run_id: runId, node: 'plan_gate', kind: 'plan',
             question: `Plan for #${i.id} ${i.title}: ${plan.children.length} children.`,
-            ...k.attach(planMarkdown(plan, i.repository) + (plan.reverted ? '\n\nNote: the planner modified the worktree; its changes were reverted.' : '') + `\n\n${landing(i, plan)}`, { markdown: true }),
+            ...k.attach(planMarkdown(plan, i.repository) + (plan.reverted ? '\n\nNote: the planner modified the worktree; its changes were reverted.' : '') + `\n\n${landing(i, plan, proposed)}`, { markdown: true }),
           });
           k.setRun('running', 'paused');
         });
@@ -218,12 +284,17 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
       case 'approve': {
         const i = k.item();
         const plan = planOf(rows);
-        const note = latest(gates.filter((x) => x.node === 'plan_gate'))!.note?.trim();
+        const gate = latest(gates.filter((x) => x.node === 'plan_gate'))!;
+        const note = gate.note?.trim();
         const pg = rows.findLast((n) => n.node === 'plan_gate');
         if (pg?.status === 'running') k.cur = pg; // an unexpected error below fails this node too
         k.halt(); // a stop before the outcome commits leaves the run paused behind its closed gate, so recovery relaunches it
+        const branch = await land(i, plan, gate, rows, gates);
+        if (!branch) return; // the gate is open again
+        k.halt();
         k.atomic(() => {
           if (pg?.status === 'running') k.end('completed');
+          if (Object.keys(branch).length) store.updateItem(i.id, branch); // children inherit it (D-174b)
           store.createItemsBatch(plan.children.map((c, n) => ({
             ref: String(n), title: c.title, body: note ? `## Note from the plan gate\n\n${quote(note)}\n\n${c.body}` : c.body,
             tier: c.tier, template: c.template, test_cmd: c.test_cmd ?? null, repository_id: c.repo === undefined ? null : store.getRepositoryByName(c.repo).id,
@@ -233,7 +304,7 @@ export async function runPlan(ctx: ChangeContext): Promise<void> {
           k.setRun('paused', 'completed');
           k.writeRetro(1, []);
         });
-        cleanup(r); // no push, no PR: the worktree only held the planner's read-only session
+        cleanup(r); // no PR: the worktree only held the planner's read-only session
         return;
       }
       case 'changes': // Re-plan: the next dispatch starts a new attempt

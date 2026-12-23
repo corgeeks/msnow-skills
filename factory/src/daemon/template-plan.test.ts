@@ -11,7 +11,7 @@ import * as worktrees from './worktrees.ts';
 import { DEFAULT_CONFIG } from '../shared/config.ts';
 import { createQueue, git } from './git.ts';
 import { makeRepos } from '../../test/fixtures/git-repos.ts';
-import { nextStep, parsePlan, planMarkdown } from './template-plan.ts';
+import { featureBranch, nextStep, parsePlan, planMarkdown } from './template-plan.ts';
 import { INTERRUPTED, type ChangeContext } from './template-change.ts';
 import { RUNNERS, createEngine } from './engine.ts';
 import { createForge, type Forge } from './forge.ts';
@@ -126,6 +126,8 @@ function setup(t: TestContext, vars: (n: number) => string[]) {
   const item = store.createItem({ title: 'big', body: 'BIG BODY', parent_id: root.id, template: 'plan', status: 'active', repository_id: repository.id });
   const forgeCalls: string[] = [];
   const forge = new Proxy({}, { get: (_, name) => async () => { forgeCalls.push(String(name)); } }) as Forge;
+  // D-195: the fixture repository's own forge creates feature branches on its origin; any other repository is not served.
+  const fixtureForge = createForge({ root: repos.root, mainWorktree: repos.mainWorktree, queue: createQueue() });
   const prompts: string[] = [];
   const session = (prompt: string, opts: SessionOptions) => {
     assert.equal(opts.model, config.roles.executor.heavy);
@@ -140,12 +142,14 @@ function setup(t: TestContext, vars: (n: number) => string[]) {
     store.transitionRun(run.id, 'pending', 'running');
     const ctx: ChangeContext = {
       runId: run.id, stopped: () => false, store, bus: createBus(), config, paths,
-      worktrees: wt_api, forge, runSession: session,
+      worktrees: wt_api, forge, forgeOf: (id) => (id === repository.id ? fixtureForge : undefined), runSession: session,
     };
     return { wt, runId: run.id, run: () => RUNNERS.plan(ctx) };
   };
-  const decide = (runId: number, decision: 'approve' | 'changes' | 'reject', note?: string) =>
-    store.decideGate(store.listGates({ run_id: runId, open: true })[0].id, decision, note);
+  const decide = (runId: number, decision: 'approve' | 'changes' | 'reject', note?: string, branch?: string | null) =>
+    store.decideGate(store.listGates({ run_id: runId, open: true })[0].id, decision, note, false, branch);
+  /** The tip of `branch` on origin, or '' when origin has none. */
+  const remote = (branch: string) => git(repos.root, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`]).split('\t')[0];
   /** Real dispatch: an engine on the same store starts (restart recovery first), ticks once, and is stopped once `done` holds. */
   const dispatch = async (done: () => boolean) => {
     git(repos.root, ['worktree', 'add', '--detach', repos.mainWorktree, 'origin/main']);
@@ -161,7 +165,7 @@ function setup(t: TestContext, vars: (n: number) => string[]) {
   };
   /** Everything a repeated outcome would change. */
   const snapshot = (runId: number) => ({ run: store.getRun(runId), item: store.getItem(item.id), kids: store.getChildren(item.id), rows: store.listNodeRuns(runId), runs: store.listRuns({ item_id: item.id }).length });
-  return { repos, db, store, item, root, start, decide, dispatch, snapshot, prompts, forgeCalls };
+  return { repos, db, store, item, root, start, decide, dispatch, snapshot, prompts, forgeCalls, remote };
 }
 
 test('approve creates the children with mapped deps; item ready, run completed, no PR; planner edits are reverted', async (t) => {
@@ -184,8 +188,12 @@ test('approve creates the children with mapped deps; item ready, run completed, 
   assert.match(g.recommendation!, /^split in three\n\n1\. \*\*first\*\* \(tier: light, template: change, repository: fixture, depends on: none\)\n\n {3}\*\*Do:\*\* a/);
   assert.match(g.recommendation!, /3\. \*\*third\*\* \(tier: standard, template: change, repository: fixture, depends on: 1, 2, test: `npm test`\)/);
   assert.match(g.recommendation!, /changes were reverted/);
-  // where the children land is said, with the command that changes it; nothing is done for the human
-  assert.match(g.recommendation!, /\*\*Where this lands:\*\* each child merges into `main` in `fixture` on its own, so `main` holds a part-built feature until the last of the 3 is in\. To keep them together on a feature branch, create and push the branch, then run `factory base \d+ --branch <name>` before you approve/);
+  // D-195: where the children land is said, with how to choose otherwise; the proposed branch is recorded on the gate's node
+  const feature = `feature/${f.item.id}-big`;
+  assert.match(g.recommendation!, new RegExp(`\\*\\*Where this lands:\\*\\* Create children first creates the feature branch \`${feature}\` in \`fixture\` from \`origin/main\` and pushes it \\(one already there is used as it is\\)\\. The 3 children are built from it and merged into it; merging it into \`main\` is yours to do when the feature is ready\\. To choose otherwise, give Create children another branch \\(\`factory forward <gate-id> --branch <name>\`; one missing is created and pushed in each of these repositories\\) or the base branch \\(\`--base\`\\); the gate card has both\\.`));
+  assert.deepEqual(JSON.parse(f.store.listNodeRuns(a.runId).find((n) => n.node === 'plan_gate')!.output!), { proposed: feature });
+  assert.equal(f.remote(feature), '');
+  const main = f.remote('main');
   assert.ok(f.prompts[0].includes(join(f.repos.dir, 'artifacts', 'runs', String(a.runId))));
   assert.deepEqual(g.artifacts.map((x) => [x.name, x.mime]), [['flow.mmd', 'text/vnd.mermaid']]);
   assert.match(g.recommendation!, /\n\nArtifacts skipped: ` a_b\.exe ` \(unsupported type\)\n\nArtifacts skipped: ` www\.example\.invalid\.exe ` \(unsupported type\)$/); // a Markdown code span on plan gates: never an autolink
@@ -207,6 +215,11 @@ test('approve creates the children with mapped deps; item ready, run completed, 
   assert.equal(f.store.listNodeRuns(a.runId).find((n) => n.node === 'plan_gate')!.status, 'completed');
   assert.deepEqual(f.forgeCalls, []);
   assert.equal(run.pr_number, null);
+  // the feature branch is on origin at main's tip, main is untouched, and the plan item lands its children there (they inherit it)
+  assert.equal(f.remote(feature), main);
+  assert.equal(f.remote('main'), main);
+  assert.deepEqual([f.store.getItem(f.item.id).base_branch, f.store.getItem(f.item.id).feature_branch], [feature, JSON.stringify({ branch: feature, repositories: ['fixture'] })]);
+  assert.deepEqual(kids.map((k) => [k.base_branch, f.store.baseBranchOf(k.id)]), [[null, feature], [null, feature], [null, feature]]);
   assert.ok(!existsSync(a.wt.path));
   assert.throws(() => git(f.repos.root, ['rev-parse', '--verify', `refs/heads/${a.wt.branch}`]));
   assert.equal(existsSync(join(f.repos.dir, 'artifacts', 'runs', String(a.runId))), false);
@@ -225,11 +238,25 @@ test('plan with repo per child: the prompt lists the registry, the gate shows an
   const [g] = f.store.listGates({ run_id: a.runId, open: true });
   assert.match(g.recommendation!, /\*\*first\*\* \(tier: standard, template: change, repository: lib,/);
   assert.match(g.recommendation!, /\*\*second\*\* \(tier: standard, template: change, repository: app,/);
-  assert.match(g.recommendation!, /\*\*Where this lands:\*\* each child merges into `main` in `lib`, `app` on its own/);
+  const feature = `feature/${f.item.id}-big`;
+  assert.match(g.recommendation!, new RegExp(`\\*\\*Where this lands:\\*\\* Create children first creates the feature branch \`${feature}\` in \`lib\`, \`app\` from `));
 
+  // D-195: a repository that cannot create the branch (here: not served) fails the approve with the reason; the gate is decidable again, with the plan
   f.decide(a.runId, 'approve');
   await a.run();
+  assert.equal(f.store.getChildren(f.item.id).length, 0);
+  assert.deepEqual([f.store.getRun(a.runId).status, f.store.getItem(f.item.id).status, f.store.getItem(f.item.id).base_branch], ['paused', 'blocked', null]);
+  const [again] = f.store.listGates({ run_id: a.runId, open: true });
+  assert.equal(again.question, g.question);
+  assert.ok(again.recommendation!.startsWith(`**Creating \`${feature}\` failed**, so no child was created; decide again.\n\n\`\`\`\nrepository lib is not served\n\`\`\`\n\n${g.recommendation}`));
+  assert.equal(f.store.listNodeRuns(a.runId).find((n) => n.node === 'plan_gate')!.status, 'running');
+
+  // Land on the base branch: nothing is created
+  f.decide(a.runId, 'approve', undefined, null);
+  await a.run();
   assert.deepEqual(f.store.getChildren(f.item.id).map((k) => [k.title, k.repository]), [['first', 'lib'], ['second', 'app'], ['third', 'app']]);
+  assert.deepEqual([f.store.getItem(f.item.id).base_branch, f.store.getItem(f.item.id).feature_branch], [null, null]);
+  assert.equal(f.store.getRun(a.runId).status, 'completed');
 });
 
 test('an unknown repo in the planner\'s answer fails the plan run before any gate opens', async (t) => {
@@ -491,4 +518,98 @@ test('the planner prompt lists a done sibling with its committed artifact folder
   writeFileSync(join(dir, 'decision.md'), 'x');
   await a.run();
   assert.match(f.prompts[0], new RegExp(`## Finished outputs[\\s\\S]*- #${sib.id} Survey API \\(template change\\)\\n  outputs: docs/factory/artifacts/${sib.id}-survey-api/ — decision\\.md\\n`));
+});
+
+// ── D-195: feature branches ──
+
+test('featureBranch: the description after a Conventional Commit prefix, lowercase [a-z0-9-], cut at a word boundary within 40 characters', () => {
+  assert.equal(featureBranch(195, 'feat(factory)!: approving a plan with several children creates and pushes a feature branch'), 'feature/195-approving-a-plan-with-several-children');
+  assert.equal(featureBranch(7, 'fix: a'), 'feature/7-a');
+  assert.equal(featureBranch(7, 'Big Thing: Ünïcode & stuff!!'), 'feature/7-big-thing-n-code-stuff');
+  assert.equal(featureBranch(7, 'x'.repeat(45)), `feature/7-${'x'.repeat(40)}`);
+  assert.equal(featureBranch(7, `${'y'.repeat(40)} z`), `feature/7-${'y'.repeat(40)}`);
+  assert.equal(featureBranch(7, '!!!'), 'feature/7');
+});
+
+const twoKids = plan([child({ title: 'one' }), child({ title: 'two', depends_on: [0] })]);
+/** A plan run of `text` up to its open gate. */
+async function gated(t: TestContext, text: string) {
+  const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${text}`]);
+  const a = f.start(1);
+  await a.run();
+  const item = () => f.store.getItem(f.item.id);
+  return { f, a, item, feature: `feature/${f.item.id}-big`, main: f.remote('main'), gate: () => f.store.listGates({ run_id: a.runId, open: true })[0] };
+}
+
+test('Create children with branch null: each child lands on the base branch and no branch is created', async (t) => {
+  const { f, a, item, feature, main } = await gated(t, twoKids);
+  f.decide(a.runId, 'approve', undefined, null);
+  await a.run();
+  assert.equal(f.store.getChildren(f.item.id).length, 2);
+  assert.deepEqual([item().base_branch, item().feature_branch, f.remote(feature), f.remote('main')], [null, null, '', main]);
+});
+
+test('Create children with another branch name: that branch is created from the base branch instead', async (t) => {
+  const { f, a, item, feature, main } = await gated(t, twoKids);
+  f.decide(a.runId, 'approve', undefined, 'team/other');
+  await a.run();
+  assert.deepEqual([item().base_branch, item().feature_branch, f.remote('team/other'), f.remote(feature), f.remote('main')], ['team/other', JSON.stringify({ branch: 'team/other', repositories: ['fixture'] }), main, '', main]);
+});
+
+test('a branch already on origin is used as it is and recorded as the person\'s', async (t) => {
+  const { f, a, item, feature, main } = await gated(t, twoKids);
+  writeFileSync(join(f.repos.root, 'mine.txt'), 'x');
+  git(f.repos.root, ['add', '-A']);
+  git(f.repos.root, ['commit', '-qm', 'mine']);
+  git(f.repos.root, ['push', '-q', 'origin', `HEAD:refs/heads/${feature}`]);
+  const tip = f.remote(feature);
+  f.decide(a.runId, 'approve');
+  await a.run();
+  assert.equal(f.store.getChildren(f.item.id).length, 2);
+  assert.deepEqual([item().base_branch, item().feature_branch, f.remote(feature), f.remote('main')], [feature, null, tip, main]);
+});
+
+test('a plan with one child lands on the base branch: nothing is proposed or created', async (t) => {
+  const { f, a, item, feature, gate } = await gated(t, plan([child()]));
+  assert.match(gate().recommendation!, /\*\*Where this lands:\*\* the child merges into `main` in `fixture`\. To choose otherwise/);
+  assert.deepEqual(JSON.parse(f.store.listNodeRuns(a.runId).find((n) => n.node === 'plan_gate')!.output!), { proposed: null });
+  f.decide(a.runId, 'approve');
+  await a.run();
+  assert.equal(f.store.getChildren(f.item.id).length, 1);
+  assert.deepEqual([item().base_branch, item().feature_branch, f.remote(feature)], [null, null, '']);
+});
+
+test('a nested plan defaults to the branch it inherits; a new name there is cut from that branch', async (t) => {
+  for (const choice of [undefined, 'feat/x-part']) {
+    const f = setup(t, () => ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${twoKids}`]);
+    git(f.repos.root, ['checkout', '-q', '-b', 'feat/x']);
+    writeFileSync(join(f.repos.root, 'x.txt'), 'x');
+    git(f.repos.root, ['add', '-A']);
+    git(f.repos.root, ['commit', '-qm', 'x']);
+    git(f.repos.root, ['push', '-q', 'origin', 'feat/x']);
+    git(f.repos.root, ['checkout', '-q', 'main']);
+    f.store.updateItem(f.root.id, { base_branch: 'feat/x' });
+    const a = f.start(1);
+    await a.run();
+    const [g] = f.store.listGates({ run_id: a.runId, open: true });
+    assert.match(g.recommendation!, /\*\*Where this lands:\*\* the children are built from `origin\/feat\/x`, the branch this item already has, and merged into it in `fixture`; no branch is created\. Merging it into `main` in `fixture` is yours to do when the feature is ready\. To choose otherwise, give Create children another branch \(`factory forward <gate-id> --branch <name>`; one missing is created from `feat\/x` and pushed/);
+    f.decide(a.runId, 'approve', undefined, choice);
+    await a.run();
+    const item = f.store.getItem(f.item.id);
+    assert.equal(f.store.getChildren(f.item.id).length, 2);
+    if (choice === undefined) {
+      assert.deepEqual([item.base_branch, item.feature_branch, f.store.baseBranchOf(item.id), f.remote(`feature/${item.id}-big`)], [null, null, 'feat/x', '']);
+    } else {
+      assert.deepEqual([item.base_branch, item.feature_branch, f.remote(choice)], [choice, JSON.stringify({ branch: choice, repositories: ['fixture'] }), f.remote('feat/x')]);
+    }
+  }
+});
+
+test('a plan gate opened before D-195 (no proposal recorded) creates no branch on approve, even one the decision names', async (t) => {
+  const { f, a, item, feature } = await gated(t, twoKids);
+  f.db.prepare(`UPDATE node_runs SET output = NULL WHERE run_id = ? AND node = 'plan_gate'`).run(a.runId);
+  f.decide(a.runId, 'approve', undefined, 'team/other');
+  await a.run();
+  assert.equal(f.store.getChildren(f.item.id).length, 2);
+  assert.deepEqual([item().base_branch, item().feature_branch, f.remote(feature), f.remote('team/other')], [null, null, '', '']);
 });

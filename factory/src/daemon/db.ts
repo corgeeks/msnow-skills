@@ -155,6 +155,10 @@ ALTER TABLE work_items ADD COLUMN repository_id INTEGER REFERENCES repositories(
 ALTER TABLE runs ADD COLUMN repository_id INTEGER REFERENCES repositories(id);`,
   // D-193, D-194: an Accept or human gate's Add to the repository choice.
   `ALTER TABLE gates ADD COLUMN add_to_repo INTEGER NOT NULL DEFAULT 0 CHECK (add_to_repo IN (0, 1));`,
+  // D-195: a plan gate's chosen landing (NULL: the default; '': each repository's base branch; else that branch), and the repositories in which
+  // the factory created an item's base branch (a JSON array of names; NULL: none, the branch is the person's).
+  `ALTER TABLE gates ADD COLUMN branch TEXT;
+ALTER TABLE work_items ADD COLUMN feature_branch TEXT;`,
 ];
 
 export function schemaVersion(db: DatabaseSync): number {

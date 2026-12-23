@@ -91,7 +91,7 @@ function setup(t: TestContext) {
       runId: run.id, stopped: () => false, store, bus, config: { ...structuredClone(DEFAULT_CONFIG), defaultTestCmd: 'true' },
       paths: { root: repos.root, packageDir: join(repos.root, 'factory'), sessionsDir: join(repos.dir, 'sessions'), artifactsDir: join(repos.dir, 'artifacts'), stateDir: state },
       runSession: () => { throw new Error('an external run starts no model session'); },
-      worktrees, forge,
+      worktrees, forge, forgeOf: () => undefined,
     };
     return {
       wt, ctx, runId: run.id,

@@ -116,6 +116,18 @@ export function createForge(o: { root: string; mainWorktree: string; queue: Queu
     closePr: async (n: number, comment?: string) => {
       await gh(['pr', 'close', String(n), ...(comment ? ['--comment', comment] : [])]);
     },
+    /** D-195: creates `branch` on origin at the tip of `origin/<from>` (default: the base branch) unless origin already has it; true when this call created it. */
+    createBranch: (branch: string, from = base) => run(async () => {
+      if (await gitAsync(o.root, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`])) return false;
+      await fetchNow();
+      try { // only while still absent: a branch someone pushed since the check is theirs, never claimed
+        await gitAsync(o.root, ['push', `--force-with-lease=refs/heads/${branch}:`, 'origin', `refs/remotes/origin/${from}:refs/heads/${branch}`]);
+      } catch (e) {
+        if (await gitAsync(o.root, ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`])) return false;
+        throw e;
+      }
+      return true;
+    }),
     deleteRemoteBranch: (branch: string) => run(async () => {
       try {
         await gitAsync(o.root, ['push', 'origin', '--delete', branch]);

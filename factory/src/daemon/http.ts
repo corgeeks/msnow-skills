@@ -9,6 +9,7 @@ import { git, gitBlob } from './git.ts';
 import { isBranchName } from '../shared/config.ts';
 import { isMainWorktree } from './paths.ts';
 import { buildBudget, checkedFolder, testedSha } from './template-change.ts';
+import { defaultLanding } from './template-plan.ts';
 import { costGateSpend, itemCap, stepInput } from './run-kit.ts';
 import { RouteError, challengeOf, checkProjects, learnOf, resolveRoutes } from './template-learn.ts';
 import { ConflictError, CycleError, NotFoundError, type Store } from './store.ts';
@@ -251,13 +252,21 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; s
         live.attempts = Math.max(0, limit - failed);
       }
     }
+    // D-195: the branch Create children lands on when the gate names none, for the card's field; unknown while the repository is not served.
+    let landing: GateView['landing'];
+    if (cls === 'plan') {
+      const run = store.getRun(g.run_id);
+      const repoBase = opts.repos()?.repository(run.repository_id)?.config.git.baseBranch;
+      const branch = repoBase === undefined ? undefined : defaultLanding(store, run.item_id, store.listNodeRuns(run.id), repoBase);
+      if (branch !== undefined) landing = { branch };
+    }
     const reason = cls === 'review_budget' ? overrideReason(store, runRoot(g.run_id), g.id) : undefined;
     const actions = (Object.entries(GATE_ACTIONS[cls]) as [Direction, GateAction][]).map(([direction, a]): GateActionView => ({
       direction, label: a.label, decision: a.decision,
       ...(direction === 'forward' && reason ? { eligible: false, reason } : { eligible: true }),
       consequence: consequenceOf(cls, direction, live), note: a.note, noteRequired: a.noteRequired,
     }));
-    return { ...g, actions };
+    return landing ? { ...g, actions, landing } : { ...g, actions };
   };
 
   const routes: Route[] = [
@@ -410,6 +419,7 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; s
         const id = Number(m[1]);
         opt(b, 'note', isStr, 'a string');
         opt(b, 'add_to_repo', (v) => typeof v === 'boolean', 'a boolean');
+        opt(b, 'branch', isBranchName, 'a branch name such as feat/big-thing, or null for the base branch', true);
         if (b.action === undefined) bad('action is required: forward|back|stop');
         if (b.decision !== undefined) bad('the decision body was removed; send action only');
         if (!DIRECTIONS.includes(b.action as Direction)) bad(`action must be ${DIRECTIONS.join('|')}`);
@@ -422,7 +432,9 @@ export function createApiServer(opts: { store: Store; bus: Bus; uiDir: string; s
         const addToRepo = b.add_to_repo === true;
         if (addToRepo && (b.action !== 'forward' || !['accept', 'human'].includes(gateClass(store.getGate(id)) ?? ''))) bad('add_to_repo applies only to forward (Accept or Collect files) on an Accept or human gate');
         if (addToRepo && store.listNodeRuns(store.getGate(id).run_id).some((n) => n.node === 'pr')) bad('add_to_repo does not apply to a run that opened a PR');
-        return store.decideGate(id, decision, note, addToRepo);
+        // D-195: Create children on a plan gate may name the branch the children land on, or null for each repository's base branch.
+        if (b.branch !== undefined && (b.action !== 'forward' || gateClass(store.getGate(id)) !== 'plan')) bad('branch applies only to forward (Create children) on a plan gate');
+        return store.decideGate(id, decision, note, addToRepo, b.branch as string | null | undefined);
       },
     },
     { method: 'GET', pattern: /^\/api\/gates\/(\d+)\/folder$/, handler: ({ m }) => readGateFolder(store, stateDir, Number(m[1])) },
