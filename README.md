@@ -246,17 +246,24 @@ Machine settings live in the user config, `${XDG_CONFIG_HOME:-~/.config}/corgeek
 
 Create `.factory/.gitignore`. It is one line, `*`: git ignores everything under `.factory/`, the `.gitignore` included, so the factory adds nothing to commit on any branch. If you keep an existing `.gitignore` there instead (it may be committed, as it is in this repository), it needs one line, `*.local.*`, which keeps the per-user overlay and your personal learnings out of commits. Nothing else lives in `.factory/`: the daemon keeps its files in the state directory.
 
-**Base branch.** By default every item is cut from `origin/main` and its PR merges into `main`.
-
-*For one piece of work:* give the large item a base branch, and it and every item under it are cut from that branch and merged into it, while other items keep landing on `main`:
+**Base branch and feature branches.** A single item, and a plan of one child, is cut from `origin/main` and its PR merges into `main`. A plan of two or more children gets a **feature branch** by default, and you do not create it:
 
 ```bash
-git push -u origin feat/big-thing                     # you create the branch
+factory forward <plan-gate>                      # default: create and push feature/<id>-<slug>
+factory forward <plan-gate> --branch feat/big    # another name (created if missing)
+factory forward <plan-gate> --base               # no feature branch: each child lands on the base branch
+```
+
+The plan gate proposes `feature/<id>-<slug>` and its **Where this lands** paragraph names it, the repositories it will be created in, and these choices; the gate card has the same field. **Create children** creates the branch on `origin` from each repository's base branch, cuts the children from it and merges their PRs into it, so `main` is untouched until the feature is done. A nested plan inherits its parent's branch. When every child is closed, the item opens one PR per repository from the branch into its base, behind a **feature gate** that only you decide: **Merge** merges each PR (a merge commit if the repository allows one, else a squash, else a rebase) and deletes the branch; **Close** closes the PRs and keeps the branch. If the base moved on and the merge would conflict, a `chore: bring <base> into <branch>` child is queued first to merge it in and resolve the conflicts. The factory tests a branch it created, as it tests `main`, before dispatching a child onto it. A branch that is already on `origin` when you choose it is yours: no feature PR, no health check, and you merge it.
+
+*A branch you already have, or one item:* give the item a base branch, and it and every item under it are cut from that branch and merged into it, while other items keep landing on `main`:
+
+```bash
 factory add --title "feat(factory): big thing" --template plan --base-branch feat/big-thing
 factory base 42 --branch feat/big-thing               # or set it on an existing item; --none clears it
 ```
 
-Children inherit it when they run, so setting it on the parent later covers the children that have not started. The plan gate says where the children will land and gives this command; the choice is yours, and so is merging the feature branch into `main` when the feature is ready. The factory neither creates that branch nor merges it. It does not test a feature branch's own health before dispatching onto it; each item's test run still decides.
+Children inherit it when they run, so setting it on the parent later covers the children that have not started. It overrides the plan gate's default. The factory neither creates nor merges a branch set this way, and does not test its own health before dispatching onto it; each item's test run still decides.
 
 *For the whole repository:* to run the factory inside a long-lived feature branch, set `"git": { "baseBranch": "feat/big-thing" }` (`factory repo add --base-branch feat/big-thing` writes it; it can also go in `config.local.json` for one clone). Items are then cut from `origin/feat/big-thing`, tested and reviewed against it, and merged into it; the health check follows it too. Nothing reaches `main` until you merge the feature branch yourself. The branch must exist on `origin`. Change the key only while no run is in progress, and restart the daemon.
 
@@ -333,11 +340,11 @@ If build or test exhausts its attempts, a **failure gate** opens: `back` (Rework
 factory add --title "Add CSV export" --body "Users export any table as CSV." --template plan --ready
 factory start <id>
 factory wait <id>         # exits 3 with the plan gate
-factory forward <gate-id> # creates the child items as `ready`
+factory forward <gate-id> # creates the child items as `ready`, and the feature branch for 2+ children
 factory start --all       # queue every ready leaf
 ```
 
-`factory back <gate-id> --note "fewer, smaller children"` on a plan gate re-plans: the next dispatch revises the proposal, given your note and the previous one. `factory brief <id>` prints the item's state as markdown to resume planning in a harness session.
+`factory back <gate-id> --note "fewer, smaller children"` on a plan gate re-plans: the next dispatch revises the proposal, given your note and the previous one. `factory brief <id>` prints the item's state as markdown to resume planning in a harness session. A plan of two or more children also proposes its feature branch at this gate (see Base branch and feature branches above).
 
 **Commands** (`factory --help` has the full usage):
 
@@ -355,7 +362,7 @@ factory start --all       # queue every ready leaf
 - `base <id> (--branch B | --none)` — set or clear an item's base branch (see Base branch above); `add --base-branch B` sets it on a new item. Its descendants follow; runs already started keep their base.
 - `import <prd-dir> [--repo NAME] [--dry-run]` — import a PRD directory as a work-item tree (needs `yq`, `jq`); `--repo` and its default are as for `add`, for the whole batch.
 - `start <id...> | --all` — queue ready leaves (`ready` → `queued`).
-- `forward <gate-id> [--note N] [--add-to-repo]` — accept and move on: Collect files (`forward <human-gate>`; `--add-to-repo` also queues a change that commits the kept folder), Merge (`forward <merge-gate> --note ok`), Keep spending (`forward <cost-gate>`), Create children (`forward <plan-gate>`), Apply proposals (`forward <learn-gate> --note "route 2 skip"`); on a review failure gate opened before D-162, Open PR as-is when the latest test passed at the branch tip. Per gate kind: [Gate actions](docs/factory/architecture.md#5-the-change-loop).
+- `forward <gate-id> [--note N] [--add-to-repo] [--branch B | --base]` — accept and move on: Accept (`forward <accept-gate>`) and Collect files (`forward <human-gate>`) keep the folder, and `--add-to-repo` also queues a change that commits it to the repository; Merge (`forward <merge-gate> --note ok`, or `forward <feature-gate>` for a finished feature branch), Keep spending (`forward <cost-gate>`), Create children (`forward <plan-gate>`; `--branch B` names the feature branch, `--base` uses none), Apply proposals (`forward <learn-gate> --note "route 2 skip"`); on a review failure gate opened before D-162, Open PR as-is when the latest test passed at the branch tip. Per gate kind: [Gate actions](docs/factory/architecture.md#5-the-change-loop).
 - `back <gate-id> [--note N]` — more work on the item: Request changes (`back <merge-gate> --note "rename x"`), Rework (`back <failure-gate>`), Re-plan (`back <plan-gate> --note "fewer children"`); a note is required on merge and plan gates.
 - `stop <gate-id> [--note N]` — Cancel item (`stop <cost-gate> --note "too big"`); on a learn gate it applies nothing and returns the item to `ready`. [Gate actions](docs/factory/architecture.md#5-the-change-loop).
 - `undep <id> <depends-on-id>` — remove a dependency edge.
@@ -367,6 +374,8 @@ Factory-made commits are unsigned (`commit.gpgsign=false`) and skip the reposito
 #### Kept documents
 
 What an item produces that is not code stays on this machine, in `<state directory>/outputs/<id>/`: a research item's document, a decision item's ADR or a design item's final design once you **Accept** it, and an `external` item's files once you **Collect files** at its human gate. The human gate's question names that folder; drop, paste or choose files on the gate card, or write them there yourself. Nothing is committed, pushed or opened as a PR. Later items that build on one get the folder's path and files in their prompts, and the item page lists the files and shows its README. Cancel keeps the folder, and a later attempt of the same item finds its files there; only a later Accept or Collect files of that item replaces it. Tick **Add to the repository** when you accept or collect to also queue a `change` item that commits the folder to `docs/factory/artifacts/` through a PR.
+
+Folders already committed under `docs/factory/artifacts/` (#164, #167, #171) stay in the repository: nothing removes them, and the prompts of later items still find them, by their `<id>-` prefix, when the item has no kept folder. A kept folder is found first.
 
 Like the database, these folders exist only on this machine: no clone, CI run or GitHub has them. Back them up by copying `<state directory>/outputs/`, for example `rsync -a ~/.local/state/corgeek.net/software-factory/outputs/ <backup>/outputs/`. To give an item outputs it does not have, such as documents made before the factory kept them, put a folder at `<state directory>/outputs/<id>/`, for example `cp -r <state directory>/kept/188-repositories-page <state directory>/outputs/188`: from then on the item page lists it and the prompts of the items that build on it name it.
 
