@@ -11,3 +11,5 @@ Refine the chosen option into the final design, in the same folder:
 - Keep every `option-<n>` file as it is.
 
 Change nothing outside `{{artifact_dir}}/`. The factory checks that `README.md` has the four headings above, that a `wireframe.svg`, `wireframe.html` or `wireframe.md` exists, and that no changed file is outside the folder; a failed check is a failed attempt.
+
+This item ends at an Accept gate, not a pull request: once the check passes and the second opinion is answered, a human reads the design there. Accept keeps the folder as it is in the factory, outside the repository, where later items read it; nothing is committed to the base branch. Revise sends it back to you with a note.

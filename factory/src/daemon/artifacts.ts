@@ -306,13 +306,13 @@ export function itemOutputs(stateDir: string, mainDir: string | undefined, id: n
 
 // D-121: an artifact template is the `change` loop whose deliverable is the committed folder `artifactDir(item)`, not code.
 export interface ArtifactProfile {
-  /** `prompts/templates/<brief>.md`: the executor's `## Output` section, rendered with `artifact_dir`. */
+  /** `prompts/templates/<brief>.md`: the executor's `## Output` section, rendered with `artifact_dir`. Also the template an Accept gate names (D-193). */
   brief: string;
   /** The reviewer's `## Focus` section, rendered with `artifact_dir`. */
   reviewFocus: string;
   /** Pure: why the branch fails the check, [] if it passes. `changedFiles` are repo-relative; `readFile` returns undefined for a file that is missing or not a regular file. */
   checkArtifact(changedFiles: string[], readFile: (path: string) => string | undefined, dir: string): string[];
-  /** D-179, D-191: the loop ends at a `research` gate, whose Accept keeps the folder in the state directory (`storeFromCommit`): nothing is committed or pushed, no PR, no merge gate. */
+  /** D-179, D-191, D-193: the loop ends at an Accept gate, whose Accept keeps the folder in the state directory (`storeFromCommit`): nothing is committed or pushed, no PR, no merge gate. */
   keepOnAccept?: true;
   /**
    * D-122: an options phase ahead of the loop (options draft → decision gate): the session's brief, the check its committed draft must pass,
@@ -360,14 +360,13 @@ export const RESEARCH: ArtifactProfile = {
   keepOnAccept: true,
 };
 
-/** D-122: the decision log a decision ADR may add its entry to. */
-const ARCHITECTURE = 'docs/factory/architecture.md';
 const OPTION = /^### Option \d+: \S/;
 
 export const DECISION: ArtifactProfile = {
   brief: 'decision',
-  reviewFocus: 'This is a decision item. Its deliverable is the architecture decision record `{{artifact_dir}}/README.md` and, if present, its entry in `docs/factory/architecture.md`, not code: do not review code. The human decided at the decision gate on the draft committed in `{{draft_sha}}` (`git show {{draft_sha}}:{{artifact_dir}}/README.md`). Their choice is their note from the decision gate under the human\'s notes; with no such note, the draft\'s Recommendation stands. Tell the human if `## Decision` records anything other than that choice, if a rejected option was dropped, if `## Consequences` does not follow from the decision or leaves out its costs, if a claim in Context or Options cites no source or a source that does not say what is claimed, if the architecture entry does not match the record or does not link it, and about changes outside `{{artifact_dir}}/` and `docs/factory/architecture.md`.',
-  checkArtifact: folderCheck(['Status: Accepted', '## Context', '## Options', '## Decision', '## Consequences'], [ARCHITECTURE]),
+  reviewFocus: 'This is a decision item. Its deliverable is the architecture decision record `{{artifact_dir}}/README.md`, not code: do not review code. The human decided at the decision gate on the draft committed in `{{draft_sha}}` (`git show {{draft_sha}}:{{artifact_dir}}/README.md`). Their choice is their note from the decision gate under the human\'s notes; with no such note, the draft\'s Recommendation stands. Tell the human if `## Decision` records anything other than that choice, if a rejected option was dropped, if `## Consequences` does not follow from the decision or leaves out its costs, if a claim in Context or Options cites no source or a source that does not say what is claimed, and about changes outside `{{artifact_dir}}/`.',
+  checkArtifact: folderCheck(['Status: Accepted', '## Context', '## Options', '## Decision', '## Consequences']),
+  keepOnAccept: true, // D-193
   options: {
     brief: 'decision-options',
     gate: { kind: 'decision', question: (id, title) => `Decide #${id} ${title}: which option?`, recommendation: (readme) => readme },
@@ -391,6 +390,7 @@ export const DESIGN: ArtifactProfile = {
     ...folderCheck(['## Chosen design', '## Routes and components', '## States', '## Accessibility'])(changed, readFile, dir),
     ...(EXTS.some((x) => readFile(`${dir}/wireframe.${x}`) !== undefined) ? [] : [`${dir}/wireframe.svg, wireframe.html or wireframe.md is missing or not a regular file`]),
   ],
+  keepOnAccept: true, // D-193
   options: {
     brief: 'design-options',
     check: (changed, readFile, dir) => {

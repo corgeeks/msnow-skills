@@ -211,17 +211,22 @@ test('status and show list each open gate\'s actions with consequences; an ineli
   store.decideGate(review.id, 'reject');
 });
 
-test('forward --add-to-repo collects a human gate with Add to the repository; without it, or on another gate, it is not set (D-194)', async () => {
-  const add = (await openGate('AR1', 'human_gate', 'human')).gate;
+test('forward --add-to-repo goes forward on an Accept or human gate with Add to the repository; without it, or on another gate, it is not set (D-193, D-194)', async () => {
+  const add = (await openGate('AR1', 'accept_gate', 'accept')).gate;
   assert.equal(await run('forward', String(add.id), '--add-to-repo'), 0, stderr);
-  assert.equal(stdout.trim(), `gate ${add.id}: Collect files (forward)`);
+  assert.equal(stdout.trim(), `gate ${add.id}: Accept (forward)`);
   assert.deepEqual([store.getGate(add.id).decision, store.getGate(add.id).add_to_repo], ['approve', 1]);
-  const keep = (await openGate('AR2', 'human_gate', 'human')).gate;
+  const human = (await openGate('AH1', 'human_gate', 'human')).gate;
+  stdout = '';
+  assert.equal(await run('forward', String(human.id), '--add-to-repo'), 0, stderr);
+  assert.equal(stdout.trim(), `gate ${human.id}: Collect files (forward)`);
+  assert.deepEqual([store.getGate(human.id).decision, store.getGate(human.id).add_to_repo], ['approve', 1]);
+  const keep = (await openGate('AR2', 'accept_gate', 'accept')).gate;
   assert.equal(await run('forward', String(keep.id)), 0, stderr);
   assert.equal(store.getGate(keep.id).add_to_repo, 0);
   const merge = (await openGate('AR3', 'merge_gate', 'merge')).gate;
   assert.equal(await run('forward', String(merge.id), '--add-to-repo'), 1);
-  assert.match(stderr, /^bad_request: add_to_repo applies only to forward \(Collect files\) on a human gate/);
+  assert.match(stderr, /^bad_request: add_to_repo applies only to forward \(Accept or Collect files\) on an Accept or human gate/);
   store.decideGate(merge.id, 'reject');
 });
 

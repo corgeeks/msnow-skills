@@ -380,7 +380,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     f.store.transitionItem(item.id, 'draft', 'ready');
     f.store.transitionItem(item.id, 'ready', 'queued');
     const gate = await openGate(f);
-    assert.equal(gate.kind, 'research');
+    assert.equal(gate.kind, 'accept');
     const kept = join(f.state, 'outputs', String(item.id));
     assert.ok(gate.question.endsWith(`in the factory (${kept}); nothing is committed.`), gate.question);
     const worktree = f.store.getRun(gate.run_id).worktree!;
@@ -400,6 +400,45 @@ test('e2e', { concurrency: 1 }, async (t) => {
     assert.deepEqual([detail.outputs.dir, detail.outputs.files, detail.outputs.stored], [kept, files, true]);
     assert.equal(await (await fetch(`${f.base}/api/items/${item.id}/outputs/${encodeURIComponent(files[0])}`)).text(), 'png');
     assert.deepEqual(remote(), before);
+  });
+
+  await t.test('decision and design (D-193): options, their gate, the build and Accept end the item done with the folder kept; origin, its branches and the forge\'s PRs are untouched', async (t) => {
+    const md = (...parts: string[]) => parts.join('\n\n') + '\n';
+    const drafts: Record<string, (dir: string) => Record<string, string>[]> = {
+      decision: (dir) => [
+        { [`${dir}/README.md`]: md('# ADR', 'Status: Proposed', '## Context', 'c', '## Options', '### Option 1: a', 'a', '### Option 2: b', 'b', '## Recommendation', 'a') },
+        { [`${dir}/README.md`]: md('# ADR', 'Status: Accepted', '## Context', 'c', '## Options', '### Option 1: a', 'a', '### Option 2: b', 'b', '## Decision', 'b', '## Consequences', 'x') },
+      ],
+      design: (dir) => [
+        { [`${dir}/README.md`]: md('# UI', '### Option 1: a', 'a', '### Option 2: b', 'b', '## Recommendation', 'a'), [`${dir}/option-1.svg`]: '<svg/>', [`${dir}/option-2.svg`]: '<svg/>' },
+        { [`${dir}/README.md`]: md('# UI', '## Chosen design', 'b', '## Routes and components', 'r', '## States', 's', '## Accessibility', 'a'), [`${dir}/wireframe.svg`]: '<svg/>' },
+      ],
+    };
+    let template = 'decision';
+    const script: Script = (c) => c.role === 'build' ? writes(drafts[template](outputDir(c.prompt))[(c.n - 1) % 2]) : defaultScript(c);
+    const f = await setupFactory(t, { script });
+    const remote = () => ({ log: gitOut(f.origin, ['log', '--format=%H %s', 'main']), heads: gitOut(f.origin, ['for-each-ref', 'refs/heads']), prs: JSON.stringify(f.gh().prs) });
+    const before = remote();
+    for (const [name, choice, files] of [['decision', 'decision', ['README.md']], ['design', 'design', ['README.md', 'option-1.svg', 'option-2.svg', 'wireframe.svg']]] as const) {
+      template = name;
+      const item = f.store.createItem({ title: `Pick a ${name}`, body: 'b', template: name, repository_id: f.repository.id });
+      f.store.transitionItem(item.id, 'draft', 'ready');
+      f.store.transitionItem(item.id, 'ready', 'queued');
+      const gate = await openGate(f);
+      assert.equal(gate.kind, choice);
+      await f.decide(gate.id, 'approve', 'Option 2');
+      const accept = await waitFor(() => f.store.listGates({ open: true }).find((g) => g.kind === 'accept'));
+      const kept = join(f.state, 'outputs', String(item.id));
+      assert.ok(accept.question.startsWith(`Accept the ${name} for #${item.id} Pick a ${name}?`), accept.question);
+      const worktree = f.store.getRun(accept.run_id).worktree!;
+      await f.decide(accept.id, 'approve');
+      await waitFor(() => f.store.getRun(accept.run_id).status === 'completed' && !existsSync(worktree));
+      assert.equal(f.store.getItem(item.id).status, 'done');
+      assert.deepEqual(readdirSync(kept).sort(), files);
+      assert.deepEqual(f.nodes(accept.run_id).map((n) => n.node), ['options', 'decision_gate', 'build', 'test', 'review', 'accept_gate', 'accept', 'retro']);
+      assert.deepEqual(remote(), before);
+      assert.deepEqual(f.store.listItems({}).map((i) => i.template).filter((x) => x === 'change'), []); // no Add to the repository: nothing queued
+    }
   });
 
   await t.test('external (D-194): files put in the gate\'s folder are kept and the item is done; origin, its branches and the forge\'s PRs are untouched; a dependent\'s prompt lists the files', async (t) => {
@@ -460,7 +499,7 @@ test('e2e', { concurrency: 1 }, async (t) => {
     const inMain = () => gitOut(f.origin, ['ls-tree', '-r', '--name-only', 'main']); // the bare origin: no fetch racing the daemon's
     const build = async (n: number) => (await waitFor(() => f.prompts.find((p) => p.role === 'build' && p.n === n))).prompt;
 
-    const rg = await nextGate('research'); // D-179: a research gate, no PR
+    const rg = await nextGate('accept'); // D-179, D-193: an Accept gate, no PR
     assert.equal(rg.pr_number ?? null, null);
     const research = outputDir(await build(1));
     // The API shows the folder from the checked commit, so a later change in the worktree does not alter what Accept keeps.
@@ -481,16 +520,18 @@ test('e2e', { concurrency: 1 }, async (t) => {
     const dg = await nextGate('decision');
     assert.ok(dg.recommendation!.includes('### Option 2: b'));
     await f.decide(dg.id, 'approve', 'Option 2');
-    await f.decide((await nextGate('merge')).id, 'approve'); // decision
+    await f.decide((await nextGate('accept')).id, 'approve'); // decision (D-193): kept, not committed
     const decisionPrompt = await build(3);
     const decision = outputDir(decisionPrompt);
     assert.ok(decisionPrompt.includes(`outputs: ${kept}/ — README.md`), 'the kept research output is listed by its absolute path');
     assert.ok(decisionPrompt.includes('Option 2'), 'the note reaches the build');
-    await waitFor(() => inMain().includes(`${decision}/README.md`));
+    const keptDecision = join(f.state, 'outputs', String(kids[1].id));
+    await waitFor(() => f.store.getItem(kids[1].id).status === 'done');
+    assert.ok(!inMain().includes(`${decision}/README.md`));
 
     await f.decide((await nextGate('merge')).id, 'approve'); // change
     const changePrompt = await build(4);
-    for (const dir of [kept, decision]) assert.ok(changePrompt.includes(`outputs: ${dir}/ — README.md`), dir); // kept, and committed (legacy lookup)
+    for (const dir of [kept, keptDecision]) assert.ok(changePrompt.includes(`outputs: ${dir}/ — README.md`), dir);
     await waitFor(() => f.store.getItem(parent.id).status === 'done');
     assert.deepEqual(f.store.getChildren(parent.id).map((k) => k.status), ['done', 'done', 'done']);
   });

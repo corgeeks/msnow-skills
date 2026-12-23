@@ -52,7 +52,7 @@ export function outputsView({ readme, files, base }: { readme: string | null; fi
   };
 }
 
-/** The research gate card's document section; undefined for any other gate, or when the commit it shows is gone from this clone. */
+/** The Accept gate card's document section; undefined for any other gate, or when the commit it shows is gone from this clone. */
 export function gateDocument(gate: GateView) {
   const doc = gate.document;
   if (!doc) return undefined;

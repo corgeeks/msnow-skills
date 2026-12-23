@@ -652,6 +652,29 @@ test('decision by action maps through the table; a missing direction or note is 
   assert.equal(store.getGate(g.id).decision, null);
 });
 
+test('add_to_repo (D-193): stored with forward on an Accept gate, an old research gate included; refused on any other action or gate, or when not a boolean', async (t) => {
+  const { call, store, dir } = await setup(t);
+  const { run } = testedRun(store, dir);
+  const open = (node: string, kind: string) => store.openGate({ run_id: run.id, node, kind, question: 'q' });
+  const post = (id: number, body: object) => call('POST', `/api/gates/${id}/decision`, body);
+  const msg = 'add_to_repo applies only to forward (Accept or Collect files) on an Accept or human gate';
+  for (const [body, gate, error] of [
+    [{ action: 'back', note: 'x', add_to_repo: true }, open('accept_gate', 'accept'), msg],
+    [{ action: 'forward', add_to_repo: true }, open('merge_gate', 'merge'), msg],
+    [{ action: 'forward', add_to_repo: 'yes' }, open('accept_gate', 'accept'), 'add_to_repo must be a boolean'],
+  ] as const) {
+    const r = await post(gate.id, body);
+    assert.deepEqual([r.status, r.json.error.message], [400, error]);
+    assert.equal(store.getGate(gate.id).closed_at, null);
+  }
+  for (const [node, kind] of [['accept_gate', 'accept'], ['research_gate', 'research']]) {
+    const g = open(node, kind);
+    assert.deepEqual([(await post(g.id, { action: 'forward', add_to_repo: true })).json.add_to_repo, store.getGate(g.id).decision], [1, 'approve']);
+  }
+  const plain = open('accept_gate', 'accept');
+  assert.equal((await post(plain.id, { action: 'forward', add_to_repo: false })).json.add_to_repo, 0);
+});
+
 test('GET /api/items/:id: outputs is the item\'s committed folder on main, null without one', async (t) => {
   const { call, base, dir, store } = await setup(t);
   const a = store.createItem({ title: 'Icon options' });
@@ -944,7 +967,7 @@ test('add_to_repo (D-194): stored with forward on a human gate; refused on any o
   const run = store.createRun({ item_id: item.id, template: 'external', attempt: 1 });
   const open = (node: string, kind: string) => store.openGate({ run_id: run.id, node, kind, question: 'q' });
   const post = (id: number, body: object) => call('POST', `/api/gates/${id}/decision`, body);
-  const msg = 'add_to_repo applies only to forward (Collect files) on a human gate';
+  const msg = 'add_to_repo applies only to forward (Accept or Collect files) on an Accept or human gate';
   for (const [body, gate, error] of [
     [{ action: 'stop', add_to_repo: true }, open('human_gate', 'human'), msg],
     [{ action: 'forward', add_to_repo: true }, open('merge_gate', 'merge'), msg],
