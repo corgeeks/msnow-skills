@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as GatesRouteImport } from './routes/gates'
 import { Route as ProjectsRouteImport } from './routes/projects'
+import { Route as RepositoriesRouteImport } from './routes/repositories'
 import { Route as RunningRouteImport } from './routes/running'
 import { Route as ItemsIdRouteImport } from './routes/items.$id'
 import { Route as ProjectsKeyRouteImport } from './routes/projects_.$key'
@@ -30,6 +31,11 @@ const GatesRoute = GatesRouteImport.update({
 const ProjectsRoute = ProjectsRouteImport.update({
   id: '/projects',
   path: '/projects',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const RepositoriesRoute = RepositoriesRouteImport.update({
+  id: '/repositories',
+  path: '/repositories',
   getParentRoute: () => rootRouteImport,
 } as any)
 const RunningRoute = RunningRouteImport.update({
@@ -57,6 +63,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/gates': typeof GatesRoute
   '/projects': typeof ProjectsRoute
+  '/repositories': typeof RepositoriesRoute
   '/running': typeof RunningRoute
   '/items/$id': typeof ItemsIdRoute
   '/projects/$key': typeof ProjectsKeyRoute
@@ -66,6 +73,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/gates': typeof GatesRoute
   '/projects': typeof ProjectsRoute
+  '/repositories': typeof RepositoriesRoute
   '/running': typeof RunningRoute
   '/items/$id': typeof ItemsIdRoute
   '/projects/$key': typeof ProjectsKeyRoute
@@ -76,6 +84,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/gates': typeof GatesRoute
   '/projects': typeof ProjectsRoute
+  '/repositories': typeof RepositoriesRoute
   '/running': typeof RunningRoute
   '/items/$id': typeof ItemsIdRoute
   '/projects_/$key': typeof ProjectsKeyRoute
@@ -87,6 +96,7 @@ export interface FileRouteTypes {
     | '/'
     | '/gates'
     | '/projects'
+    | '/repositories'
     | '/running'
     | '/items/$id'
     | '/projects/$key'
@@ -96,6 +106,7 @@ export interface FileRouteTypes {
     | '/'
     | '/gates'
     | '/projects'
+    | '/repositories'
     | '/running'
     | '/items/$id'
     | '/projects/$key'
@@ -105,6 +116,7 @@ export interface FileRouteTypes {
     | '/'
     | '/gates'
     | '/projects'
+    | '/repositories'
     | '/running'
     | '/items/$id'
     | '/projects_/$key'
@@ -115,6 +127,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   GatesRoute: typeof GatesRoute
   ProjectsRoute: typeof ProjectsRoute
+  RepositoriesRoute: typeof RepositoriesRoute
   RunningRoute: typeof RunningRoute
   ItemsIdRoute: typeof ItemsIdRoute
   ProjectsKeyRoute: typeof ProjectsKeyRoute
@@ -142,6 +155,13 @@ declare module '@tanstack/react-router' {
       path: '/projects'
       fullPath: '/projects'
       preLoaderRoute: typeof ProjectsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/repositories': {
+      id: '/repositories'
+      path: '/repositories'
+      fullPath: '/repositories'
+      preLoaderRoute: typeof RepositoriesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/running': {
@@ -179,6 +199,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   GatesRoute: GatesRoute,
   ProjectsRoute: ProjectsRoute,
+  RepositoriesRoute: RepositoriesRoute,
   RunningRoute: RunningRoute,
   ItemsIdRoute: ItemsIdRoute,
   ProjectsKeyRoute: ProjectsKeyRoute,

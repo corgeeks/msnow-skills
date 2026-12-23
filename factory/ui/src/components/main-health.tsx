@@ -1,12 +1,14 @@
+import { Link } from '@tanstack/react-router';
 import { TONE } from '@/components/status-badge';
 import { Badge } from '@/components/ui/badge';
-import { api, type RepositoryHealth } from '@/lib/api';
-import { useResource } from '@/lib/events';
+import type { RepositoryHealth } from '@/lib/api';
+import { useHealth } from '@/lib/health';
+import { attentionLine, needsAttention } from '@/lib/repositories';
 
 /** One repository's main health. A red main holds that repository's change items (D-46a, D-175); a repository that is down is abnormal too. `named`: prefix its name. */
 export function RepositoryMainBadge({ repo, named = false }: { repo: RepositoryHealth; named?: boolean }) {
   const { main, error } = repo;
-  const abnormal = main?.status === 'red' || error !== undefined;
+  const abnormal = needsAttention(repo);
   const title = error !== undefined ? `${repo.name} is down: ${error}`
     : main ? `origin/main ${main.sha.slice(0, 7)} ${main.status === 'red' ? 'failed its checks at' : 'passed its checks at'} ${main.checked_at}`
     : 'origin/main is tested when a change item is queued';
@@ -17,13 +19,20 @@ export function RepositoryMainBadge({ repo, named = false }: { repo: RepositoryH
   );
 }
 
-// One entry per registered repository (D-175), in the header.
+/** The count of red and down repositories, and of all; undefined while health is loading or failed (a failed refresh hides it, not shows the last answer). */
+export function useAttention(): { attention: number; total: number } | undefined {
+  const { data, error } = useHealth();
+  const repositories = error ? undefined : data?.repositories;
+  return repositories && { attention: repositories.filter(needsAttention).length, total: repositories.length };
+}
+
+// One link in the header, only while a repository is red or down (D-200). Under 640px it takes a strip of its own under the header.
 export function MainHealthIndicator() {
-  const repositories = useResource(api.health(), { refetchOn: ['main.red', 'main.green', 'repository.created', 'repository.updated', 'repository.deleted'] }).data?.repositories;
-  if (!repositories?.length) return null;
+  const a = useAttention();
+  if (!a?.attention) return null;
   return (
-    <div className="ml-auto flex flex-wrap items-center justify-end gap-2" data-testid="main-health">
-      {repositories.map((r) => <RepositoryMainBadge key={r.name} repo={r} named />)}
-    </div>
+    <Link to="/repositories" data-testid="main-health" className={`order-last basis-full rounded-md px-2 py-1 text-center text-sm font-medium focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none sm:order-none sm:ml-auto sm:basis-auto ${TONE.abnormal}`}>
+      {attentionLine(a.attention, a.total)}
+    </Link>
   );
 }
