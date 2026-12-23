@@ -159,7 +159,7 @@ function derive(i: StepInput, profile?: ArtifactProfile): Step {
   // D-193: a passing test that did not check the folder for Accept (a decision or design round tested for its PR before D-193) is run again first;
   // if it fails, the round goes back to the builder as any failed test does.
   const end: Step = !profile?.keepOnAccept || nodeRuns.some((n) => n.node === 'pr') ? { kind: 'pr', iteration: it }
-    : parse(test?.output).accept_check ? { kind: 'open_accept_gate', iteration: it } : { kind: 'test', iteration: it };
+    : parse(test?.output).accept_check ? { kind: 'open_accept_gate', iteration: it } : { kind: 'test', iteration: it, row: test }; // a passed pre-D-193 test runs again on its own row
   if (verdict === 'approve' && test?.status !== 'failed') return end;
   if (gate?.kind === 'failure' && gate.decision === 'reject') return { kind: 'stop' };
 
@@ -349,16 +349,16 @@ function collectCheck(w: string, tree: string, dir: string, baseRef: string): { 
 /**
  * D-193: the queued `change` item that commits accepted item `i`'s folder to the repository at `dir`, its artifact folder: a sibling (same parent)
  * that depends on `i`, routed as `i` is (its repository and base branch, which a child takes from its parent unless it sets its own; a root item's
- * follow-up is a root item in its project). `body` takes `kept`, the follow-up's own snapshot of the accepted folder.
+ * follow-up is a root item in its project). Its body names `kept`, the accepted item's kept folder (absolute), which nothing replaces once `i` is done.
  * A `decision` also gets an entry in the architecture doc's decision log, when one is configured.
  */
-export function addToRepoItem(i: WorkItem, template: string /* research, decision or design (the profile's brief), or `files` (external) */, dir: string, architectureDoc: string | null) {
+export function addToRepoItem(i: WorkItem, template: string /* research, decision or design (the profile's brief), or `files` (external) */, dir: string, kept: string, architectureDoc: string | null) {
   const what = CONVENTIONAL_HEADER.exec(i.title)?.[2] ?? i.title;
   return {
     title: `docs: add ${what} (#${i.id}) to the repository`, template: 'change' as const, status: 'queued' as const, parent_id: i.parent_id, depends_on: [i.id],
     repository_id: i.repository_id, base_branch: i.base_branch,
     ...(i.parent_id === null && { project_key: i.project_key }),
-    body: (kept: string) => [`Copy the folder \`${kept}/\`, item #${i.id}'s accepted ${template}, to \`${dir}/\`, unchanged and with all its files.`,
+    body: [`Copy the folder \`${kept}/\`, item #${i.id}'s accepted ${template}, to \`${dir}/\`, unchanged and with all its files.`,
       ...(template === 'decision' && architectureDoc ? [`Add an entry to the decision log in \`${architectureDoc}\` that summarises the decision and links \`${dir}/README.md\`.`] : [])].join('\n\n'),
   };
 }
@@ -559,7 +559,8 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
       }
       case 'test': {
         const i = item();
-        begin('test', s.iteration, s.row);
+        if (s.row?.status === 'completed') k.cur = store.transitionNodeRun(s.row.id, 'completed', 'running'); // D-193: the Accept check, again on the row that passed before D-193
+        else begin('test', s.iteration, s.row);
         const head_sha = wt.headSha(w); // sampled before the command: the SHA the result is about
         const legacyPr = rows.some((n) => n.node === 'pr');
         const t = profile ? await checkArtifact(profile, i, w, head_sha, legacyPr) : await runTest(i.test_cmd ?? config.defaultTestCmd, w);
@@ -828,24 +829,16 @@ async function runLoop(ctx: ChangeContext, profile: ArtifactProfile | undefined,
         return; // finalize is derived next; it cleans up after everything that can fail the run has committed
       }
       case 'finalize': {
-        // D-193, D-194: Accept, or a human gate's forward, with Add to the repository queues the change that commits the folder, in the outcome's
-        // transaction. An accepted follow-up gets its own copy of the accepted commit's folder (`outputs/<its id>/`): a later Accept of this item
-        // replaces this item's folder, never what was chosen for publication. A human gate's follow-up copies the kept folder.
+        // D-193, D-194: Accept, or a human gate's forward, with Add to the repository queues the change that commits the kept folder, in the outcome's transaction.
         const accepted = rows.some((n) => n.node === 'accept' && n.status === 'completed') ? gates.findLast((g) => gateClass(g) === 'accept') : undefined;
-        const kept = parse(lastRow(rows, 'collect')?.output).kept;
-        const collected = kept !== undefined && gates.findLast((g) => g.node === 'human_gate')?.add_to_repo === 1;
+        const accept = parse(lastRow(rows, 'accept')?.output);
+        const collected = parse(lastRow(rows, 'collect')?.output).kept;
         atomic(() => {
           setItem('active', 'done');
           setRun('running', 'completed');
-          if (accepted?.add_to_repo) {
-            const { head_sha, dir } = parse(lastRow(rows, 'accept')?.output);
-            const { body, ...follow } = addToRepoItem(item(), profile!.brief, dir!, config.architectureDoc);
-            const s = store.createItem({ ...follow, body: '' });
-            store.updateItem(s.id, { body: body(storeFromCommit(paths.stateDir, paths.root, head_sha!, dir!, s.id)) });
-          }
-          if (collected) {
-            const { body, ...follow } = addToRepoItem(item(), 'files', artifactDir(item()), config.architectureDoc);
-            store.createItem({ ...follow, body: body(kept) });
+          if (accepted?.add_to_repo) store.createItem(addToRepoItem(item(), profile!.brief, accept.dir!, accept.kept!, config.architectureDoc));
+          if (collected !== undefined && gates.findLast((g) => g.node === 'human_gate')?.add_to_repo === 1) {
+            store.createItem(addToRepoItem(item(), 'files', artifactDir(item()), collected, config.architectureDoc));
           }
           writeRetro();
         });

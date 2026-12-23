@@ -299,7 +299,6 @@ test('external run: a run that opened a PR before D-194 finishes the old flow: R
 
 test('addToRepoItem (D-194): the queued change lands in the external item\'s own repository, also for a child in another repository than its parent', () => {
   const child = { id: 7, title: 'feat: mock the page', parent_id: 3, repository_id: 2, project_key: null, base_branch: null } as unknown as Parameters<typeof addToRepoItem>[0];
-  const { body, ...made } = addToRepoItem(child, 'files', 'docs/factory/artifacts/7-mock-the-page', null);
+  const made = addToRepoItem(child, 'files', 'docs/factory/artifacts/7-mock-the-page', '/s/outputs/7', null);
   assert.deepEqual([made.repository_id, made.parent_id, made.depends_on, made.title], [2, 3, [7], 'docs: add mock the page (#7) to the repository']);
-  assert.ok(body('/s/outputs/7').startsWith('Copy the folder `/s/outputs/7/`'));
 });

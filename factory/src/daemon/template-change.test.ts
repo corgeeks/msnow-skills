@@ -241,18 +241,19 @@ test('nextStep (D-122): a decision run drafts options and waits on the decision 
     { kind: 'open_accept_gate', iteration: 1 });
   // D-193: a round tested before D-193 (for its PR, no Accept check) is checked again before its Accept gate; a failure goes back to the builder
   const old = [opts, nr('decision_gate', 1, 'completed'), nr('build', 1, 'completed'), nr('test', 1, 'completed', JSON.stringify({ exit: 0, head_sha: 'a' })), nr('review', 1, 'completed', verdict('approve'))];
-  assert.deepEqual(d(old, decided('approve')), { kind: 'test', iteration: 1 });
-  assert.deepEqual(d([...old, nr('test', 1, 'failed', JSON.stringify({ exit: 1, accept_check: true }))], decided('approve')), { kind: 'build', iteration: 2 });
-  assert.deepEqual(d([...old, nr('test', 1, 'completed', JSON.stringify({ exit: 0, accept_check: true }))], decided('approve')), { kind: 'open_accept_gate', iteration: 1 });
+  assert.deepEqual(d(old, decided('approve')), { kind: 'test', iteration: 1, row: old[3] }); // again on its own row: (run_id, node, iteration) is unique
+  const retested = (status: NodeRun['status'], output: object) => old.map((n) => n === old[3] ? { ...n, status, output: JSON.stringify(output) } : n);
+  assert.deepEqual(d(retested('failed', { exit: 1, accept_check: true }), decided('approve')), { kind: 'build', iteration: 2 });
+  assert.deepEqual(d(retested('completed', { exit: 0, accept_check: true }), decided('approve')), { kind: 'open_accept_gate', iteration: 1 });
   assert.deepEqual(kind(d([...old, nr('pr', 1, 'completed')], decided('approve'))), { kind: 'open_merge_gate', iteration: 1, row: undefined }); // with its PR, no re-check
 });
 
 test('addToRepoItem (D-193): the follow-up is routed as the accepted item, its own repository and base branch included; a root item\'s stays in its project', () => {
   const i = { id: 7, parent_id: 3, title: 'feat(x): pick a store', repository_id: 2, base_branch: 'hotfix', project_key: 'P' } as WorkItem;
-  const { body, ...f } = addToRepoItem(i, 'design', 'd/7-x', 'docs/a.md');
+  const { body, ...f } = addToRepoItem(i, 'design', 'd/7-x', '/s/outputs/7', 'docs/a.md');
   assert.deepEqual(f, { title: 'docs: add pick a store (#7) to the repository', template: 'change', status: 'queued', parent_id: 3, depends_on: [7], repository_id: 2, base_branch: 'hotfix' });
-  assert.equal(body('/s/outputs/9'), 'Copy the folder `/s/outputs/9/`, item #7\'s accepted design, to `d/7-x/`, unchanged and with all its files.'); // no decision log for a design
-  assert.equal(addToRepoItem({ ...i, parent_id: null }, 'decision', 'd/7-x', null).project_key, 'P');
+  assert.equal(body, 'Copy the folder `/s/outputs/7/`, item #7\'s accepted design, to `d/7-x/`, unchanged and with all its files.'); // no decision log for a design
+  assert.equal(addToRepoItem({ ...i, parent_id: null }, 'decision', 'd/7-x', '/s/outputs/7', null).project_key, 'P');
 });
 
 test('nextStep (D-123): a design run is the options-first loop; options complete a design gate, Choose continues at build 1, Cancel item rejects', () => {
@@ -341,7 +342,7 @@ function setup(t: TestContext, o: { script?: Script; test_cmd?: string | null; a
   const prompts: { role: string; n: number; prompt: string }[] = [];
   const counts = { build: 0, review: 0 };
   const f = {
-    ...repos, store, bus, item, wt, runId: run.id, calls, prompts, stop: false,
+    ...repos, db, store, bus, item, wt, runId: run.id, calls, prompts, stop: false,
     resumes: [] as (SessionOptions['resume'])[], // `--resume` of each build session launch, in order
     ctx: undefined as unknown as ChangeContext,
     rows: () => store.listNodeRuns(run.id),
@@ -773,13 +774,33 @@ test('decision (D-193): the round ends at an Accept gate; Accept with Add to the
   assert.equal(siblings.length, 1);
   const [s] = siblings;
   assert.deepEqual([s.title, s.template, s.status, s.base_branch], [`docs: add pick a store (#${f.item.id}) to the repository`, 'change', 'queued', null]);
-  // the follow-up copies its own snapshot of the accepted commit's folder, which a later Accept of the item cannot replace
-  const snapshot = outputDir(f.ctx.paths.stateDir, s.id);
-  assert.equal(readFileSync(join(snapshot, 'README.md'), 'utf8'), ACCEPTED);
-  assert.equal(s.body, `Copy the folder \`${snapshot}/\`, item #${f.item.id}'s accepted decision, to \`${dir}/\`, unchanged and with all its files.\n\n`
+  assert.equal(storedOutputs(f.ctx.paths.stateDir, s.id), null); // the follow-up copies the accepted item's kept folder; it keeps nothing of its own
+  assert.equal(s.body, `Copy the folder \`${kept}/\`, item #${f.item.id}'s accepted decision, to \`${dir}/\`, unchanged and with all its files.\n\n`
     + `Add an entry to the decision log in \`docs/factory/architecture.md\` that summarises the decision and links \`${dir}/README.md\`.`);
   assert.deepEqual(f.store.getDeps(s.id).map((x) => x.id), [f.item.id]);
   assert.equal(f.store.baseBranchOf(s.id), 'release'); // inherited from the parent
+});
+
+test('decision (D-193): a round whose test passed before D-193, with no PR yet, runs the Accept check again on that row and opens the Accept gate', async (t) => {
+  const f = setup(t, {
+    script: ({ role, n }) => role === 'review' ? ['FAKE_OMP_SCENARIO=complete', `FAKE_OMP_TEXT=${approve}`] : ['FAKE_OMP_SCENARIO=edit', writeReadme(dir, n === 1 ? ADR : ACCEPTED)],
+  });
+  const dir = artifactDir(f.item);
+  await runChange(f.ctx, DECISION);
+  f.decide('approve', 'Option 2: Y');
+  await runChange(f.ctx, DECISION);
+  // Back to where a pre-D-193 run stood after its second opinion: test passed without the Accept check, no Accept gate, the PR next.
+  const test = f.row('test', 1)!;
+  const { accept_check, ...before } = JSON.parse(test.output!);
+  assert.equal(accept_check, true);
+  f.store.updateNodeRun(test.id, { output: JSON.stringify(before) });
+  f.db.exec(`DELETE FROM gates WHERE node = 'accept_gate'; DELETE FROM node_runs WHERE node = 'accept_gate'`);
+  f.store.transitionRun(f.runId, 'paused', 'running');
+  await runChange(f.ctx, DECISION);
+  assert.equal(f.store.getRun(f.runId).status, 'paused');
+  assert.deepEqual(f.rows().filter((n) => n.node === 'test').map((n) => [n.id, n.status, JSON.parse(n.output!).accept_check]), [[test.id, 'completed', true]]);
+  assert.equal(f.store.listGates({ run_id: f.runId, open: true })[0].kind, 'accept');
+  assert.deepEqual(f.calls, []);
 });
 
 test('decision (D-122): a rename while the gate is open keeps the folder; a note-free Decide points build, rework and review at the draft commit', async (t) => {
